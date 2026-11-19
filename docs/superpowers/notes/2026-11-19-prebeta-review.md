@@ -118,7 +118,16 @@ Root causes and fixes:
    growing or shrinking, a longer string) is journaled as a whole new document: 600 docs of 620 KB = 79 MB journal, 0.55-0.78 s. An update
    that keeps the size (`'A'` to `'B'`) is journaled as a small delta: 0.1 MB, 0.11-0.16 s, ~5x faster; setting a field to its current value
    is skipped (`nModified=0`). Preallocating room for tags (MMAPv1-style padding, removed in MongoDB 4.2) does not apply. The fix is to
-   make the documents small, not to make the tag field cheaper. Only HitEfficiency is large: every other collection averages 0.9-1.7 KB
+   make the documents small, not to make the tag field cheaper.
+   Source for the mechanism (read from `mongodb/mongo` master, `wiredtiger_record_store.cpp`, not from a manual page; there is no
+   user-facing documentation of this): `_updateWithDamages` applies same-size in-place updates through `WT_CURSOR::modify`; for other
+   updates `wtUpdateRecord` rewrites the whole record, and only tries to compute a diff (`wiredtiger_calc_modify`) when
+   `!_isLogged && len > kMinLengthForDiff` ("documents larger than 1KB, up to 16 changes representing up to 10% of the data"; the code
+   comment says logged tables are skipped because WT recovery is not trusted with non-idempotent operations). The page-level layer is
+   documented: WiredTiger's block manager "is a no-overwrite system" (source.wiredtiger.com arch-block). **Caveat:** the measurements
+   above are from a standalone mongod, whose tables are logged, so the diff path is off. A replica-set deployment (unlogged tables,
+   recovery from the oplog) may take the diff path for a small `$addToSet`; this is untested. Re-measure on the production topology
+   before using the 50-90x figures to justify the spectra split. Only HitEfficiency is large: every other collection averages 0.9-1.7 KB
    (source_term 1.1 KB), where 20k same-size updates take 0.3 s and the rewrite cost is irrelevant.
    Cost of the post_save handlers (standard scenario, local mongod): leaf save 0.04-0.09 s (18-32 commands), level-2 assembly 0.24 s,
    assay rate edit 2.1 s (60 updates, 0.05 s inside mongod), root assembly save 8.6 s (550 commands but only 1.35 s inside mongod; 3 updates;
