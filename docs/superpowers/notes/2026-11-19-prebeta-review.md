@@ -112,7 +112,12 @@ Root causes and fixes:
 1. **HitEfficiency documents average 620 KB** (spectra and `extra_metadata` inline). Branching writes `$addToSet` on every document in the
    version: 25 s for CDMS, 15 s of it HitEfficiency; delete 10.7 s. On a slimmed copy the tag update is 0.19 s (vs 9.7) and the pull 0.13 s (vs 12.2),
    i.e. 50-90x. Cost grows with spectra volume. Moving spectra into their own collection keyed by `(original_id, revision)` is the biggest schema win and the
-   hardest to do after users have data. `load_hiteffs(..., spectra=False)` already separates the two access patterns. Also decide which
+   hardest to do after users have data.
+   Mechanism (measured on the CDMS copy, 16 GB WiredTiger cache so no disk reads): one `$addToSet` over all 4202 HitEfficiencies takes 4-9 s and
+   WiredTiger writes 1.9-3.0 GB per pass (the collection is 2.6 GB), with ~0 MB read. WiredTiger never updates a document in place; it writes a new
+   version of the whole value, so changing one array element costs the document's full size. Preallocating room for tags (MMAPv1-style padding,
+   removed in MongoDB 4.2) does not apply. The fix is to make the documents small, not to make the tag field cheaper.
+   If spectra are moved out, key them by a payload id shared between revisions: copy-on-write edits then also stop copying 600 KB per revision. `load_hiteffs(..., spectra=False)` already separates the two access patterns. Also decide which
    fields of the `DynamicVersionedDocument` HitEfficiency are fixed before beta.
 2. **No `schema_version` and no migrations.** Add a one-document `version_info` collection and a startup function that runs `ensure_indexes`
    and drops indexes not in `meta`. Stale indexes already exist in real DBs (`source_term`: `assemblyPath_1`, `placement_ids_1`, `source.id_1`;
