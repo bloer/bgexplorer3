@@ -114,9 +114,17 @@ Root causes and fixes:
    i.e. 50-90x. Cost grows with spectra volume. Moving spectra into their own collection keyed by `(original_id, revision)` is the biggest schema win and the
    hardest to do after users have data.
    Mechanism (measured on the CDMS copy, 16 GB WiredTiger cache so no disk reads): one `$addToSet` over all 4202 HitEfficiencies takes 4-9 s and
-   WiredTiger writes 1.9-3.0 GB per pass (the collection is 2.6 GB), with ~0 MB read. WiredTiger never updates a document in place; it writes a new
-   version of the whole value, so changing one array element costs the document's full size. Preallocating room for tags (MMAPv1-style padding,
-   removed in MongoDB 4.2) does not apply. The fix is to make the documents small, not to make the tag field cheaper.
+   WiredTiger writes 1.9-3.0 GB per pass (the collection is 2.6 GB), with ~0 MB read. An update that changes the document's size (an array
+   growing or shrinking, a longer string) is journaled as a whole new document: 600 docs of 620 KB = 79 MB journal, 0.55-0.78 s. An update
+   that keeps the size (`'A'` to `'B'`) is journaled as a small delta: 0.1 MB, 0.11-0.16 s, ~5x faster; setting a field to its current value
+   is skipped (`nModified=0`). Preallocating room for tags (MMAPv1-style padding, removed in MongoDB 4.2) does not apply. The fix is to
+   make the documents small, not to make the tag field cheaper. Only HitEfficiency is large: every other collection averages 0.9-1.7 KB
+   (source_term 1.1 KB), where 20k same-size updates take 0.3 s and the rewrite cost is irrelevant.
+   Cost of the post_save handlers (standard scenario, local mongod): leaf save 0.04-0.09 s (18-32 commands), level-2 assembly 0.24 s,
+   assay rate edit 2.1 s (60 updates, 0.05 s inside mongod), root assembly save 8.6 s (550 commands but only 1.35 s inside mongod; 3 updates;
+   the rest is Python: reading and hydrating all 4392 terms, `SourceTerm.derive` x4392, lazy reference loading). So reducing the number of
+   *writes* in the handlers gains little; the lever is skipping the rebuild when no term-relevant field changed (a comment edit on the root
+   currently re-derives everything) and replacing the 500+ per-document reads with batched loads.
    If spectra are moved out, key them by a payload id shared between revisions: copy-on-write edits then also stop copying 600 KB per revision. `load_hiteffs(..., spectra=False)` already separates the two access patterns. Also decide which
    fields of the `DynamicVersionedDocument` HitEfficiency are fixed before beta.
 2. **No `schema_version` and no migrations.** Add a one-document `version_info` collection and a startup function that runs `ensure_indexes`
