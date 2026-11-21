@@ -13,7 +13,7 @@ and a copy of the CDMS database (2.6 GB, 40.7k terms). No repo code was changed.
 | # | Finding | Tag | Effort |
 |---|---|---|---|
 | 1 | Add `schema_version` + index-sync step; drop stale indexes | **before** | S |
-| 2 | Move HitEfficiency spectra/`extra_metadata` out of the main document (branch/delete time scales with spectra volume) | **before** | L |
+| 2 | Move HitEfficiency spectra/`extra_metadata` out of the main document (branch/delete time scales with spectra volume) | **deferred** (decision 2026-11-21): API contract stays inline; split later in the backend, see 3.1 and 7 | L |
 | 3 | Make the term stamp cover hit-efficiency content; shrink what bumps the calc token to settings only | **before** (touches stored `stamp`) | M |
 | 4 | Declare field roles (derived / hidden / overview / listed) once on the model | **before** | S-M |
 | 5 | Bulk endpoints swallow exceptions and still report success | **before** (response contract) | S |
@@ -21,6 +21,9 @@ and a copy of the CDMS database (2.6 GB, 40.7k terms). No repo code was changed.
 | 7 | View registry + split `blueprints.py` / `signals.py` / `app.py` | after (do `budget/__init__` fix now) | M-L |
 | 8 | Test infrastructure: `conftest.py`, autouse cache reset, xdist | after (conftest before) | M |
 | 9 | Hygiene: `.orig` files, `v1/`, flake8 config, stale branches | now | S |
+| 10 | API-first: route every UI mutation through jobs + version locks; add a document-level API (section 7) | **before** (response/URL contract) | L |
+| 11 | Table-row HTML-fragment endpoints become data endpoints rendered in JS, with a `format` parameter (section 7) | **before** (response contract) | M |
+| 12 | Token auth for the API; API-CLI for version cloning and bulk import/export | after (decided) | M |
 
 ## 1. Caching: how much is real?
 
@@ -125,16 +128,24 @@ Root causes and fixes:
    `!_isLogged && len > kMinLengthForDiff` ("documents larger than 1KB, up to 16 changes representing up to 10% of the data"; the code
    comment says logged tables are skipped because WT recovery is not trusted with non-idempotent operations). The page-level layer is
    documented: WiredTiger's block manager "is a no-overwrite system" (source.wiredtiger.com arch-block). **Caveat:** the measurements
-   above are from a standalone mongod, whose tables are logged, so the diff path is off. A replica-set deployment (unlogged tables,
-   recovery from the oplog) may take the diff path for a small `$addToSet`; this is untested. Re-measure on the production topology
-   before using the 50-90x figures to justify the spectra split. Only HitEfficiency is large: every other collection averages 0.9-1.7 KB
+   above are from a standalone mongod, whose tables are logged, so the diff path is off.
+   **Replica-set re-measurement (single-node `rs0`, 600 real HitEfficiencies, 0.63 MB each):** the 79 MB journal amplification
+   disappears (0.2 MB, same as a same-size update), but wall time does not: `$addToSet`/`$pull` of a tag takes 0.7-1.2 s (standalone
+   0.5-0.7 s) against 0.2-0.3 s for a same-size `$set` (standalone 0.1-0.2 s), i.e. still ~3-4x, about 1-2 ms per document. So the
+   rewrite cost is real but modest, and the standalone-derived 50-90x figures overstate it for a replica-set deployment. Not measured:
+   checkpoint load, and a replica set with secondaries (each rewrite also goes through the oplog and replication).
+   **Decision (2026-11-21): defer the split.** The remaining cost only hits whole-version operations (branch, delete, merge), users
+   should not have to know about it, and the other benefits (copy-on-write copying 600 KB per revision, I/O when projecting spectra
+   out of reads) are unmeasured. Trigger to revisit: branch or merge time on production data above an agreed bound. Keep the later
+   migration cheap: do item 1 (`schema_version`, index sync, backfill step) first, and keep storage out of the API contract (section 7).
+   Only HitEfficiency is large: every other collection averages 0.9-1.7 KB
    (source_term 1.1 KB), where 20k same-size updates take 0.3 s and the rewrite cost is irrelevant.
    Cost of the post_save handlers (standard scenario, local mongod): leaf save 0.04-0.09 s (18-32 commands), level-2 assembly 0.24 s,
    assay rate edit 2.1 s (60 updates, 0.05 s inside mongod), root assembly save 8.6 s (550 commands but only 1.35 s inside mongod; 3 updates;
    the rest is Python: reading and hydrating all 4392 terms, `SourceTerm.derive` x4392, lazy reference loading). So reducing the number of
    *writes* in the handlers gains little; the lever is skipping the rebuild when no term-relevant field changed (a comment edit on the root
    currently re-derives everything) and replacing the 500+ per-document reads with batched loads.
-   If spectra are moved out, key them by a payload id shared between revisions: copy-on-write edits then also stop copying 600 KB per revision. `load_hiteffs(..., spectra=False)` already separates the two access patterns. Also decide which
+   If spectra are moved out later, key them by a payload id shared between revisions: copy-on-write edits then also stop copying 600 KB per revision. `load_hiteffs(..., spectra=False)` already separates the two access patterns. Also decide which
    fields of the `DynamicVersionedDocument` HitEfficiency are fixed before beta.
 2. **No `schema_version` and no migrations.** Add a one-document `version_info` collection and a startup function that runs `ensure_indexes`
    and drops indexes not in `meta`. Stale indexes already exist in real DBs (`source_term`: `assemblyPath_1`, `placement_ids_1`, `source.id_1`;
@@ -182,11 +193,78 @@ Root causes and fixes:
 
 1. Now (hours): `.gitignore` + delete `.orig`; fix `budget/__init__.py`; delete `_results_cache`/`_cached`; `conftest.py` with autouse cache reset; per-request token memo.
 2. Before beta (days): schema_version + index sync + stale index drop; stamp covering hit-efficiency identity and calc token reduced to settings;
-   one `content_stamp` function; field roles on the model; bulk-endpoint error reporting; decide and do the HitEfficiency spectra split.
+   one `content_stamp` function; field roles on the model; the API-first rework and table-data endpoints (section 7, which also
+   covers bulk-endpoint error reporting). The HitEfficiency spectra split is deferred (3.1).
 3. After beta (weeks): single results cache and `models/cache.py`; view registry and `blueprints.py` split; per-class signal registration;
-   `update_hiteff` bulk and build-then-swap `rebuild_sourceterms`; BoM compute (batch dereference, vectorised `bilinear_sum`); test fixtures and xdist.
+   `update_hiteff` bulk and build-then-swap `rebuild_sourceterms`; BoM compute (batch dereference, vectorised `bilinear_sum`); test fixtures and xdist;
+   token auth and the API-CLI (section 7); the spectra split if its trigger is reached.
+
+## 7. API-first rework (decisions of 2026-11-21 and proposed order)
+
+### Principle (decided)
+
+bgexplorer is API-first: every mutation goes through an API endpoint, including those the UI initiates, unless there is a good reason
+otherwise. The UI keeps its own read endpoints that return HTML pages. Asynchronous data fetches also go to API endpoints.
+
+### Where things stand (verified in `application/api.py`, `job_kinds.py`, `blueprints.py`)
+
+* The `/api/v1` version endpoints (`create_version`, `update_version`, `merge_version`, `export_version`, `import_version`,
+  `delete_version`) do take version locks and run as jobs: `submit_for_api` returns 202 + `Location` and honours `Prefer: wait`;
+  kinds are `EDIT` (serial per version, retry while `VersionLockedError`) or `WHOLE` (serial and exclusive). The UI uses the same
+  kinds through `submit_and_redirect` for document save, delete, clone, version settings and rebuild.
+* There is **no document-level API**: nothing under `/api/v1` creates, reads, updates or deletes a component, spec, hit efficiency etc.
+* These UI mutations run directly in the request thread, so they bypass both jobs and `_enforce_writable`'s lease handling
+  (a locked version gives a plain error or, in the bulk routes, silent success): `bulk/delete` and `bulk/clone` (`except Exception: pass`,
+  `blueprints.py` ~510-535), `attachments/add|delete` (~589-620), `makespecific` (~641), `sourceterms/bulk/delete|clone` (~702-725),
+  `spectra/import|rename|delete` (~920-960) and `import_from` (~402).
+* `application/job_kinds.py` imports from `blueprints` and `forms`, so the layer that should be below the views depends on them. Move the
+  shared pieces (`CollectionViews.DEFERRED_FIELDS`, `REFERENCED_CLASSES`, `subclass_named`, form helpers) down before adding kinds.
+
+### Contract decisions
+
+* **Spectra stay inline** in the HitEfficiency representation (see 3.1). Make the contract split-proof now, which is cheap:
+  opaque ids and ETags (never storage ids or collection names; the ETag of a version comes from its `VersionRecord`); sparse fieldsets
+  (`?exclude=spectra` or `?fields=`) on read endpoints, also useful for list views; defined write semantics for an omitted `spectra`
+  field (unchanged on `PATCH`, replaced on `PUT`); any later separate spectra access is a new endpoint, never a change to the inline shape.
+* The version archive is already a second inline contract: `manifest.json` (with `format_version`, currently 1) plus one Extended JSON
+  document per line per collection. After a later split, export joins and import splits, with no format-version bump.
+* **Authentication:** token auth is post-beta unless it would make API tests significantly harder. It should not: the tests already run with
+  `LOGIN_DISABLED` and CSRF off, and `wants_json()` is `request.path.startswith('/api/')`. Avoid adding steps that users will miss.
+* **API-CLI** (subset of endpoints, mainly version cloning and bulk import/export) is post-beta.
+* **Bulk endpoints** return per-item results (id, status, error) instead of swallowing exceptions; this is item 5 and part of the API contract.
+
+### Fragment endpoints become data (decided: item 11)
+
+Inventory of endpoints that return HTML fragments: `overview_data` (`blueprints.py:340`), `billofmaterials_rows` (628), the results
+table (~870-881) and `sourceterm_data` (664), plus the picker fetch in `forms.html:45-49`. Most are table rows. `table_rows()`
+(`blueprints.py:44`) renders a template and parses the HTML back into `[html, sort]` cells, so the data exists before it is rendered.
+`results_table.html` bakes LaTeX (`\({:LS}\)`) into the HTML and `static/bgplots.js:928-940` injects it and calls MathJax. The bill of
+materials result is already typed cells. Target: endpoints return typed values (number with uncertainty, unit, link target, sort key),
+take a `format` parameter (LaTeX/MathJax or plain), and JavaScript renders the cells. This also removes the per-row template rendering cost.
+
+### Proposed order (mine, not yet agreed)
+
+1. Item 1 first (`schema_version`, index sync): later steps may change stored data, and it is the home for backfills.
+2. Item 4 (field roles on the model): the document serializer, validation and the data endpoints all need to know which fields are
+   derived, hidden, listed or shown in overviews. Item 3 (stamp and calc token) is independent and can run in parallel, but it decides
+   which edits trigger a rebuild, which sets the cost of a document-level `PATCH`.
+3. Move the shared pieces below `blueprints.py` (above) and put the document API in its own package rather than in `blueprints.py`,
+   so it does not conflict with the later `blueprints.py` split.
+4. Mechanical step: route the direct mutations listed above through jobs (`EDIT` kind) with per-item results. This closes the
+   lock/job gap without waiting for the document API and fixes item 5.
+5. Document-level API (create, read, patch/put, delete, clone per class) with sparse fieldsets, ETags/`If-Match`, and the same job kinds;
+   then switch the UI forms to post to it, keeping `submit_and_redirect` for the redirect behaviour.
+6. Table-data endpoints and the JavaScript renderers (item 11). This can start once item 4 exists and is independent of 5.
+7. After beta: token auth, API-CLI, view registry and `blueprints.py` split.
+
+### Still unverified
+
+Whether `update_assembly` can skip the rebuild when no term-relevant field changed (this sets the cost of a trivial `PATCH`); where the
+`If-Match` ETag for a single document comes from (`original_id` + revision?); job overhead on a trivial edit; serialisation of serial
+jobs across several worker processes; CSRF behaviour under `/api` when called from the UI's own JavaScript.
 
 ## Scratch data
 
-Measurements: scenario DB `bgx_review_cache` (built with `scripts/standard_scenario.py --clean`), CDMS copy `bgx_review_schema`
-(2.7 GB; drop when done), `bgx_review_structure`, `bgx_review_testhealth`. The existing CDMS and profiling DBs were not modified.
+Measurements used scratch DBs `bgx_review_cache` (built with `scripts/standard_scenario.py --clean`), `bgx_review_schema` (CDMS copy),
+`bgx_review_structure` and `bgx_review_testhealth`, plus a throwaway single-node replica set. All were dropped on 2026-11-21. The
+existing CDMS and profiling DBs were not modified.
