@@ -1,14 +1,14 @@
-# Schema Version, Migrations and Index Sync Implementation Plan
+# Schema Version, Explicit Migrations and Index Sync Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** The database records which schema version wrote it, and every server start (and a CLI command, and the maintenance page) brings the indexes and data up to what the models declare, refusing to run on a database written by a newer bgexplorer.
+**Goal:** The database records which schema version wrote it. Every server start brings the *indexes* up to what the models declare, but never touches data: a data migration runs only when an operator runs `bgexplorer-schema upgrade`, and a server refuses to start on a database that is older (a migration is pending) or newer (written by a newer bgexplorer) than its code, saying what to do and changing nothing.
 
-**Architecture:** One new module, `bgexplorer/models/schema.py`, holds `SCHEMA_VERSION`, a `@migration(from_version)` registry, and `ensure_schema()`. The version lives in a one-document collection `version_info` (`_id: 'schema'`); a compare-and-swap lock on that document makes concurrent server starts safe. Indexes are discovered from the models' mongoengine `meta` (every `Document` subclass defined in `bgexplorer.*`, grouped by collection), created if missing, and dropped if no model declares them. It runs in `create_app`, in a new `bgexplorer-schema` command and from a button on the maintenance page.
+**Architecture:** One new module, `bgexplorer/models/schema.py`, holds `SCHEMA_VERSION`, `BASELINE_VERSION`, a `@migration(from_version)` registry, `ensure_schema()` (indexes only, run by every worker), `upgrade_schema()` (migrations, then `ensure_schema()`; only the CLI calls it) and `check_schema()` (dry run). The version lives in a one-document collection `version_info` (`_id: 'schema'`); a compare-and-swap lock on that document makes sure only one process migrates, and a second `upgrade` fails at once with a message rather than waiting. Indexes are discovered from the models' mongoengine `meta` (every `Document` subclass defined in `bgexplorer.*`, grouped by collection), created if missing, and dropped if no model declares them. `ensure_schema` runs in `create_app`; `bgexplorer-schema status|upgrade` and a button on the maintenance page are the other entry points.
 
 **Tech Stack:** Python 3.13, mongoengine 0.29.3, pymongo 4.18.3, MongoDB 9.0.4, Flask, click, `unittest`.
 
-**Spec:** `docs/superpowers/notes/2026-11-19-prebeta-review.md` section 3 item 2 and section 6 step 2; the 2026-11-21 decisions in `docs/superpowers/plans/2026-11-21-api-first-00-overview.md` (contract table row "bgexplorer/models/schema.py"). Executors read both.
+**Spec:** `docs/superpowers/notes/2026-11-19-prebeta-review.md` section 3 item 2 and section 6 step 2; the 2026-11-21 decisions in `docs/superpowers/plans/2026-11-21-api-first-00-overview.md` (contract table row "bgexplorer/models/schema.py"); the user's decision D2 (migration is always explicit unless only indexes change) and D6 (plans run in order 1-6; plan 02 owns `SCHEMA_VERSION` 1 -> 2). Executors read both documents.
 
 ## Global Constraints
 
@@ -20,6 +20,7 @@
 - Job `params` and `result` are JSON-serialisable only. Uploaded files are passed by path, as `import_version` does.
 - Work on a feature branch off `develop`, commit after each task, never push.
 - Python 3.13, line length as the surrounding file, no new dependencies.
+- **Data is never migrated at server start.** Nothing in `create_app`, the maintenance page or any request path may call `upgrade_schema` or run a migration.
 
 In this plan the test database is `bgx_plan01_tests`, so every test command is
 
@@ -29,42 +30,53 @@ and is written out in full in each step. Each test starts from an empty database
 
 ## Review Focus
 
-These follow from the spec ("every deployment already differs", "refuse a newer database") but a first implementation would not exercise them. Each line names the test that pins it.
+These follow from the spec ("every deployment already differs", "refuse a newer database", "migration is always explicit") but a first implementation would not exercise them. Each line names the test that pins it.
 
-1. **A database written by a newer bgexplorer is refused before anything changes**: no collection created, no index dropped, no version rewritten, and a message saying which version it is at and what to do. Pinned by `TestNewerDatabase.test_is_refused_and_not_changed` (Task 3), `TestCheckSchema.test_newer_database_is_refused` (Task 4), `TestSchemaCli.test_newer_database_is_an_error_not_a_traceback` (Task 4) and `TestSchemaAtStart.test_refuses_to_start_on_a_newer_database` (Task 5).
-2. **Several servers (gunicorn workers, containers) starting at once on an old database**: the migration runs once, nobody sees a half-migrated database, and nobody fails. Pinned by `TestSchemaVersion.test_servers_starting_together_on_an_old_database` and `TestMigrations.test_concurrent_processes_migrate_once` (Task 3).
-3. **An index that cannot be built** (e.g. a unique index over data that already has duplicates) stops with a `SchemaError` naming the collection, and is tried again at the next start rather than being recorded as done. Pinned by `TestEnsureSchema.test_index_that_cannot_be_built_is_reported_and_retried` (Task 2).
-4. **Things the models don't own are left alone**: `_id_`, collections no model uses, and indexes an administrator added by hand when `SCHEMA_DROP_STALE_INDEXES` is false (config or `FLASK_SCHEMA_DROP_STALE_INDEXES=false`). Pinned by `test_assembly_index_is_kept_and_id_index_and_foreign_collections_untouched` and `test_stale_indexes_can_be_kept` (Task 2), `test_stale_indexes_are_kept_if_configured` and `test_environment_can_keep_stale_indexes` (Task 5).
-5. **A migration that raises, or a process that dies while migrating**, must not leave every later start waiting forever: a failed migration releases the lock and the version stays where it was; a lock left by a dead process expires after `LOCK_TIMEOUT` seconds. Pinned by `TestMigrations.test_failed_migration_keeps_version_and_releases_lock` and `test_takes_over_an_expired_lock` (Task 3).
+1. **The server never migrates, and a refusal changes nothing.** On a database that needs a migration, `ensure_schema` raises `MigrationPendingError` naming `bgexplorer-schema upgrade`; it runs no migration, creates no collection, drops and creates no index, and does not even stamp a version on an unversioned database (so `upgrade` later finds the database exactly as it was). Pinned by `TestPendingMigration` (Task 3: `test_database_with_a_recorded_version_is_refused`, `test_database_with_no_version_is_refused_and_not_stamped`) and `TestSchemaAtStart.test_refuses_to_start_while_a_migration_is_pending` (Task 6).
+2. **A database written by a newer bgexplorer is refused before anything changes**: no collection created, no index dropped, no version rewritten, and a message saying which version it is at and what to do. Pinned by `TestNewerDatabase.test_is_refused_and_not_changed` (Task 3), `TestCheckSchema.test_newer_database_is_refused` (Task 4), `TestSchemaCli.test_newer_database_is_an_error_not_a_traceback` (Task 5) and `TestSchemaAtStart.test_refuses_to_start_on_a_newer_database` (Task 6).
+3. **A database with no recorded version**: with no data of the models' it is new and is marked current; with data it is taken to be at `BASELINE_VERSION`, indexes are synced, and a later migration starts from the baseline. Pinned by `TestSchemaVersion.test_new_database_is_marked_current`, `test_database_with_data_and_no_version_is_taken_as_the_baseline` (Task 3), `TestMigrations.test_database_with_no_version_migrates_from_the_baseline` and `test_new_database_runs_no_migration` (Task 4).
+4. **Several workers starting at once** (gunicorn workers, containers) on a database that needs only index work: nobody fails and the version is stamped once. Pinned by `TestSchemaVersion.test_servers_starting_together_on_an_old_database` (Task 3). **Two operators running `upgrade` at once**: one migrates, the other stops at once with "Another process has been migrating the database since ...", no waiting. Pinned by `TestMigrations.test_concurrent_upgrades_migrate_once` and `test_refuses_while_another_process_migrates` (Task 4).
+5. **An index that cannot be built** (e.g. a unique index over data that already has duplicates) stops with a `SchemaError` naming the collection, and is tried again at the next start rather than being recorded as done. Pinned by `TestEnsureSchema.test_index_that_cannot_be_built_is_reported_and_retried` (Task 2).
+6. **Things the models don't own are left alone**: `_id_`, collections no model uses, and indexes an administrator added by hand when `SCHEMA_DROP_STALE_INDEXES` is false (config or `FLASK_SCHEMA_DROP_STALE_INDEXES=false`). Pinned by `test_assembly_index_is_kept_and_id_index_and_foreign_collections_untouched` and `test_stale_indexes_can_be_kept` (Task 2), `test_stale_indexes_are_kept_if_configured` and `test_environment_can_keep_stale_indexes` (Task 6).
+7. **A migration that raises, or a process that dies while migrating**, must not block every later `upgrade` forever: a failed migration releases the lock and the version stays where it was; a lock left by a dead process expires after `LOCK_TIMEOUT` seconds. Pinned by `TestMigrations.test_failed_migration_keeps_version_and_releases_lock` and `test_takes_over_an_expired_lock` (Task 4).
 
 ---
 
 ## Decisions and findings
 
-**Measured on a copy of the real database.** `bexplorer3_testing_cdms` was copied to a scratch database `bgx_plan01` (source_term 47,631 documents, hit_efficiency 4,202, component 816, emission_spec 126), the three known stale indexes were created or kept, and `version_info` was absent. With the code of Tasks 1-4:
+**Measured on a copy of the real database.** `bexplorer3_testing_cdms` was copied to a scratch database `bgx_plan01` (source_term 47,631 documents, hit_efficiency 4,202, component 816, emission_spec 126; the copy has only the `_id` indexes), the three known stale indexes were created, and `version_info` was absent. With the finished code (Tasks 1-4), on the development machine with nothing else running:
 
 | What | Result |
 |---|---|
 | Stale indexes found (all in `source_term`) | `assemblyPath_1`, `source.id_1`, `placement_ids_1` |
-| `check_schema()` (dry run) | 0.011 s |
-| First `ensure_schema()`: migration 0 -> 1, drop the 3 stale indexes | 0.042 s (0.051 s in an earlier run) |
-| Second `ensure_schema()`: nothing to do | 0.011 s (0.015 s) |
-| `check_schema()` afterwards | 0.009 s |
-| Rebuilding all 41 declared indexes from nothing, on the copy | 7.454 s |
-| `create_app` on an empty database (creates all declared indexes) | 1.667 s |
+| `check_schema()` (dry run) | 0.012 s |
+| First `ensure_schema()`: stamp the baseline, create all 42 declared indexes, drop the 3 stale ones | 2.323 s |
+| Second `ensure_schema()`: nothing to do | 0.010 s |
+| `upgrade_schema()` on a current database | 0.010 s |
+| `check_schema()` afterwards | 0.007 s |
+| Rebuilding all 42 declared indexes from nothing, on the copy | 2.364 s |
+| `create_app` on an empty database | 1.667 s (measured before the migrate/refuse design; the index work it does is unchanged; Task 8 repeats the five lines above, not this one) |
 
-So the check done at every start costs about 10 ms on a current database; the one-off cost is dropping three indexes; and a deployment that lost its indexes would wait about 7 s for them to be rebuilt. Task 7 repeats the measurement and records the numbers again.
+An earlier measurement, on a busier machine and with 41 indexes, gave 7.454 s for the rebuild, so the build time varies with load. So the check done at every start costs about 10 ms on a current database; the one-off cost is dropping three indexes (a database that already has its indexes pays nothing else); and a deployment that lost its indexes would wait a few seconds for them to be rebuilt.
 
-**The review note is wrong about one stale index.** It lists `component._cls_1_children.component_1` as stale. It isn't: `Assembly` (a subclass of `Component`, stored in the same `component` collection, `component.py:301`) declares `'indexes': ['children.component']`, which mongoengine builds as `_cls_1_children.component_1`. `Component` itself doesn't declare it, so only a sync that looks at every class of the collection sees that a model declares it. The sync therefore plans indexes per collection from the union of all owned classes' declarations and keeps it (`test_assembly_index_is_kept_and_id_index_and_foreign_collections_untouched`). Task 7 corrects the note.
+**The review note is wrong about one stale index.** It lists `component._cls_1_children.component_1` as stale. It isn't: `Assembly` (a subclass of `Component`, stored in the same `component` collection, `component.py:301`) declares `'indexes': ['children.component']`, which mongoengine builds as `_cls_1_children.component_1`. `Component` itself doesn't declare it, so only a sync that looks at every class of the collection sees that a model declares it. The sync therefore plans indexes per collection from the union of all owned classes' declarations and keeps it (`test_assembly_index_is_kept_and_id_index_and_foreign_collections_untouched`). Task 8 corrects the note.
 
 **`source__id` has no index and doesn't need one.** The note asks to verify the `source__id` query at `sourceterm.py:261`. That branch of `find_sourceterms` is taken only when the argument is an `EmissionSource`; every caller (`blueprints.py:284` and `:681`, `signals.py:184`, `budget/terms.py:170`) passes a versioned document (the one being viewed, deleted or budgeted: a `Component`, `EmissionSpec` or `HitEfficiency`), never an `EmissionSource`, which is embedded in an `EmissionSpec` and has no page of its own. No other query uses `source__id` or `source.id`. The branch is dead, `source.id_1` is a leftover of an older design, and it is dropped. No index is added. (Removing the dead branch is a separate cleanup and not in this plan.)
 
-**Where it runs.**
-- `create_app` calls `ensure_schema(drop_stale_indexes=config['SCHEMA_DROP_STALE_INDEXES'])` right after `mongoengine.connect`, before anything reads the database (Task 5). Starting on a newer database raises `SchemaTooNewError` out of `create_app`, so gunicorn exits with the message.
-- `bgexplorer-schema status` (dry run) and `bgexplorer-schema upgrade [--keep-stale-indexes]` (Task 4), for operators who run the commands before deploying, and as the only way to see what a server will do.
-- The maintenance page shows `check_schema()` and has an **Update the schema** button (Task 6), which matters when `SCHEMA_DROP_STALE_INDEXES` is false and the start no longer drops indexes.
+**What may change at server start, and what may not (decision D2).** Index changes are safe to make by every worker at start, whoever gets there first: creating an index changes no data, dropping an unused one changes none, and both can be repeated. Everything else (a changed field, a backfill, a re-encoded value) can destroy data, can't be undone and must not race with running servers, so it is run by a person: back up, stop the servers, `bgexplorer-schema upgrade`, start the servers. That is what `SCHEMA_VERSION` means: it is raised *only* for a change that needs a data migration, never for an index change.
 
-**Lock design.** The first process to find an old database takes a lock stored on the version document with one compare-and-swap `update_one` on `{'_id': 'schema', 'version': v, '$or': [{'lock': None}, {'lock.at': {'$lt': expired}}]}`. If it wins it migrates `v -> v+1`, writes the new version and clears the lock in one update; if it loses it polls every `POLL_SECONDS` (0.5 s) and re-reads the version. A lock older than `LOCK_TIMEOUT` (3600 s) is taken over. A migration that raises releases the lock and surfaces as `SchemaError`; the version is not advanced. A database with no `version_info` that holds no data of the models' is *fresh* and is marked current without running migrations; one that holds data is version 0 and runs the baseline migration `0 -> 1`. Two processes inserting the first version document at once are resolved by the unique `_id` (`DuplicateKeyError` is caught and the document re-read).
+**Where it runs.**
+- `create_app` calls `ensure_schema(drop_stale_indexes=config['SCHEMA_DROP_STALE_INDEXES'])` right after `mongoengine.connect`, before anything reads the database (Task 6). Starting on a newer database raises `SchemaTooNewError`, and starting on one that needs a migration raises `MigrationPendingError`, out of `create_app`, so gunicorn exits with the message (which says what to run). Both leave the database untouched.
+- `bgexplorer-schema status` (dry run) and `bgexplorer-schema upgrade [--keep-stale-indexes]` (Task 5): `upgrade` is the **only** caller of `upgrade_schema`, the only code that migrates data.
+- The maintenance page shows `check_schema()` and has an **Update the indexes** button that calls `ensure_schema()` (Task 7), which matters when `SCHEMA_DROP_STALE_INDEXES` is false and the start no longer drops indexes. If a migration is pending the page shows that instead of a button; it can only be reached then if the database changed after the server started (a restore from an older backup, say), because a server doesn't start on such a database.
+
+**The unversioned database (decision D2).** A database with no `version_info` document is told apart by whether it holds any document of a collection the models own:
+- no data: it is *new*; `ensure_schema` stamps it with `SCHEMA_VERSION`, and no migration will ever run on it;
+- data: it was written before versions were recorded. It is taken to be at `BASELINE_VERSION` (1), the data layout of the last release before this plan, and documented as such. At this plan `BASELINE_VERSION == SCHEMA_VERSION`, so a start stamps it and syncs indexes. Once a later plan raises `SCHEMA_VERSION`, the same database is refused until `upgrade` has migrated it from 1. There is deliberately no migration "0 -> 1": the baseline layout is the current layout, there is nothing to migrate, and an empty step would only invent a version no database was ever written at.
+- The stamp is written only after the checks pass, so a refused start leaves an unversioned database unversioned.
+- Two processes stamping at once are resolved by the unique `_id` (`DuplicateKeyError` is ignored). `_read_state` reads the version before and after looking at the data, so a process that sees data written by another's first index sync does not mistake the database for an old one.
+
+**Lock design (only `upgrade` takes it).** `_migrate` takes a lock stored on the version document with one compare-and-swap `update_one` on `{'_id': 'schema', 'version': v, '$or': [{'lock': None}, {'lock.at': {'$lt': expired}}]}`. If it wins it runs the migration `v -> v+1`, writes the new version and clears the lock in one update, and repeats until `SCHEMA_VERSION`. If it loses because another process holds a live lock it **raises at once** ("Another process has been migrating the database since <time> UTC. If it died, its lock expires 3600 s after that.") rather than polling: the operator stopped the servers and can see the other `upgrade`, and a polling wait would only hide a stuck one. If the lock was released or the version moved between the attempt and the re-read, it looks again. A lock older than `LOCK_TIMEOUT` (3600 s) is taken over, so migrations must be safe to run again. A migration that raises releases the lock and surfaces as `SchemaError("The migration from schema version N failed: ... The database is still at version N.")`; the version is not advanced, and `upgrade` can be run again once the cause is fixed. `ensure_schema` does not take the lock; it only reads it, to say "a migration is in progress" instead of "run upgrade" when it refuses.
 
 **Index sync design.**
 - Indexes are read with pymongo's `index_information()`, not mongoengine's `list_indexes()`, because the latter creates the indexes it expects as a side effect.
@@ -77,10 +89,10 @@ So the check done at every start costs about 10 ms on a current database; the on
 
 ## How a later plan adds a migration
 
-Plans 2-6 that need a one-off data change do exactly this in `src/bgexplorer/models/schema.py`, and add a test in `tests/test_schema.py`'s `TestMigrations` style:
+Order of the plans is strictly 1, 2, 3, 4, 5, 6 (decision D6). **This plan stays at `SCHEMA_VERSION = 1` with an empty migration registry**; its tests exercise the registry with test-only migrations (`with_migrations`), which patch `schema._migrations` and `schema.SCHEMA_VERSION` and so never leak. Plan 02 owns the first real one, 1 -> 2 (the `spectra_digest` backfill); a later plan that needs another continues from there. To add one, in `src/bgexplorer/models/schema.py`:
 
-1. Change `SCHEMA_VERSION = 1` to `SCHEMA_VERSION = 2`.
-2. Add, below `_baseline`, a function that takes the pymongo database and moves data from version 1 to 2:
+1. Change `SCHEMA_VERSION = 1` to `SCHEMA_VERSION = 2` (one more than the current value).
+2. Add, below `_check_registry`'s section header ("migrations"), a function that takes the pymongo database and moves data from version 1 to 2:
 
 ```python
 @migration(1)
@@ -90,7 +102,9 @@ def _example(db) -> None:
                                   {'$rename': {'old_name': 'new_name'}})
 ```
 
-`_check_registry()` runs at the start of every `ensure_schema()` and `check_schema()` and raises `SchemaError` if there is no migration for some version below `SCHEMA_VERSION`, so forgetting step 2 fails every test that calls them (`TestMigrations` shows how a test registers its own migrations). A migration must be safe to run again, because a process that dies after the work but before the version is recorded runs it a second time.
+3. Add a test that builds a database at version 1 holding documents in the old layout (`self.at_version(1)` and `insert_one`), calls `upgrade_schema()`, and checks the documents, the recorded version, and that a second call changes nothing.
+
+Because `ensure_schema`, `check_schema` and `upgrade_schema` all call `_check_registry()` first, forgetting step 2 raises `SchemaError` ("No migration from schema version(s) [1]") in every test that starts the application. A migration must be safe to run again, because a process that dies after the work but before the version is recorded runs it a second time, and `upgrade` takes the lock over an hour later. After step 1, every deployment's servers refuse to start until `bgexplorer-schema upgrade` has run; that is the intended release procedure (stop, back up, upgrade, start) and the release notes of that plan must say so. Do not raise `SCHEMA_VERSION` for an index-only change.
 
 ---
 
@@ -98,9 +112,9 @@ def _example(db) -> None:
 
 | File | Responsibility |
 |---|---|
-| `src/bgexplorer/models/schema.py` (create) | everything of this plan: `SCHEMA_VERSION`, `owned_classes`, `declared_indexes`, `SchemaError`, `SchemaTooNewError`, `SchemaReport`, `migration`, `ensure_schema`, `check_schema` |
-| `tests/test_schema.py` (create) | unit tests of the module, on the real MongoDB |
-| `tests/test_schema_startup.py` (create) | `create_app` brings the schema up to date, or refuses |
+| `src/bgexplorer/models/schema.py` (create) | everything of this plan: `SCHEMA_VERSION`, `BASELINE_VERSION`, `owned_classes`, `declared_indexes`, `SchemaError`, `SchemaTooNewError`, `MigrationPendingError`, `SchemaReport`, `migration`, `ensure_schema`, `upgrade_schema`, `check_schema` |
+| `tests/test_schema.py` (create) | unit tests of the module, on the real MongoDB (35 tests) |
+| `tests/test_schema_startup.py` (create) | `create_app` syncs the indexes, or refuses (7 tests) |
 | `tests/test_cli.py` (modify) | `TestSchemaCli` |
 | `tests/test_admin.py` (modify) | `TestAdminSchema` |
 | `src/bgexplorer/cli.py` (modify) | `schema_cli`, `schema_main` |
@@ -110,9 +124,9 @@ def _example(db) -> None:
 | `src/bgexplorer/application/admin.py` (modify) | show the report, `sync_schema` route |
 | `src/bgexplorer/application/templates/admin_maintenance.html` (modify) | the Schema section |
 | `docs/cli.md`, `docs/admin.md` (modify) | the command, the maintenance item, the config setting |
-| `docs/superpowers/notes/2026-11-19-prebeta-review.md` (modify, Task 7) | correct the stale-index claim |
+| `docs/superpowers/notes/2026-11-19-prebeta-review.md` (modify, Task 8) | correct the stale-index claim |
 
-`schema.py` is one module of about 370 lines. It is not split because its parts (discovery, plan, migrate, apply) share the same few types and are only used through `ensure_schema`/`check_schema`.
+`schema.py` is one module of about 470 lines. It is not split because its parts (discovery, plan, version, migrate, apply) share the same few types and are only used through `ensure_schema`/`upgrade_schema`/`check_schema`.
 
 It imports `bgexplorer.versioning` and `bgexplorer.jobs.models` (relatively, with `# noqa: F401`) only so that every model class has been defined when `owned_classes()` walks `Document.__subclasses__()`; there is no import cycle because neither imports `models.schema`.
 
@@ -126,13 +140,13 @@ It imports `bgexplorer.versioning` and `bgexplorer.jobs.models` (relatively, wit
 
 **Interfaces:**
 - Consumes: mongoengine `Document._meta['index_specs']` and `_get_collection_name()`.
-- Produces (used by Tasks 2-6):
-  - `SCHEMA_VERSION: int = 1`, `INFO_COLLECTION = 'version_info'`, `SCHEMA_ID = 'schema'`, `LOCK_TIMEOUT: float`, `POLL_SECONDS: float`, `INDEX_NOT_FOUND = 27`
+- Produces (used by Tasks 2-7):
+  - `SCHEMA_VERSION: int = 1`, `BASELINE_VERSION: int = 1`, `INFO_COLLECTION = 'version_info'`, `SCHEMA_ID = 'schema'`, `LOCK_TIMEOUT: float`, `INDEX_NOT_FOUND = 27`
   - `Key = Tuple[Tuple[str, Any], ...]`, an index key as `(('field', direction), ...)`
-  - `owned_classes() -> Dict[str, List[type]]`: collection name to the non-abstract `Document` subclasses of `bgexplorer.*` stored in it, base class first
+  - `owned_classes() -> Dict[str, List[type]]`: collection name to the non-abstract `Document` subclasses of `bgexplorer.*` stored in it, sorted by class name
   - `declared_indexes(classes: List[type]) -> Dict[Key, tuple]`: key to `(unique, sparse, expireAfterSeconds)`
   - `_existing_indexes(collection) -> Dict[Key, Tuple[str, tuple]]`: key to `(index name, options)`, without `_id_`
-  - test helpers `SchemaTestCase` (fresh scratch database in `self.db`, `make_old_database()`, `index_names(collection)`)
+  - test helper `SchemaTestCase` (fresh scratch database in `self.db`, `make_old_database()`, `index_names(collection)`, `all_indexes()`)
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -184,6 +198,10 @@ class SchemaTestCase(unittest.TestCase):
     def index_names(self, collection):
         return set(self.db[collection].index_information())
 
+    def all_indexes(self):
+        return {name: self.index_names(name)
+                for name in self.db.list_collection_names()}
+
 
 class TestDeclaredIndexes(SchemaTestCase):
     def test_owned_classes_are_grouped_by_collection(self):
@@ -232,13 +250,22 @@ Create `src/bgexplorer/models/schema.py` with:
 
 ```python
 """ The version of the database schema, and what brings a database up to it:
-data migrations and the indexes the models declare.
+data migrations, which are run explicitly, and the indexes the models declare,
+which the server synchronises itself.
 
 The version is kept in one document, `{_id: 'schema', version: N}`, in the
-collection `version_info`. `ensure_schema` runs when the server starts (and
-from `bgexplorer-schema upgrade`); it is safe to run in several processes at
-once. A database with no such document is either new, and stamped with the
-current version, or older than this module, and migrated from version 0.
+collection `version_info`.
+
+* `ensure_schema` runs when the server starts. It creates the indexes the
+  models declare and drops the ones they don't, and changes no data. If the
+  database is older than `SCHEMA_VERSION` (a data migration is pending) or
+  newer, it raises and changes nothing.
+* `upgrade_schema` is what `bgexplorer-schema upgrade` runs: the pending
+  migrations, one process at a time, then `ensure_schema`. Nothing else ever
+  migrates.
+* A database with no version document is either new, and stamped with the
+  current version, or has data from before versions were recorded, and is
+  taken to be at `BASELINE_VERSION`.
 
 To change the data layout: raise `SCHEMA_VERSION` by one and add a function
 decorated with `@migration(<the old version>)`. To add, change or remove an
@@ -246,7 +273,6 @@ index, change the model's `meta`; the indexes are synchronised from it.
 """
 import datetime
 import logging
-import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -264,12 +290,15 @@ log = logging.getLogger(__name__)
 # Increase when a change needs a migration, and add the `@migration` for it.
 # Index changes don't: they are synchronised from the models' `meta`.
 SCHEMA_VERSION = 1
+# The version of a database that has data but no recorded version. It is the
+# data layout of the last release before versions were recorded, so a
+# migration from it is a migration from that layout.
+BASELINE_VERSION = 1
 INFO_COLLECTION = 'version_info'
 SCHEMA_ID = 'schema'
 # a migration whose process died is taken over after this long, so
 # migrations must be safe to run again from the start
 LOCK_TIMEOUT = 3600.0
-POLL_SECONDS = 0.5
 # server error code: the index to drop does not exist
 INDEX_NOT_FOUND = 27
 
@@ -343,7 +372,7 @@ def _existing_indexes(collection) -> Dict[Key, Tuple[str, tuple]]:
             if name != '_id_'}
 ```
 
-(`datetime`, `logging`, `time`, `uuid`, `dataclass`, `field`, `DuplicateKeyError` and `OperationFailure` are imported now and used in Tasks 2-3; flake8 reports them as unused until then, so don't run flake8 before Task 7.)
+(`datetime`, `logging`, `uuid`, `dataclass`, `field`, `Callable`, `Optional`, `DuplicateKeyError`, `OperationFailure` and `log` are imported now and used in Tasks 2-4; flake8 reports them as unused until then, so don't run flake8 before Task 8.)
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
@@ -367,11 +396,11 @@ git commit -m "Add models.schema: discover the indexes the models declare"
 
 **Interfaces:**
 - Consumes: `owned_classes`, `declared_indexes`, `_existing_indexes`, `Key`, `INDEX_NOT_FOUND` from Task 1.
-- Produces (used by Tasks 3-6):
+- Produces (used by Tasks 3-7):
   - `class SchemaError(RuntimeError)`
-  - `SchemaReport` dataclass with `found: Optional[int]`, `version: int`, `fresh: bool`, `migrations: List[int]`, `created`, `replaced`, `dropped`, `kept: List[str]` (entries like `'source_term.placement_ids_1'`), `applied: bool = True`; property `changed -> bool`; method `lines() -> List[str]` (past tense when `applied`, else "Would ...")
+  - `SchemaReport` dataclass with `found: Optional[int]`, `version: Optional[int]`, `fresh: bool`, `migrations: List[int]`, `created`, `replaced`, `dropped`, `kept: List[str]` (entries like `'source_term.placement_ids_1'`), `applied: bool = True`; property `changed -> bool`; method `lines() -> List[str]` (past tense when `applied`, else "Would ...")
   - `_plan_indexes(db, owned) -> List[_IndexPlan]`, `_record(plans, report, drop_stale)`, `_apply_indexes(db, plans, drop_stale)`
-  - `ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport`, index-only for now (Task 3 replaces the function)
+  - `ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport`, index-only for now (Task 3 replaces the function and two members of `SchemaReport`)
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -412,14 +441,11 @@ class TestEnsureSchema(SchemaTestCase):
     def test_second_run_changes_nothing(self):
         self.make_old_database()
         ensure_schema()
-        indexes = {name: self.index_names(name)
-                   for name in self.db.list_collection_names()}
+        indexes = self.all_indexes()
         report = ensure_schema()
         self.assertFalse(report.changed)
         self.assertEqual(len(report.lines()), 1)
-        self.assertEqual({name: self.index_names(name)
-                          for name in self.db.list_collection_names()},
-                         indexes)
+        self.assertEqual(self.all_indexes(), indexes)
 
     def test_assembly_index_is_kept_and_id_index_and_foreign_collections_untouched(self):
         self.make_old_database()
@@ -481,14 +507,16 @@ class SchemaError(RuntimeError):
 
 @dataclass
 class SchemaReport:
-    """ What `ensure_schema` did, or what `check_schema` says it would do """
+    """ What `ensure_schema` or `upgrade_schema` did, or what `check_schema`
+    says they would do
+    """
     # the version the database recorded, None if it recorded none
     found: Optional[int] = None
     # the version it is at afterwards
     version: Optional[int] = None
-    # it had no data, so was marked as current without migrations
+    # it had no data, so was marked as current
     fresh: bool = False
-    # the `from_version` of each migration
+    # the `from_version` of each migration run, or still to run
     migrations: List[int] = field(default_factory=list)
     # '<collection>.<index name>' of each index
     created: List[str] = field(default_factory=list)
@@ -615,21 +643,22 @@ git commit -m "Create the indexes the models declare and drop the ones they don'
 
 ---
 
-### Task 3: Schema version, migrations and the lock
+### Task 3: The version, the refusals and the migration registry
+
+`ensure_schema` becomes the function every worker runs at start: it reads the version, refuses (changing nothing) if the database is newer or needs a migration, stamps an unversioned database, and syncs the indexes. No migration runs here; the migration runner is Task 4.
 
 **Files:**
-- Modify: `src/bgexplorer/models/schema.py` (replace the end)
-- Modify: `tests/test_schema.py` (imports, append)
+- Modify: `src/bgexplorer/models/schema.py` (two edits to `SchemaReport`, replace `ensure_schema`, add the version section)
+- Modify: `tests/test_schema.py` (imports, helpers, append)
 
 **Interfaces:**
-- Consumes: everything from Tasks 1-2.
-- Produces (used by Tasks 4-6, and by later plans):
-  - `class SchemaTooNewError(SchemaError)` with `.found` and `.expected`; its message is "The database is at schema version N, but this bgexplorer only knows versions up to M. Run the bgexplorer that wrote it, or upgrade this one. The database has not been changed."
-  - `migration(from_version: int)` decorator registering `(db) -> None`; `ValueError` on a second migration for the same version
-  - `_baseline` registered for version 0
-  - `ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport` (final)
-  - `_check_registry()`, `_record_version(db) -> Optional[int]`, `_has_data(db, owned) -> bool`, `_upgrade(db, owned, report)` (used by `check_schema` in Task 4)
-  - `SchemaReport.found/version/fresh/migrations` are now filled in
+- Consumes: Tasks 1-2.
+- Produces (used by Tasks 4-7):
+  - `class SchemaTooNewError(SchemaError)` with `found`, `expected`; `class MigrationPendingError(SchemaError)` with `found`, `expected`, `running: bool`
+  - `migration(from_version) -> decorator`, `_migrations: Dict[int, Callable]`, `_check_registry()` (raises `SchemaError` if some version in `range(BASELINE_VERSION, SCHEMA_VERSION)` has no migration)
+  - `_now()`, `_lock_is_live(lock)`, `_has_data(db, owned)`, `_record_version(db) -> Optional[int]`, `_read_state(db, owned) -> (found, version, fresh)`, `_stamp(db, version)`, `_require_current(db, version)`
+  - the final `ensure_schema`: `found is None` is also a change (`SchemaReport.changed`), and `SchemaReport.lines()` explains the baseline
+  - test helpers: `self.calls`, `at_version(version, **extra)`, `with_migrations(*from_versions)`, `_info(db)`
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -647,24 +676,52 @@ from mongoengine import Document, StringField
 
 from bgexplorer.models import schema
 from bgexplorer.models.schema import (
-    SCHEMA_VERSION, SchemaError, SchemaTooNewError, declared_indexes,
-    ensure_schema, owned_classes)
+    BASELINE_VERSION, SCHEMA_VERSION, MigrationPendingError, SchemaError,
+    SchemaTooNewError, declared_indexes, ensure_schema, owned_classes)
 from tests.dbutil import check_test_db, connect_test_db
+```
+
+Between `_ScratchDoc` and `class SchemaTestCase` add:
+
+```python
+def _info(db):
+    return db['version_info'].find_one({'_id': 'schema'})
+```
+
+In `SchemaTestCase.setUp`, after `self.db.client.drop_database(self.db.name)` add `self.calls = []`. After the method `all_indexes` add:
+
+```python
+    def at_version(self, version, **extra):
+        self.db['version_info'].replace_one(
+            {'_id': 'schema'},
+            {'_id': 'schema', 'version': version, 'lock': None, **extra},
+            upsert=True)
+
+    def with_migrations(self, *from_versions):
+        """ Make the schema as many versions newer as there are migrations,
+        each one recording in `self.calls` that it ran and inserting a
+        document into the collection `migrated`
+        """
+        def make(v):
+            def run(db):
+                self.calls.append(v)
+                db['migrated'].insert_one({'from': v})
+            return run
+        for patch in (
+                mock.patch.dict(schema._migrations,
+                                {v: make(v) for v in from_versions}),
+                mock.patch.object(schema, 'SCHEMA_VERSION',
+                                  max(from_versions) + 1)):
+            patch.start()
+            self.addCleanup(patch.stop)
 ```
 
 Append to the end of the file, after two blank lines:
 
 ```python
-def _info(db):
-    return db['version_info'].find_one({'_id': 'schema'})
-
-
 class TestSchemaVersion(SchemaTestCase):
-    def test_new_database_is_marked_current_without_migrating(self):
-        baseline = mock.Mock()
-        with mock.patch.dict(schema._migrations, {0: baseline}):
-            report = ensure_schema()
-        baseline.assert_not_called()
+    def test_new_database_is_marked_current(self):
+        report = ensure_schema()
         self.assertTrue(report.fresh)
         self.assertIsNone(report.found)
         self.assertEqual(report.version, SCHEMA_VERSION)
@@ -672,13 +729,14 @@ class TestSchemaVersion(SchemaTestCase):
         self.assertEqual(_info(self.db)['version'], SCHEMA_VERSION)
         self.assertIsNone(_info(self.db)['lock'])
 
-    def test_database_without_a_version_is_migrated_from_zero(self):
+    def test_database_with_data_and_no_version_is_taken_as_the_baseline(self):
         stale = self.make_old_database()
         report = ensure_schema()
         self.assertFalse(report.fresh)
         self.assertIsNone(report.found)
-        self.assertEqual(report.migrations, [0])
-        self.assertEqual(_info(self.db)['version'], SCHEMA_VERSION)
+        self.assertTrue(report.changed)
+        self.assertTrue(any('baseline' in line for line in report.lines()))
+        self.assertEqual(_info(self.db)['version'], BASELINE_VERSION)
         self.assertFalse(set(stale) & self.index_names('source_term'))
 
     def test_second_run_changes_nothing(self):
@@ -695,22 +753,20 @@ class TestSchemaVersion(SchemaTestCase):
 
     def test_servers_starting_together_on_an_old_database(self):
         stale = self.make_old_database()
-        errors, reports = [], []
+        errors = []
 
         def run():
             try:
-                reports.append(ensure_schema())
+                ensure_schema()
             except Exception as e:  # reported by the assertion below
                 errors.append(e)
-        with mock.patch.object(schema, 'POLL_SECONDS', 0.02):
-            threads = [threading.Thread(target=run) for _ in range(4)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
+        threads = [threading.Thread(target=run) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
         self.assertEqual(errors, [])
-        self.assertEqual(_info(self.db)['version'], SCHEMA_VERSION)
-        self.assertEqual(sum(bool(r.migrations) for r in reports), 1)
+        self.assertEqual(_info(self.db)['version'], BASELINE_VERSION)
         self.assertFalse(set(stale) & self.index_names('source_term'))
         self.assertIn('assemblyRoot_1', self.index_names('source_term'))
 
@@ -718,14 +774,13 @@ class TestSchemaVersion(SchemaTestCase):
 class TestNewerDatabase(SchemaTestCase):
     def setUp(self):
         super().setUp()
-        self.stale = self.make_old_database()
+        self.make_old_database()
         self.newer = {'_id': 'schema', 'version': SCHEMA_VERSION + 1,
                       'lock': None}
         self.db['version_info'].insert_one(dict(self.newer))
 
     def test_is_refused_and_not_changed(self):
-        before = {name: self.index_names(name)
-                  for name in self.db.list_collection_names()}
+        before = self.all_indexes()
         with self.assertRaises(SchemaTooNewError) as caught:
             ensure_schema()
         message = str(caught.exception)
@@ -733,123 +788,118 @@ class TestNewerDatabase(SchemaTestCase):
         self.assertIn(str(SCHEMA_VERSION), message)
         self.assertEqual(caught.exception.found, SCHEMA_VERSION + 1)
         self.assertEqual(_info(self.db), self.newer)
-        self.assertEqual({name: self.index_names(name)
-                          for name in self.db.list_collection_names()}, before)
+        self.assertEqual(self.all_indexes(), before)
 
 
-class TestMigrations(SchemaTestCase):
-    def setUp(self):
-        super().setUp()
-        self.calls = []
-        self.at_version(1)
-
-    def at_version(self, version, **extra):
-        self.db['version_info'].replace_one(
-            {'_id': 'schema'},
-            {'_id': 'schema', 'version': version, 'lock': None, **extra},
-            upsert=True)
-
-    def migrations(self, *from_versions):
-        """ Replace the migrations by ones that record that they ran, and
-        raise SCHEMA_VERSION to follow the last of them
-        """
-        def make(v):
-            def run(db):
-                self.calls.append(v)
-                db['migrated'].insert_one({'from': v})
-            return run
-        patched = {v: make(v) for v in from_versions}
-        stack = mock.patch.dict(schema._migrations, patched)
-        stack.start()
-        self.addCleanup(stack.stop)
-        version = mock.patch.object(
-            schema, 'SCHEMA_VERSION', max(from_versions) + 1)
-        version.start()
-        self.addCleanup(version.stop)
-
-    def test_pending_migrations_run_in_order_once(self):
-        self.migrations(1, 2)
-        report = ensure_schema()
-        self.assertEqual(self.calls, [1, 2])
-        self.assertEqual(report.migrations, [1, 2])
-        self.assertEqual(_info(self.db)['version'], 3)
-        ensure_schema()
-        self.assertEqual(self.calls, [1, 2])
-
-    def test_failed_migration_keeps_version_and_releases_lock(self):
-        self.migrations(1)
-        failing = mock.Mock(side_effect=ValueError('boom'))
-        with mock.patch.dict(schema._migrations, {1: failing}):
-            with self.assertRaisesRegex(SchemaError, 'version 1.*boom'):
-                ensure_schema()
+class TestPendingMigration(SchemaTestCase):
+    """ The server never migrates; it refuses and says what to run """
+    def assert_refused_and_unchanged(self):
+        before = self.all_indexes()
         info = _info(self.db)
-        self.assertEqual(info['version'], 1)
-        self.assertIsNone(info['lock'])
-        ensure_schema()
-        self.assertEqual(_info(self.db)['version'], 2)
-
-    def test_waits_while_another_process_migrates(self):
-        self.migrations(1)
-        now = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-        self.at_version(1, lock={'owner': 'other', 'at': now})
-        finish = threading.Timer(0.3, lambda: self.db['version_info'].update_one(
-            {'_id': 'schema'}, {'$set': {'version': 2, 'lock': None}}))
-        finish.start()
-        self.addCleanup(finish.join)
-        with mock.patch.object(schema, 'POLL_SECONDS', 0.02):
-            report = ensure_schema()
+        with self.assertRaises(MigrationPendingError) as caught:
+            ensure_schema()
+        self.assertEqual(caught.exception.found, 1)
+        self.assertEqual(caught.exception.expected, 2)
+        self.assertIn('bgexplorer-schema upgrade', str(caught.exception))
+        self.assertIn('version 1', str(caught.exception))
         self.assertEqual(self.calls, [])
-        self.assertEqual(report.migrations, [])
-        self.assertEqual(_info(self.db)['version'], 2)
+        self.assertEqual(_info(self.db), info)
+        self.assertEqual(self.all_indexes(), before)
+        self.assertNotIn('migrated', self.db.list_collection_names())
 
-    def test_takes_over_an_expired_lock(self):
-        self.migrations(1)
-        long_ago = (datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-                    - datetime.timedelta(seconds=schema.LOCK_TIMEOUT + 60))
+    def test_database_with_a_recorded_version_is_refused(self):
+        self.make_old_database()
+        self.at_version(1)
+        self.with_migrations(1)
+        self.assert_refused_and_unchanged()
+
+    def test_database_with_no_version_is_refused_and_not_stamped(self):
+        self.make_old_database()
+        self.with_migrations(1)
+        self.assert_refused_and_unchanged()
+        self.assertIsNone(_info(self.db))
+
+    def test_says_when_a_migration_is_running(self):
+        self.at_version(1, lock={'owner': 'other', 'at': schema._now()})
+        self.with_migrations(1)
+        with self.assertRaises(MigrationPendingError) as caught:
+            ensure_schema()
+        self.assertTrue(caught.exception.running)
+        self.assertIn('in progress', str(caught.exception))
+
+    def test_an_expired_lock_is_not_a_running_migration(self):
+        long_ago = schema._now() - datetime.timedelta(
+            seconds=schema.LOCK_TIMEOUT + 60)
         self.at_version(1, lock={'owner': 'dead', 'at': long_ago})
-        report = ensure_schema()
-        self.assertEqual(self.calls, [1])
-        self.assertEqual(report.migrations, [1])
-        self.assertIsNone(_info(self.db)['lock'])
+        self.with_migrations(1)
+        with self.assertRaises(MigrationPendingError) as caught:
+            ensure_schema()
+        self.assertFalse(caught.exception.running)
 
-    def test_concurrent_processes_migrate_once(self):
-        self.migrations(1)
-        original = schema._migrations[1]
+    def test_a_version_without_a_migration_is_a_registry_error(self):
+        with mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+            with self.assertRaisesRegex(SchemaError, r'No migration.*\[1\]'):
+                ensure_schema()
 
-        def migrate(db):
-            threading.Event().wait(0.2)
-            original(db)
-        schema._migrations[1] = migrate
-        errors, reports = [], []
-
-        def run():
-            try:
-                reports.append(ensure_schema())
-            except Exception as e:  # reported by the assertion below
-                errors.append(e)
-        with mock.patch.object(schema, 'POLL_SECONDS', 0.02):
-            threads = [threading.Thread(target=run) for _ in range(3)]
-            for thread in threads:
-                thread.start()
-            for thread in threads:
-                thread.join()
-        self.assertEqual(errors, [])
-        self.assertEqual(self.calls, [1])
-        self.assertEqual(sum(bool(r.migrations) for r in reports), 1)
-        self.assertEqual(_info(self.db)['version'], 2)
+    def test_migration_cannot_be_registered_twice(self):
+        with mock.patch.dict(schema._migrations, {}, clear=True):
+            schema.migration(1)(lambda db: None)
+            with self.assertRaises(ValueError):
+                schema.migration(1)(lambda db: None)
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema.py -v`
-Expected: collection error `ImportError: cannot import name 'SCHEMA_VERSION' from 'bgexplorer.models.schema'`
+Expected: collection error `ImportError: cannot import name 'MigrationPendingError' from 'bgexplorer.models.schema'`
 
 - [ ] **Step 3: Write the implementation**
 
-In `src/bgexplorer/models/schema.py` delete the whole index-only `ensure_schema` function at the end of the file (from `def ensure_schema(` to `return report`), then append, after two blank lines:
+In `src/bgexplorer/models/schema.py`, in `SchemaReport`, replace
 
 ```python
-# -------------------------------------------------------------- migrations
+    @property
+    def changed(self) -> bool:
+        return bool(self.fresh or self.migrations or self.created
+                    or self.replaced or self.dropped)
+```
+
+with
+
+```python
+    @property
+    def changed(self) -> bool:
+        # a database with no recorded version gets one
+        return bool(self.found is None or self.migrations or self.created
+                    or self.replaced or self.dropped)
+```
+
+and in `SchemaReport.lines`, replace
+
+```python
+        if self.fresh:
+            lines.append(say("The database is new, so is marked as current",
+                             "The database is new, so would be marked as "
+                             "current"))
+```
+
+with
+
+```python
+        if self.fresh:
+            lines.append(say("The database is new, so is marked as current",
+                             "The database is new, so would be marked as "
+                             "current"))
+        elif self.found is None:
+            lines.append(
+                f"No version was recorded, so the database is taken to be "
+                f"at the baseline version {BASELINE_VERSION}")
+```
+
+Delete the Task 2 `ensure_schema` function (the last function of the file) and append, after two blank lines:
+
+```python
+# ----------------------------------------------------------------- version
 
 class SchemaTooNewError(SchemaError):
     """ The database was written by a newer bgexplorer than this one """
@@ -861,6 +911,27 @@ class SchemaTooNewError(SchemaError):
             "changed.")
         self.found = found
         self.expected = expected
+
+
+class MigrationPendingError(SchemaError):
+    """ The database is older than this bgexplorer needs, and only
+    `bgexplorer-schema upgrade` migrates data
+    """
+    def __init__(self, found: int, expected: int, running: bool = False):
+        if running:
+            how = ("A migration is in progress. Wait for "
+                   "`bgexplorer-schema upgrade` to finish, then start again.")
+        else:
+            how = ("Servers don't migrate data. Stop them, back up the "
+                   "database, run `bgexplorer-schema upgrade` (with the same "
+                   "--uri) and start them again.")
+        super().__init__(
+            f"The database is at schema version {found}, but this bgexplorer "
+            f"needs version {expected}. {how} The database has not been "
+            "changed.")
+        self.found = found
+        self.expected = expected
+        self.running = running
 
 
 Migration = Callable[[Any], None]
@@ -882,21 +953,20 @@ def migration(from_version: int) -> Callable[[Migration], Migration]:
     return register
 
 
-@migration(0)
-def _baseline(db) -> None:
-    """ Databases from before the schema had a version need no change to
-    their data; their indexes are brought up to date after the migrations
-    """
-
-
 def _check_registry() -> None:
-    missing = [v for v in range(SCHEMA_VERSION) if v not in _migrations]
+    missing = [v for v in range(BASELINE_VERSION, SCHEMA_VERSION)
+               if v not in _migrations]
     if missing:
         raise SchemaError(f"No migration from schema version(s) {missing}")
 
 
 def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+
+
+def _lock_is_live(lock: Optional[dict]) -> bool:
+    return bool(lock) and lock['at'] >= _now() - datetime.timedelta(
+        seconds=LOCK_TIMEOUT)
 
 
 def _has_data(db, owned: Dict[str, List[type]]) -> bool:
@@ -909,70 +979,61 @@ def _record_version(db) -> Optional[int]:
     return None if doc is None else doc['version']
 
 
-def _upgrade(db, owned: Dict[str, List[type]], report: SchemaReport) -> None:
-    """ Run the migrations the database still needs, in only one process at
-    a time: the process that wins the lock runs a migration and the others
-    wait for it, then see that it is done
+def _read_state(db, owned: Dict[str, List[type]]
+                ) -> Tuple[Optional[int], int, bool]:
+    """ (the recorded version or None, the version the database is to be
+    taken as, whether it is new). Changes nothing.
     """
-    info = db[INFO_COLLECTION]
-    owner = uuid.uuid4().hex
-    while True:
-        doc = info.find_one({'_id': SCHEMA_ID})
-        if doc is None:
-            fresh = not _has_data(db, owned)
-            try:
-                info.insert_one({'_id': SCHEMA_ID, 'lock': None,
-                                 'version': SCHEMA_VERSION if fresh else 0,
-                                 'updated': _now()})
-                report.fresh = fresh
-            except DuplicateKeyError:
-                pass
-            continue
-        version = doc['version']
-        if version > SCHEMA_VERSION:
-            raise SchemaTooNewError(version, SCHEMA_VERSION)
-        if version == SCHEMA_VERSION:
-            return
-        now = _now()
-        expired = now - datetime.timedelta(seconds=LOCK_TIMEOUT)
-        claimed = info.update_one(
-            {'_id': SCHEMA_ID, 'version': version,
-             '$or': [{'lock': None}, {'lock.at': {'$lt': expired}}]},
-            {'$set': {'lock': {'owner': owner, 'at': now}}}).matched_count
-        if not claimed:
-            time.sleep(POLL_SECONDS)
-            continue
-        log.info("Migrating the database from schema version %d", version)
-        try:
-            _migrations[version](db)
-        except BaseException as e:
-            info.update_one({'_id': SCHEMA_ID, 'lock.owner': owner},
-                            {'$set': {'lock': None}})
-            if isinstance(e, Exception):
-                raise SchemaError(f"The migration from schema version "
-                                  f"{version} failed: {e}") from e
-            raise
-        info.update_one({'_id': SCHEMA_ID, 'lock.owner': owner},
-                        {'$set': {'version': version + 1, 'lock': None,
-                                  'updated': _now()}})
-        report.migrations.append(version)
+    found = _record_version(db)
+    if found is not None:
+        return found, found, False
+    has_data = _has_data(db, owned)
+    # Data without a version is only older than the version if it was there
+    # before any process wrote one, so look again, after looking at the data
+    found = _record_version(db)
+    if found is not None:
+        return found, found, False
+    return None, (BASELINE_VERSION if has_data else SCHEMA_VERSION), \
+        not has_data
+
+
+def _stamp(db, version: int) -> None:
+    try:
+        db[INFO_COLLECTION].insert_one(
+            {'_id': SCHEMA_ID, 'version': version, 'lock': None,
+             'updated': _now()})
+    except DuplicateKeyError:
+        pass  # another process did
+
+
+def _require_current(db, version: int) -> None:
+    if version > SCHEMA_VERSION:
+        raise SchemaTooNewError(version, SCHEMA_VERSION)
+    if version < SCHEMA_VERSION:
+        doc = db[INFO_COLLECTION].find_one({'_id': SCHEMA_ID}) or {}
+        raise MigrationPendingError(
+            version, SCHEMA_VERSION, running=_lock_is_live(doc.get('lock')))
 
 
 def ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport:
-    """ Bring the connected database up to `SCHEMA_VERSION`: run the
-    migrations it needs, create the indexes that the models declare and, if
-    `drop_stale_indexes`, drop the ones that no model declares from the
-    collections that the models own. Safe to call in several processes at
-    once, and cheap when there is nothing to do.
+    """ Create the indexes that the models declare in the connected database
+    and, if `drop_stale_indexes`, drop the ones that no model declares from
+    the collections that the models own. Records the version of a database
+    that has none. Never changes data, and is safe to call in several
+    processes at once and cheap when there is nothing to do.
 
-    Raises SchemaTooNewError, before changing anything, if the database is
-    newer than this code, and SchemaError if it can't be brought up to date.
+    Raises, before changing anything, SchemaTooNewError if the database is
+    newer than this code and MigrationPendingError if it is older; and
+    SchemaError if an index can't be built.
     """
     _check_registry()
     db = mongoengine.get_db()
     owned = owned_classes()
-    report = SchemaReport(found=_record_version(db), version=SCHEMA_VERSION)
-    _upgrade(db, owned, report)
+    found, version, fresh = _read_state(db, owned)
+    _require_current(db, version)
+    if found is None:
+        _stamp(db, version)
+    report = SchemaReport(found=found, version=SCHEMA_VERSION, fresh=fresh)
     plans = _plan_indexes(db, owned)
     _record(plans, report, drop_stale_indexes)
     _apply_indexes(db, plans, drop_stale_indexes)
@@ -982,73 +1043,183 @@ def ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport:
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema.py -v`
-Expected: 21 passed (the concurrency and lock tests wait for each other, so this takes up to a minute)
+Expected: 22 passed (the 11 of Task 2 still pass: `TestEnsureSchema` never sees a version because the `version_info` it stamps is created by the first call)
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add src/bgexplorer/models/schema.py tests/test_schema.py
-git commit -m "Record a schema version, run migrations under a lock, refuse newer databases"
+git commit -m "Record the schema version; refuse a newer or unmigrated database"
 ```
 
 ---
 
-### Task 4: `check_schema` and the `bgexplorer-schema` command
+### Task 4: Migrations, `upgrade_schema` and `check_schema`
 
 **Files:**
 - Modify: `src/bgexplorer/models/schema.py` (append)
 - Modify: `tests/test_schema.py` (imports, append)
-- Modify: `src/bgexplorer/cli.py`
-- Modify: `tests/test_cli.py`
-- Modify: `pyproject.toml`
-- Modify: `docs/cli.md`
 
 **Interfaces:**
-- Consumes: `_check_registry`, `_record_version`, `_has_data`, `_plan_indexes`, `_record`, `SchemaReport`, `SchemaTooNewError`, `ensure_schema` from Tasks 1-3.
-- Produces:
-  - `check_schema() -> SchemaReport`: what `ensure_schema()` would do (with `drop_stale_indexes=True`), `applied=False`, changes nothing, raises `SchemaTooNewError`. Used by the CLI here and by the admin page in Task 6.
-  - `schema_cli` click group (`status`, `upgrade [--keep-stale-indexes]`) and `schema_main()`, the `bgexplorer-schema` console script.
+- Consumes: Tasks 1-3.
+- Produces (used by Tasks 5, 7):
+  - `_migrate(db, found, version) -> List[int]`: runs the migrations from `version` up to `SCHEMA_VERSION` under the lock; returns the versions migrated from
+  - `upgrade_schema(*, drop_stale_indexes: bool = True) -> SchemaReport`: the only function that migrates data
+  - `check_schema() -> SchemaReport`: what `upgrade_schema` would do, `applied=False`, `migrations` lists the pending ones; changes nothing
 
 - [ ] **Step 1: Write the failing tests**
 
-In `tests/test_schema.py` replace the import block at the top (everything above `class _ScratchDoc`) with:
+In `tests/test_schema.py` change the import of `bgexplorer.models.schema` to:
 
 ```python
-""" Tests of the schema version, migrations and index synchronisation """
-import datetime
-import threading
-import unittest
-from unittest import mock
-
-import mongoengine
-from mongoengine import Document, StringField
-
-from bgexplorer.models import schema
 from bgexplorer.models.schema import (
-    SCHEMA_VERSION, SchemaError, SchemaTooNewError, check_schema,
-    declared_indexes, ensure_schema, owned_classes)
-from tests.dbutil import check_test_db, connect_test_db
+    BASELINE_VERSION, SCHEMA_VERSION, MigrationPendingError, SchemaError,
+    SchemaTooNewError, check_schema, declared_indexes, ensure_schema,
+    owned_classes, upgrade_schema)
 ```
 
-Append to the end of `tests/test_schema.py`, after two blank lines:
+Append to the end of the file, after two blank lines:
 
 ```python
+class TestMigrations(SchemaTestCase):
+    def setUp(self):
+        super().setUp()
+        self.at_version(1)
+
+    def test_pending_migrations_run_in_order_once(self):
+        self.with_migrations(1, 2)
+        report = upgrade_schema()
+        self.assertEqual(self.calls, [1, 2])
+        self.assertEqual(report.found, 1)
+        self.assertEqual(report.migrations, [1, 2])
+        self.assertEqual(_info(self.db)['version'], 3)
+        self.assertIsNone(_info(self.db)['lock'])
+        report = upgrade_schema()
+        self.assertEqual(self.calls, [1, 2])
+        self.assertEqual(report.migrations, [])
+        self.assertFalse(report.changed)
+
+    def test_upgrade_makes_the_server_start(self):
+        self.with_migrations(1)
+        with self.assertRaises(MigrationPendingError):
+            ensure_schema()
+        upgrade_schema()
+        report = ensure_schema()
+        self.assertFalse(report.changed)
+
+    def test_database_with_no_version_migrates_from_the_baseline(self):
+        self.db['version_info'].drop()
+        stale = self.make_old_database()
+        self.with_migrations(BASELINE_VERSION)
+        report = upgrade_schema()
+        self.assertIsNone(report.found)
+        self.assertEqual(report.migrations, [BASELINE_VERSION])
+        self.assertEqual(self.calls, [BASELINE_VERSION])
+        self.assertEqual(_info(self.db)['version'], BASELINE_VERSION + 1)
+        self.assertFalse(set(stale) & self.index_names('source_term'))
+
+    def test_new_database_runs_no_migration(self):
+        self.db['version_info'].drop()
+        self.with_migrations(1)
+        report = upgrade_schema()
+        self.assertTrue(report.fresh)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(_info(self.db)['version'], 2)
+
+    def test_failed_migration_keeps_version_and_releases_lock(self):
+        self.with_migrations(1)
+        failing = mock.Mock(side_effect=ValueError('boom'))
+        with mock.patch.dict(schema._migrations, {1: failing}):
+            with self.assertRaisesRegex(SchemaError, 'version 1.*boom'):
+                upgrade_schema()
+        info = _info(self.db)
+        self.assertEqual(info['version'], 1)
+        self.assertIsNone(info['lock'])
+        upgrade_schema()
+        self.assertEqual(_info(self.db)['version'], 2)
+
+    def test_refuses_while_another_process_migrates(self):
+        self.with_migrations(1)
+        started = schema._now()
+        self.at_version(1, lock={'owner': 'other', 'at': started})
+        with self.assertRaisesRegex(SchemaError, 'Another process'):
+            upgrade_schema()
+        self.assertEqual(self.calls, [])
+        info = _info(self.db)
+        self.assertEqual((info['version'], info['lock']['owner']),
+                         (1, 'other'))
+
+    def test_takes_over_an_expired_lock(self):
+        self.with_migrations(1)
+        long_ago = schema._now() - datetime.timedelta(
+            seconds=schema.LOCK_TIMEOUT + 60)
+        self.at_version(1, lock={'owner': 'dead', 'at': long_ago})
+        report = upgrade_schema()
+        self.assertEqual(self.calls, [1])
+        self.assertEqual(report.migrations, [1])
+        self.assertIsNone(_info(self.db)['lock'])
+
+    def test_a_version_without_a_migration_is_a_registry_error(self):
+        with mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+            with self.assertRaisesRegex(SchemaError, 'No migration'):
+                check_schema()
+            with self.assertRaisesRegex(SchemaError, 'No migration'):
+                upgrade_schema()
+        self.assertEqual(_info(self.db)['version'], 1)
+
+    def test_concurrent_upgrades_migrate_once(self):
+        self.with_migrations(1)
+        original = schema._migrations[1]
+
+        def migrate(db):
+            threading.Event().wait(0.3)
+            original(db)
+        errors, reports = [], []
+
+        def run():
+            try:
+                reports.append(upgrade_schema())
+            except Exception as e:  # checked by the assertions below
+                errors.append(e)
+        with mock.patch.dict(schema._migrations, {1: migrate}):
+            threads = [threading.Thread(target=run) for _ in range(3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(self.calls, [1])
+        self.assertEqual(sum(bool(r.migrations) for r in reports), 1)
+        for error in errors:
+            self.assertRegex(str(error), 'Another process')
+        self.assertEqual(len(errors) + len(reports), 3)
+        self.assertEqual(_info(self.db)['version'], 2)
+
+
 class TestCheckSchema(SchemaTestCase):
     def test_reports_without_changing_anything(self):
         stale = self.make_old_database()
-        before = {name: self.index_names(name)
-                  for name in self.db.list_collection_names()}
+        before = self.all_indexes()
         report = check_schema()
         self.assertFalse(report.applied)
-        self.assertEqual(report.migrations, [0])
+        self.assertEqual(report.migrations, [])
         self.assertCountEqual(
             report.dropped, [f'source_term.{name}' for name in stale])
         self.assertTrue(any('Would drop' in line for line in report.lines()))
         self.assertIsNone(_info(self.db))
-        self.assertEqual({name: self.index_names(name)
-                          for name in self.db.list_collection_names()}, before)
+        self.assertEqual(self.all_indexes(), before)
+
+    def test_reports_the_migrations_that_upgrade_would_run(self):
+        self.make_old_database()
+        self.with_migrations(1, 2)
+        report = check_schema()
+        self.assertEqual(report.migrations, [1, 2])
+        self.assertIn('Would run migration 1 -> 2', report.lines())
+        self.assertIn('Would run migration 2 -> 3', report.lines())
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(_info(self.db))
 
     def test_new_database_needs_no_migration(self):
+        self.with_migrations(1)
         report = check_schema()
         self.assertTrue(report.fresh)
         self.assertEqual(report.migrations, [])
@@ -1061,14 +1232,143 @@ class TestCheckSchema(SchemaTestCase):
             check_schema()
 ```
 
+- [ ] **Step 2: Run the tests to verify they fail**
+
+Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema.py -v`
+Expected: collection error `ImportError: cannot import name 'check_schema' from 'bgexplorer.models.schema'`
+
+- [ ] **Step 3: Write the implementation**
+
+Append to the end of `src/bgexplorer/models/schema.py`, after two blank lines:
+
+```python
+# -------------------------------------------------------------- migrations
+
+def _migrate(db, found: Optional[int], version: int) -> List[int]:
+    """ Run the migrations from `version` to `SCHEMA_VERSION` in this process
+    only: the process that wins the lock runs a migration, and any other
+    that finds the lock held stops with an error. Returns the versions that
+    were migrated from.
+    """
+    info = db[INFO_COLLECTION]
+    if found is None:
+        _stamp(db, version)
+    owner = uuid.uuid4().hex
+    ran: List[int] = []
+    while True:
+        current = info.find_one({'_id': SCHEMA_ID})['version']
+        if current > SCHEMA_VERSION:
+            raise SchemaTooNewError(current, SCHEMA_VERSION)
+        if current == SCHEMA_VERSION:
+            return ran
+        now = _now()
+        expired = now - datetime.timedelta(seconds=LOCK_TIMEOUT)
+        claimed = info.update_one(
+            {'_id': SCHEMA_ID, 'version': current,
+             '$or': [{'lock': None}, {'lock.at': {'$lt': expired}}]},
+            {'$set': {'lock': {'owner': owner, 'at': now}}}).matched_count
+        if not claimed:
+            latest = info.find_one({'_id': SCHEMA_ID})
+            if latest['version'] != current or not latest['lock']:
+                continue  # another process moved it on, or let go; look again
+            raise SchemaError(
+                f"Another process has been migrating the database since "
+                f"{latest['lock']['at']:%Y-%m-%d %H:%M:%S} UTC. If it died, "
+                f"its lock expires {LOCK_TIMEOUT:.0f} s after that.")
+        log.info("Migrating the database from schema version %d", current)
+        try:
+            _migrations[current](db)
+        except BaseException as e:
+            info.update_one({'_id': SCHEMA_ID, 'lock.owner': owner},
+                            {'$set': {'lock': None}})
+            if isinstance(e, Exception):
+                raise SchemaError(f"The migration from schema version "
+                                  f"{current} failed: {e}. The database is "
+                                  f"still at version {current}.") from e
+            raise
+        info.update_one({'_id': SCHEMA_ID, 'lock.owner': owner},
+                        {'$set': {'version': current + 1, 'lock': None,
+                                  'updated': _now()}})
+        ran.append(current)
+
+
+def upgrade_schema(*, drop_stale_indexes: bool = True) -> SchemaReport:
+    """ Run the migrations the database still needs, then `ensure_schema`.
+    This is the only function that migrates data, and only
+    `bgexplorer-schema upgrade` calls it. The servers should be stopped.
+
+    Raises SchemaTooNewError, before changing anything, if the database is
+    newer than this code, and SchemaError if another process is migrating or
+    a migration fails (it is then safe to run again once the cause is fixed).
+    """
+    _check_registry()
+    db = mongoengine.get_db()
+    found, version, _ = _read_state(db, owned_classes())
+    if version > SCHEMA_VERSION:
+        raise SchemaTooNewError(version, SCHEMA_VERSION)
+    ran = _migrate(db, found, version) if version < SCHEMA_VERSION else []
+    report = ensure_schema(drop_stale_indexes=drop_stale_indexes)
+    report.found = found
+    report.migrations = ran
+    return report
+
+
+def check_schema() -> SchemaReport:
+    """ What `upgrade_schema()` would do to the connected database, without
+    changing anything. Raises SchemaTooNewError like `ensure_schema`, but
+    reports pending migrations instead of raising.
+    """
+    _check_registry()
+    db = mongoengine.get_db()
+    owned = owned_classes()
+    found, version, fresh = _read_state(db, owned)
+    if version > SCHEMA_VERSION:
+        raise SchemaTooNewError(version, SCHEMA_VERSION)
+    report = SchemaReport(found=found, version=SCHEMA_VERSION, fresh=fresh,
+                          migrations=list(range(version, SCHEMA_VERSION)),
+                          applied=False)
+    _record(_plan_indexes(db, owned), report, drop_stale=True)
+    return report
+```
+
+- [ ] **Step 4: Run the tests to verify they pass**
+
+Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema.py -v`
+Expected: 35 passed
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add src/bgexplorer/models/schema.py tests/test_schema.py
+git commit -m "Add upgrade_schema, the explicit migration runner, and check_schema"
+```
+
+---
+
+### Task 5: The `bgexplorer-schema` command
+
+**Files:**
+- Modify: `src/bgexplorer/cli.py`
+- Modify: `pyproject.toml`
+- Modify: `tests/test_cli.py`
+- Modify: `docs/cli.md`
+
+**Interfaces:**
+- Consumes: `check_schema`, `upgrade_schema`, `SchemaError` from Tasks 2-4.
+- Produces: console script `bgexplorer-schema` (`schema_main`), click group `schema_cli` with `status` and `upgrade [--keep-stale-indexes]`. `upgrade` is the only code path that migrates data.
+
+- [ ] **Step 1: Write the failing tests**
+
 In `tests/test_cli.py` replace the line `from bgexplorer.cli import cli, versions_cli` with
 
 ```python
+from unittest import mock
 from bgexplorer.cli import cli, schema_cli, versions_cli
+from bgexplorer.models import schema
 from bgexplorer.models.schema import SCHEMA_VERSION
 ```
 
-and append to the end of `tests/test_cli.py`, after two blank lines:
+(keep the other existing imports, and the existing `check_test_db` and `TEST_MONGODB_URI` imports of the file). Append to the end of the file, after two blank lines:
 
 ```python
 class TestSchemaCli(unittest.TestCase):
@@ -1087,33 +1387,63 @@ class TestSchemaCli(unittest.TestCase):
         self.db['source_term'].create_index('placement_ids')
 
     def invoke(self, *args):
-        return CliRunner().invoke(
-            schema_cli, ['--uri', TEST_MONGODB_URI, *args],
-            env={'FLASK_SECRET_KEY': None, 'BGEXPLORER_CONFIG': None})
+        return CliRunner().invoke(schema_cli,
+                                  ['--uri', TEST_MONGODB_URI, *args])
+
+    def with_migration(self):
+        """ Pretend that this bgexplorer is one version newer and needs a data
+        migration, which adds a document to the collection `migrated`
+        """
+        def migrate(db):
+            db['migrated'].insert_one({'ran': True})
+        for patch in (mock.patch.dict(schema._migrations, {1: migrate}),
+                      mock.patch.object(schema, 'SCHEMA_VERSION', 2)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def test_status_changes_nothing(self):
         result = self.invoke('status')
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn('Would run migration 0 -> 1', result.output)
+        self.assertIn('taken to be at the baseline', result.output)
         self.assertIn('Would drop index source_term.placement_ids_1',
                       result.output)
         self.assertIsNone(self.db['version_info'].find_one())
         self.assertIn('placement_ids_1',
                       self.db['source_term'].index_information())
 
+    def test_status_says_a_migration_is_pending(self):
+        self.with_migration()
+        result = self.invoke('status')
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('Would run migration 1 -> 2', result.output)
+        self.assertIn("refuse to start until you run "
+                      "'bgexplorer-schema upgrade'", result.output)
+        self.assertNotIn('migrated', self.db.list_collection_names())
+        self.assertIsNone(self.db['version_info'].find_one())
+
     def test_upgrade_then_up_to_date(self):
         result = self.invoke('upgrade')
         self.assertEqual(result.exit_code, 0, result.output)
-        self.assertIn('Ran migration 0 -> 1', result.output)
         self.assertIn('Dropped index source_term.placement_ids_1',
                       result.output)
         self.assertNotIn('placement_ids_1',
                          self.db['source_term'].index_information())
-        for command in ('upgrade', 'status'):
-            result = self.invoke(command)
-            self.assertEqual(result.exit_code, 0, result.output)
-            self.assertIn('Up to date' if command == 'status'
-                          else 'Already up to date', result.output)
+        result = self.invoke('upgrade')
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('Already up to date', result.output)
+        result = self.invoke('status')
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('Up to date', result.output)
+
+    def test_upgrade_runs_pending_migrations(self):
+        self.with_migration()
+        result = self.invoke('upgrade')
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn('Ran migration 1 -> 2', result.output)
+        self.assertEqual(self.db['migrated'].count_documents({}), 1)
+        self.assertEqual(self.db['version_info'].find_one()['version'], 2)
+        self.assertIn('Already up to date', self.invoke('upgrade').output)
+        self.assertEqual(self.db['migrated'].count_documents({}), 1)
 
     def test_upgrade_can_keep_stale_indexes(self):
         result = self.invoke('upgrade', '--keep-stale-indexes')
@@ -1135,35 +1465,10 @@ class TestSchemaCli(unittest.TestCase):
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
-Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema.py -v`
-Expected: collection error `ImportError: cannot import name 'check_schema' from 'bgexplorer.models.schema'`
-
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_cli.py -v`
 Expected: collection error `ImportError: cannot import name 'schema_cli' from 'bgexplorer.cli'`
 
 - [ ] **Step 3: Write the implementation**
-
-Append to the end of `src/bgexplorer/models/schema.py`, after two blank lines:
-
-```python
-def check_schema() -> SchemaReport:
-    """ What `ensure_schema()` would do to the connected database, without
-    changing anything. Raises SchemaTooNewError like `ensure_schema`.
-    """
-    _check_registry()
-    db = mongoengine.get_db()
-    owned = owned_classes()
-    found = _record_version(db)
-    report = SchemaReport(found=found, version=SCHEMA_VERSION, applied=False)
-    if found is None:
-        report.fresh = not _has_data(db, owned)
-        found = SCHEMA_VERSION if report.fresh else 0
-    elif found > SCHEMA_VERSION:
-        raise SchemaTooNewError(found, SCHEMA_VERSION)
-    report.migrations = list(range(found, SCHEMA_VERSION))
-    _record(_plan_indexes(db, owned), report, drop_stale=True)
-    return report
-```
 
 In `src/bgexplorer/cli.py`:
 
@@ -1177,7 +1482,7 @@ In `src/bgexplorer/cli.py`:
 2. After the line `from .models.users import User, Role` add:
 
 ```python
-from .models.schema import SchemaError, check_schema, ensure_schema
+from .models.schema import SchemaError, check_schema, upgrade_schema
 ```
 
 3. Immediately above `def main():` (after `clear_jobs`) insert:
@@ -1199,7 +1504,10 @@ def schema_status():
         raise click.ClickException(str(e))
     for line in report.lines():
         click.echo(line)
-    if not report.changed:
+    if report.migrations:
+        click.echo("Servers will refuse to start until you run "
+                   "'bgexplorer-schema upgrade'")
+    elif not report.changed:
         click.echo("Up to date")
 
 
@@ -1207,12 +1515,12 @@ def schema_status():
 @click.option('--keep-stale-indexes', is_flag=True,
               help="Don't drop indexes that no model declares")
 def schema_upgrade(keep_stale_indexes):
-    """ Run pending migrations and bring the indexes in line with the
-    models. The server does this at start; use this to do it, or to see it
-    done, before starting.
+    """ Run pending data migrations, then bring the indexes in line with the
+    models. This is the only thing that migrates data: stop the servers and
+    back up the database first.
     """
     try:
-        report = ensure_schema(drop_stale_indexes=not keep_stale_indexes)
+        report = upgrade_schema(drop_stale_indexes=not keep_stale_indexes)
     except SchemaError as e:
         raise click.ClickException(str(e))
     for line in report.lines():
@@ -1252,34 +1560,42 @@ bgexplorer-schema [--uri URI] upgrade [--keep-stale-indexes]
 ```
 
 - `status` lists what `upgrade` would do, and changes nothing.
-- `upgrade` runs the pending migrations, creates the indexes that the models
-  declare and drops the ones that no model declares. With
-  `--keep-stale-indexes` it doesn't drop any.
+- `upgrade` runs the pending data migrations, one process at a time, then
+  creates the indexes that the models declare and drops the ones that no model
+  declares. With `--keep-stale-indexes` it doesn't drop any. If a migration
+  fails the database stays at the version it started from; fix the cause and
+  run `upgrade` again.
 
-The server does the same when it starts, so you only need this to see what a
-new version will do before you deploy it. A database that was written by a
-newer bgexplorer is refused, and left unchanged, by both. Collections that
-bgexplorer doesn't use, and the `_id` index, are never touched.
+`upgrade` is the only thing that migrates data. When a new version of
+bgexplorer needs a data migration, **stop the servers, back up the database,
+run `upgrade`, then start the new servers**: until then they refuse to start,
+and change nothing, with a message that says so. With Docker Compose,
+`docker compose run --rm web bgexplorer-schema upgrade` runs it in a one-off
+container. A new version that only changes indexes needs no `upgrade`: the
+server creates and drops the indexes itself when it starts.
+
+A database that has data but no recorded version is taken to be at version 1,
+the data layout of the last release before versions were recorded. A database
+that was written by a newer bgexplorer is refused, and left unchanged, by every
+command and by the server. Collections that bgexplorer doesn't use, and the
+`_id` index, are never touched.
 ````
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
-Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema.py -v`
-Expected: 24 passed
-
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_cli.py -v`
-Expected: all of `test_cli.py` passes, including the 4 tests of `TestSchemaCli`
+Expected: all of `test_cli.py` passes, including the 6 tests of `TestSchemaCli`
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/bgexplorer/models/schema.py src/bgexplorer/cli.py pyproject.toml docs/cli.md tests/test_schema.py tests/test_cli.py
-git commit -m "Add check_schema and the bgexplorer-schema command"
+git add src/bgexplorer/cli.py pyproject.toml docs/cli.md tests/test_cli.py
+git commit -m "Add the bgexplorer-schema command, the only way to migrate data"
 ```
 
 ---
 
-### Task 5: Run it when the server starts
+### Task 6: Sync the indexes when the server starts
 
 **Files:**
 - Modify: `src/bgexplorer/application/app.py`
@@ -1288,15 +1604,17 @@ git commit -m "Add check_schema and the bgexplorer-schema command"
 - Modify: `docs/admin.md`
 
 **Interfaces:**
-- Consumes: `ensure_schema`, `SchemaReport.changed`, `SchemaReport.lines()`, `SchemaTooNewError` from Tasks 2-3.
-- Produces: config key `SCHEMA_DROP_STALE_INDEXES` (default `True`, also `FLASK_SCHEMA_DROP_STALE_INDEXES`); `create_app` raises `SchemaTooNewError` on a newer database.
+- Consumes: `ensure_schema`, `SchemaReport.changed`, `SchemaReport.lines()`, `SchemaTooNewError`, `MigrationPendingError`, `upgrade_schema` from Tasks 2-4.
+- Produces: config key `SCHEMA_DROP_STALE_INDEXES` (default `True`, also `FLASK_SCHEMA_DROP_STALE_INDEXES`); `create_app` raises `SchemaTooNewError` on a newer database and `MigrationPendingError` on one that needs a migration, in both cases having changed nothing; it never migrates.
 
 - [ ] **Step 1: Write the failing tests**
 
 Create `tests/test_schema_startup.py` with:
 
 ```python
-""" The schema is brought up to date when the application starts """
+""" The server syncs the indexes when it starts, and refuses to start if the
+data needs a migration or is newer than the code. It never migrates.
+"""
 import os
 import unittest
 from unittest import mock
@@ -1305,7 +1623,9 @@ import mongoengine
 import pymongo
 
 from bgexplorer.application.app import create_app
-from bgexplorer.models.schema import SCHEMA_VERSION, SchemaTooNewError
+from bgexplorer.models import schema
+from bgexplorer.models.schema import (
+    SCHEMA_VERSION, MigrationPendingError, SchemaTooNewError)
 from tests.dbutil import TEST_MONGODB_URI, check_test_db
 from tests.test_app import reset_database
 
@@ -1330,28 +1650,32 @@ class TestSchemaAtStart(unittest.TestCase):
         self.db['source_term'].insert_one({'version_tags': ['v']})
         self.db['source_term'].create_index('placement_ids')
 
+    def collections_and_indexes(self):
+        return {name: set(self.db[name].index_information())
+                for name in self.db.list_collection_names()}
+
     def test_new_database_is_marked_current_with_indexes(self):
         create_app(config=self.config)
         self.assertEqual(self.db['version_info'].find_one()['version'],
                          SCHEMA_VERSION)
         self.assertIn('slot_1', self.db['jobs'].index_information())
 
-    def test_old_database_loses_its_stale_indexes(self):
+    def test_old_database_is_taken_as_the_baseline_and_loses_stale_indexes(
+            self):
         self.make_old_database()
         create_app(config=self.config)
         names = self.db['source_term'].index_information()
         self.assertNotIn('placement_ids_1', names)
         self.assertIn('assemblyRoot_1', names)
         self.assertEqual(self.db['version_info'].find_one()['version'],
-                         SCHEMA_VERSION)
+                         schema.BASELINE_VERSION)
 
     def test_stale_indexes_are_kept_if_configured(self):
         self.make_old_database()
         create_app(config={**self.config, 'SCHEMA_DROP_STALE_INDEXES': False})
-        self.assertIn('placement_ids_1',
-                      self.db['source_term'].index_information())
-        self.assertIn('assemblyRoot_1',
-                      self.db['source_term'].index_information())
+        names = self.db['source_term'].index_information()
+        self.assertIn('placement_ids_1', names)
+        self.assertIn('assemblyRoot_1', names)
 
     def test_environment_can_keep_stale_indexes(self):
         self.make_old_database()
@@ -1365,19 +1689,43 @@ class TestSchemaAtStart(unittest.TestCase):
         self.make_old_database()
         self.db['version_info'].insert_one(
             {'_id': 'schema', 'version': SCHEMA_VERSION + 1, 'lock': None})
+        before = self.collections_and_indexes()
         with self.assertRaisesRegex(SchemaTooNewError,
                                     f'version {SCHEMA_VERSION + 1}'):
             create_app(config=self.config)
-        self.assertCountEqual(self.db.list_collection_names(),
-                              ['user', 'source_term', 'version_info'])
-        self.assertIn('placement_ids_1',
-                      self.db['source_term'].index_information())
+        self.assertEqual(self.collections_and_indexes(), before)
+
+    def test_refuses_to_start_while_a_migration_is_pending(self):
+        """ and changes nothing: the old database stays unversioned, with
+        its stale indexes, so that `bgexplorer-schema upgrade` finds it
+        exactly as it was
+        """
+        self.make_old_database()
+        before = self.collections_and_indexes()
+        ran = []
+        with mock.patch.dict(schema._migrations, {1: ran.append}), \
+                mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+            with self.assertRaisesRegex(MigrationPendingError,
+                                        'bgexplorer-schema upgrade'):
+                create_app(config=self.config)
+        self.assertEqual(ran, [])
+        self.assertEqual(self.collections_and_indexes(), before)
+        self.assertNotIn('version_info', self.db.list_collection_names())
+
+    def test_starts_after_the_migration_was_run(self):
+        self.make_old_database()
+        mongoengine.connect(host=TEST_MONGODB_URI)
+        with mock.patch.dict(schema._migrations, {1: lambda db: None}), \
+                mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+            schema.upgrade_schema()
+            create_app(config=self.config)
+        self.assertEqual(self.db['version_info'].find_one()['version'], 2)
 ```
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema_startup.py -v`
-Expected: 4 failed and 1 passed. `test_environment_can_keep_stale_indexes` passes already, vacuously, because nothing drops indexes yet; the other four fail on missing `version_info`, a stale index that is still there, or `SchemaTooNewError` not raised.
+Expected: 5 failed and 2 passed. `test_environment_can_keep_stale_indexes` passes already, vacuously, because nothing drops indexes yet, and `test_starts_after_the_migration_was_run` passes because `upgrade_schema` already works; the other five fail on missing `version_info`, a stale index that is still there, or an exception that is not raised.
 
 - [ ] **Step 3: Write the implementation**
 
@@ -1397,7 +1745,8 @@ with
 
 ```python
     app.db = mongoengine.connect(host=app.config.get('MONGODB_URI'))
-    # refuses to start on a database written by a newer bgexplorer
+    # syncs indexes only; refuses to start if the data needs a migration
+    # (`bgexplorer-schema upgrade`) or was written by a newer bgexplorer
     report = ensure_schema(drop_stale_indexes=app.config.get(
         'SCHEMA_DROP_STALE_INDEXES', True))
     if report.changed:
@@ -1405,7 +1754,7 @@ with
             log.info(line)
 ```
 
-In `src/bgexplorer/application/config_default.py`, after the line `SECRET_KEY = None` add:
+In `src/bgexplorer/application/config_default.py`, after the line `SECRET_KEY = None` (and the comment above it, so the setting follows the existing block) add:
 
 ```python
 # At start, indexes that no model declares are dropped from the collections
@@ -1418,13 +1767,13 @@ SCHEMA_DROP_STALE_INDEXES = True
 In `docs/admin.md`, in the settings table, after the `FLASK_JOBS_FILES_DIR` row add:
 
 ```markdown
-| `FLASK_SCHEMA_DROP_STALE_INDEXES` | `true` | at start, drop indexes that no bgexplorer model declares from bgexplorer's collections; `false` keeps them |
+| `FLASK_SCHEMA_DROP_STALE_INDEXES` | `true` | at start, drop indexes that no bgexplorer model declares from bgexplorer's collections; `false` keeps them. The server never migrates data: it refuses to start if `bgexplorer-schema upgrade` has to run first |
 ```
 
 - [ ] **Step 4: Run the tests to verify they pass, and the app tests**
 
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema_startup.py -v`
-Expected: 5 passed
+Expected: 7 passed
 
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_app.py tests/test_admin.py tests/test_cli.py tests/test_api_versions.py -v`
 Expected: all pass (some skipped), about 40 s. Every one of them now runs `ensure_schema` in `create_app`, which is the regression check that nothing else depended on indexes that are now dropped.
@@ -1433,12 +1782,12 @@ Expected: all pass (some skipped), about 40 s. Every one of them now runs `ensur
 
 ```bash
 git add src/bgexplorer/application/app.py src/bgexplorer/application/config_default.py tests/test_schema_startup.py docs/admin.md
-git commit -m "Bring the schema up to date when the server starts"
+git commit -m "Sync the indexes when the server starts; refuse an unmigrated database"
 ```
 
 ---
 
-### Task 6: Show the schema on the maintenance page
+### Task 7: Show the schema on the maintenance page
 
 **Files:**
 - Modify: `src/bgexplorer/application/admin.py`
@@ -1448,35 +1797,50 @@ git commit -m "Bring the schema up to date when the server starts"
 
 **Interfaces:**
 - Consumes: `check_schema() -> SchemaReport`, `ensure_schema()`, `SchemaError` from Tasks 2-4.
-- Produces: endpoint `admin.sync_schema` (`POST /maintenance/schema`, site admins only like the rest of the blueprint); the maintenance template variable `schema_report` (a `SchemaReport` or `None`).
+- Produces: endpoint `admin.sync_schema` (`POST /maintenance/schema`, site admins only like the rest of the blueprint; it calls `ensure_schema()`, so it syncs indexes and never migrates); the maintenance template variable `schema_report` (a `SchemaReport` or `None`).
 
-- [ ] **Step 1: Write the failing test**
+- [ ] **Step 1: Write the failing tests**
 
-Append to the end of `tests/test_admin.py`, after two blank lines (no new imports needed):
+In `tests/test_admin.py`, after the line `import io` add `from unittest import mock`, and after the line `from bgexplorer.models.settings import ApplicationSettings` add `from bgexplorer.models import schema`. Append to the end of the file, after two blank lines:
 
 ```python
 class TestAdminSchema(AppTestCase):
+    def maintenance(self):
+        return self.html(self.client.get(self.url('admin.maintenance_page')))
+
     def test_stale_index_is_listed_and_can_be_dropped(self):
         collection = SourceTerm._get_collection()
         collection.create_index('placement_ids')
-        page = self.html(self.client.get(
-            self.url('admin.maintenance_page')))
+        page = self.maintenance()
         self.assertIn('id="syncschema"', page)
         self.assertIn('Would drop index source_term.placement_ids_1', page)
         response = self.client.post(self.url('admin.sync_schema'),
                                     follow_redirects=True)
         self.assertEqual(response.status_code, 200)
         page = self.html(response)
-        self.assertIn('Schema is up to date', page)
+        self.assertIn('Indexes are up to date', page)
         self.assertNotIn('placement_ids_1', collection.index_information())
         self.assertIn('id="schemainsync"', page)
         self.assertNotIn('id="syncschema"', page)
+
+    def test_pending_migration_is_shown_without_a_button(self):
+        with mock.patch.dict(schema._migrations, {1: lambda db: None}), \
+                mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+            page = self.maintenance()
+            self.assertIn('id="schemamigrate"', page)
+            self.assertIn('bgexplorer-schema upgrade', page)
+            self.assertNotIn('id="syncschema"', page)
+            response = self.client.post(self.url('admin.sync_schema'),
+                                        follow_redirects=True)
+            self.assertIn('bgexplorer-schema upgrade', self.html(response))
+        info = SourceTerm._get_collection().database['version_info']
+        self.assertEqual(info.find_one()['version'], 1)
 ```
 
-- [ ] **Step 2: Run the test to verify it fails**
+- [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_admin.py -k TestAdminSchema -v`
-Expected: FAIL with `AssertionError: 'id="syncschema"' not found in ...`
+Expected: both FAIL, the first with `AssertionError: 'id="syncschema"' not found in ...` (the second on its `id="schemamigrate"` assertion)
 
 - [ ] **Step 3: Write the implementation**
 
@@ -1520,10 +1884,9 @@ and, after the `clear_cache` route (before `@bp.post('/maintenance/rebuild')`), 
         except SchemaError as e:
             flask.flash(str(e), 'danger')
         else:
-            flask.flash(f"Schema is up to date: {len(report.created)} "
-                        f"index(es) created, {len(report.replaced)} "
-                        f"replaced, {len(report.dropped)} dropped",
-                        'success')
+            flask.flash(f"Indexes are up to date: {len(report.created)} "
+                        f"created, {len(report.replaced)} replaced, "
+                        f"{len(report.dropped)} dropped", 'success')
         return flask.redirect(flask.url_for('.maintenance_page'))
 
 ```
@@ -1535,13 +1898,15 @@ In `src/bgexplorer/application/templates/admin_maintenance.html`, between the en
 {% if schema_report %}
 {% set lines = schema_report.lines() %}
 <p id="schemaversion">{{ lines[0] }}</p>
-{% if schema_report.changed %}
+{% if schema_report.migrations %}
+<p id="schemamigrate" class="text-danger">Data migrations are pending, which only <code>bgexplorer-schema upgrade</code> runs, with the servers stopped.</p>
+{% elif schema_report.changed %}
 <ul id="schemapending">
     {% for line in lines[1:] %}<li>{{ line }}</li>{% endfor %}
 </ul>
 <form method="POST" id="syncschema" action="{{ url_for('admin.sync_schema') }}" class="mb-4">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button type="submit" class="btn btn-warning">Update the schema</button>
+    <button type="submit" class="btn btn-warning">Update the indexes</button>
     <span class="form-text">The server does this when it starts. Dropping an index never changes data.</span>
 </form>
 {% else %}
@@ -1554,43 +1919,43 @@ In `src/bgexplorer/application/templates/admin_maintenance.html`, between the en
 In `docs/admin.md`, in the Maintenance list, after the **Clear calculation cache** bullet (which ends `recalculated when next viewed.`) add:
 
 ```markdown
-- **Schema**: the version of the database's schema and the changes the server
-  would make to it: migrations to run, and indexes to create, replace or drop.
-  **Update the schema** makes them. The server does this itself when it starts,
-  and refuses to start on a database written by a newer bgexplorer; see
-  [bgexplorer-schema](cli.html#bgexplorer-schema) for the command line.
+- **Schema**: the version of the database's schema and the index changes the
+  server would make. **Update the indexes** makes them; the server also does
+  this when it starts. The server never migrates data: if a migration is
+  pending it refuses to start, and this page says so and has no button. See
+  [bgexplorer-schema](cli.html#bgexplorer-schema) for the command that runs it.
 ```
 
 - [ ] **Step 4: Run the tests to verify they pass**
 
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_admin.py -v`
-Expected: all pass, including `TestAdminSchema.test_stale_index_is_listed_and_can_be_dropped`
+Expected: all pass, including the 2 tests of `TestAdminSchema`
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add src/bgexplorer/application/admin.py src/bgexplorer/application/templates/admin_maintenance.html tests/test_admin.py docs/admin.md
-git commit -m "Show the schema on the maintenance page, with an update button"
+git commit -m "Show the schema on the maintenance page, with an index update button"
 ```
 
 ---
 
-### Task 7: Verify on real data, correct the note, run everything once
+### Task 8: Verify on real data, correct the note, run everything once
 
 **Files:**
 - Modify: `docs/superpowers/notes/2026-11-19-prebeta-review.md` (lines 151-153)
 - Modify: this plan's measurement table, if the numbers differ
 
 **Interfaces:**
-- Consumes: the finished feature of Tasks 1-6.
-- Produces: nothing for other plans; they rely on `SCHEMA_VERSION`, `ensure_schema` and `migration` as listed in the overview.
+- Consumes: the finished feature of Tasks 1-7.
+- Produces: nothing for other plans; they rely on `SCHEMA_VERSION`, `ensure_schema`, `upgrade_schema` and `migration` as listed in the overview.
 
 - [ ] **Step 1: Measure on a copy of the real database**
 
 Create the file `/tmp/measure_schema.py` (any scratch path outside the repository) with:
 
 ```python
-"""Usage: measure_schema.py DB -- Task 7's measurement, on a database copy"""
+"""Usage: measure_schema.py DB -- Task 8's measurement, on a database copy"""
 import sys
 import time
 
@@ -1613,12 +1978,21 @@ print('documents:', {n: db[n].estimated_document_count()
 for label, call in (('check', schema.check_schema),
                     ('first ensure', schema.ensure_schema),
                     ('second ensure', schema.ensure_schema),
+                    ('upgrade', schema.upgrade_schema),
                     ('check after', schema.check_schema)):
     start = time.perf_counter()
     report = call()
     took = time.perf_counter() - start
     print(f'--- {label}: {took:.3f} s')
     print('\n'.join(report.lines()))
+
+# the cost of rebuilding every declared index from nothing
+for name in schema.owned_classes():
+    db[name].drop_indexes()
+start = time.perf_counter()
+report = schema.ensure_schema()
+print(f'--- rebuild all: {time.perf_counter() - start:.3f} s, '
+      f'{len(report.created)} indexes created')
 ```
 
 Copy the documents of the real database to a scratch one (the script adds the stale indexes itself). Create `/tmp/copy_db.py` with:
@@ -1643,7 +2017,7 @@ for name in src.list_collection_names():
 Run: `/home/agent/workspace/.venv/bin/python /tmp/copy_db.py`
 
 Run: `env PYTHONPATH=src /home/agent/workspace/.venv/bin/python /tmp/measure_schema.py bgx_plan01`
-Expected: the first line lists the document counts; `check` and the second `ensure` report "Up to date"-style output with no changes after the first one; the first `ensure` runs migration 0 -> 1 and drops `source_term.assemblyPath_1`, `source_term.source.id_1` and `source_term.placement_ids_1` (and nothing else); each call takes well under 0.1 s. If the numbers differ much from the table under "Decisions and findings", replace the table's numbers. Then drop the scratch database `bgx_plan01` and delete the two scratch files.
+Expected: the first line lists the document counts; `check` reports "No version was recorded, so the database is taken to be at the baseline version 1" and the 3 stale indexes as "Would drop" (plus "Would create" for every declared index, because the copy has none); the first `ensure` stamps version 1, creates the declared indexes and drops `source_term.assemblyPath_1`, `source_term.source.id_1` and `source_term.placement_ids_1` (and nothing else); the second `ensure`, `upgrade` and `check after` report only "Database schema version: 1; this bgexplorer: 1"; all but the first `ensure` and the rebuild take well under 0.1 s. If the numbers differ much from the table under "Decisions and findings", replace the table's numbers. Then drop the scratch database `bgx_plan01` and delete the two scratch files.
 
 - [ ] **Step 2: Correct the review note**
 
@@ -1651,17 +2025,18 @@ In `docs/superpowers/notes/2026-11-19-prebeta-review.md` replace lines 151-153 (
 
 ```markdown
    and drops indexes not in `meta`. Stale indexes already exist in real DBs (`source_term`: `assemblyPath_1`, `placement_ids_1`, `source.id_1`), so every
-   deployment already differs. (`component._cls_1_children.component_1` is declared by `Assembly` and is not stale.) The same step is where one-time
-   backfills (term stamps) belong, and where legacy `.npz` array decoding could be retired. The `source__id` query (`sourceterm.py:261`) is dead
+   deployment already differs. (`component._cls_1_children.component_1` is declared by `Assembly` and is not stale.) Data migrations are never run by the
+   server, only by `bgexplorer-schema upgrade`; the server only syncs indexes and refuses a database that needs a migration or is newer. That is where
+   one-time backfills (term stamps) belong, and where legacy `.npz` array decoding could be retired. The `source__id` query (`sourceterm.py:261`) is dead
    code: nothing passes an `EmissionSource`, so `source.id_1` is dropped and no index is added. Implemented: `models/schema.py`, plan 1.
 ```
 
-(Keep the line breaks of the surrounding text; the point is the three corrections.)
+(Keep the line breaks of the surrounding text; the point is the corrections: the Assembly index is not stale, migrations are explicit, `source__id` is dead.)
 
 - [ ] **Step 3: Run the new tests together, then the whole suite once**
 
 Run: `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests/test_schema.py tests/test_schema_startup.py -v`
-Expected: 29 passed
+Expected: 42 passed
 
 Run (one session, about 14 minutes; nothing else may use the test database meanwhile): `env PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_plan01_tests /home/agent/workspace/.venv/bin/python -m pytest tests -q`
 Expected: no failures. The suite is slightly slower than before because every `create_app` on an emptied database now builds the declared indexes (about 1.7 s, which the lazy first-use creation paid before anyway); note the new total next to the old 14 minutes in the commit message.
@@ -1669,7 +2044,7 @@ Expected: no failures. The suite is slightly slower than before because every `c
 - [ ] **Step 4: Lint**
 
 Run: `/home/agent/workspace/.venv/bin/python -m flake8 src/bgexplorer/models/schema.py src/bgexplorer/cli.py src/bgexplorer/application/app.py src/bgexplorer/application/admin.py tests/test_schema.py tests/test_schema_startup.py tests/test_cli.py tests/test_admin.py`
-Expected: no output. (If the repository has no flake8 configuration the default line length of 79 applies; the code above fits.)
+Expected: no output from the files this plan adds or changes. `app.py` already has a F401 (line 37) and an E306 (line 102) that exist before this plan; leave them.
 
 - [ ] **Step 5: Commit**
 
@@ -1678,32 +2053,38 @@ git add docs/superpowers/notes/2026-11-19-prebeta-review.md
 git commit -m "Record the schema measurements and correct the review note"
 ```
 
+(If the measurement table changed, add this plan file too.)
+
 ---
 
 ## Open questions for the user
 
 1. **An index that cannot be built stops the server.** A unique index over duplicate data raises `SchemaError` out of `create_app`. The alternative is to log it and start anyway, which hides a broken guarantee. This plan refuses; say if you prefer a warning.
 2. **A database user without the `dropIndex` privilege** gets a raw `OperationFailure` at start. The workaround is `FLASK_SCHEMA_DROP_STALE_INDEXES=false`; it could instead be turned into a `SchemaError` with that advice. Not done, since no deployment is known to restrict it.
-3. **Every worker runs `ensure_schema` at start.** It is about 10 ms and lock-protected, so this is harmless, but a deployment might rather run `bgexplorer-schema upgrade` once before the workers start. Both work.
-4. **Cold start of an empty database now costs about 1.7 s** (the declared indexes are built at start instead of at first use), and a deployment that lost its indexes waits about 7 s for them.
-5. **With `SCHEMA_DROP_STALE_INDEXES=false` the maintenance page still lists the stale indexes** as "Would drop ..." and offers the button. That is intended (it is the only place to drop them later) but may look like a warning to someone who kept them on purpose.
-6. **The review note was wrong about `component._cls_1_children.component_1`** (it is `Assembly`'s declared index). Task 7 corrects the note.
+3. **Every worker runs `ensure_schema` at start, and only syncs indexes.** It is about 10 ms on a current database and safe to run in parallel, so this is harmless. With a pending migration every worker refuses, so a release that needs one has this procedure: stop the servers, back up the database, run `bgexplorer-schema upgrade`, start the servers. There is no rolling deploy across a migration, and old code that predates this plan does not check the version at all, so it must be stopped before `upgrade` too.
+4. **The baseline is a claim.** An unversioned database with data is taken to be at version 1, the layout of the last release before this plan. If some deployment holds data older than that, no code can tell; the first real migration (plan 02's 1 -> 2) should be written to tolerate documents that already have the new shape.
+5. **Cold start of an empty database now costs about 1.7 s** (the declared indexes are built at start instead of at first use), and a deployment that lost its indexes waits a few seconds for them (2.4 s for all 42 on the real-data copy, up to 7.5 s on a busy machine).
+6. **With `SCHEMA_DROP_STALE_INDEXES=false` the maintenance page still lists the stale indexes** as "Would drop ..." and offers the button. That is intended (it is the only place to drop them later) but may look like a warning to someone who kept them on purpose.
+7. **The review note was wrong about `component._cls_1_children.component_1`** (it is `Assembly`'s declared index). Task 8 corrects the note.
 
 ## Self-review
 
-**Spec coverage** (review note section 3 item 2 and section 6 step 2, overview contract table):
-- one-document `version_info` collection with `_id: 'schema'`: Tasks 1 and 3 (`INFO_COLLECTION`, `SCHEMA_ID`, `_record_version`).
+**Spec coverage** (review note section 3 item 2 and section 6 step 2, overview contract table, decisions D2 and D6):
+- one-document `version_info` collection with `_id: 'schema'`: Tasks 1 and 3 (`INFO_COLLECTION`, `SCHEMA_ID`, `_record_version`, `_stamp`).
 - `ensure_indexes` and dropping indexes not in `meta`: Task 2.
-- a startup function: Tasks 3 and 5 (`ensure_schema` in `create_app`).
+- a startup function that only creates or drops indexes, and otherwise fails with a message saying what to run (D2): Tasks 3 and 6 (`ensure_schema`, `MigrationPendingError`, `SchemaTooNewError` in `create_app`).
+- migrations only via an explicit command, never at startup (D2): Tasks 4 and 5 (`upgrade_schema`, `bgexplorer-schema upgrade`); pinned by `test_refuses_to_start_while_a_migration_is_pending`.
+- a fresh empty database is stamped current; an existing database with data and no version has a documented baseline (D2): Task 3 (`BASELINE_VERSION`), "The unversioned database", `docs/cli.md`.
+- a stored version above the code's raises `SchemaTooNewError` (D2): Tasks 3-7.
+- plan order and which plan owns which schema version (D6): "How a later plan adds a migration"; this plan has an empty registry and tests it with test-only migrations.
 - a home for one-time backfills and `@migration(from_version)`: Task 3 and "How a later plan adds a migration".
 - verify the `source__id` index: "Decisions and findings" (dead branch, no index).
-- refuse a newer database: Tasks 3-6.
-- CLI and admin page: Tasks 4 and 6.
-- measure on a copy of `bexplorer3_testing_cdms`: "Decisions and findings" and Task 7.
-- contract rows `SCHEMA_VERSION`, `ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport`, `@migration(from_version)`: unchanged. Extras not in the table (`check_schema`, `SchemaError`, `SchemaTooNewError`, `declared_indexes`, `owned_classes`) are additions only.
+- CLI and admin page: Tasks 5 and 7.
+- measure on a copy of `bexplorer3_testing_cdms`: "Decisions and findings" and Task 8.
+- contract rows (for the overview to update): `SCHEMA_VERSION` unchanged; `ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport` **now index-only and raises** instead of migrating; `@migration(from_version)` unchanged. Additions: `upgrade_schema`, `check_schema`, `BASELINE_VERSION`, `SchemaError`, `SchemaTooNewError`, `MigrationPendingError`, `declared_indexes`, `owned_classes`. Removed from the earlier draft of this plan: `POLL_SECONDS`, the `_baseline` 0 -> 1 migration, and `ensure_schema` running migrations.
 
-**Placeholder scan:** every code step contains the code; the code blocks of Tasks 1-6 are the ones that were run against the real MongoDB, with the fail-first and pass results quoted in each task. The one illustrative snippet (`_example` under "How a later plan adds a migration") is labelled as such and is not a task step.
+**Placeholder scan:** every code step contains the code. The final state of the module and of all five test files was run against the real MongoDB in a scratch copy of the source tree: `tests/test_schema.py` 35 passed, `tests/test_schema_startup.py` 7 passed, the whole of `tests/test_cli.py` including the 6 tests of `TestSchemaCli`, `tests/test_admin.py` 10 passed, and flake8 clean on the changed code apart from the two pre-existing `app.py` warnings. **Not run:** the intermediate states between tasks. The "Expected" counts after Tasks 1-4 (5, 11, 22, 35) and every "fail first" message are derived from the final state, not observed; an executor who sees a different count at a step should check the step's edit before the code. The one illustrative snippet (`_example` under "How a later plan adds a migration") is labelled as such and is not a task step. The `docker compose run --rm web ...` form in `docs/cli.md` was not tried.
 
-**Type consistency:** `SchemaReport` fields (`found`, `version`, `fresh`, `migrations`, `created`, `replaced`, `dropped`, `kept`, `applied`) are the ones used by `check_schema`, `lines()`, the CLI, the admin route and the tests; `ensure_schema` keeps the keyword-only `drop_stale_indexes` of the overview; `_record_version` returns `Optional[int]` and is consumed that way in `ensure_schema` and `check_schema`; `Key` and the `(unique, sparse, expireAfterSeconds)` option tuple are the same in `declared_indexes` and `_existing_indexes`.
+**Type consistency:** `SchemaReport` fields (`found`, `version`, `fresh`, `migrations`, `created`, `replaced`, `dropped`, `kept`, `applied`) are the ones used by `check_schema`, `upgrade_schema`, `lines()`, the CLI, the admin route and template, and the tests; `ensure_schema` keeps the keyword-only `drop_stale_indexes` of the overview; `_read_state` returns `(Optional[int], int, bool)` and is consumed that way in `ensure_schema`, `upgrade_schema` and `check_schema`; `Key` and the `(unique, sparse, expireAfterSeconds)` option tuple are the same in `declared_indexes` and `_existing_indexes`.
 
-**Review Focus:** all five lines name a test in the task that owns the code.
+**Review Focus:** all seven lines name a test in the task that owns the code.

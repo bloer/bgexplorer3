@@ -2,13 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Read `2026-11-21-api-first-00-overview.md` first; its contracts table is binding.
 
-**Goal:** Every route that still changes data inside the request thread (bulk delete/clone, attachments, make-specific, spectra, import-from-version, file import, sourceterm bulk, radiopurity import) runs as an `EDIT`-kind job: serial per version, version-locked, waiting while the version is locked, and reporting each item's outcome. Each route stays at its URL as a thin wrapper that submits the job.
+**Goal:** Every route that still changes data inside the request thread (bulk delete/clone, attachments, make-specific, spectra, import-from-version, file import, sourceterm bulk, radiopurity import) runs as an `EDIT`-kind job: serial per version, version-locked, waiting while the version is locked, and reporting each item's outcome. Each route stays at its URL as a thin wrapper that submits the job. Reads stay synchronous: the radiopurity search page (`GET /radiopurity`) is not touched; only its import `POST` becomes a job. Serialising version edits behind that import is less disruptive than tying up a web worker for the length of its network search and saves.
 
 **Architecture:** One new kind per mutation in `application/job_kinds.py`, built from four small helpers (`run_items`, `summarise`, `report_messages`, `consumed_upload`). Two web helpers in `application/jobs.py` (`reject_read_only`, `submit_for_json`) plus two upload helpers. Routes call the existing `submit_and_redirect` (HTML) or the new `submit_for_json` (the datatable JSON endpoints). The `/api/v1` bulk endpoints of plan 05 call the same kinds through `submit_for_api`.
 
 **Tech Stack:** Flask, MongoEngine, the in-repo jobs runner, `unittest.TestCase`. No new dependencies.
 
-**Depends on:** plan 03 (`application/documents.py`: `DOCUMENT_CLASSES`, `load_document`, `subclass_named`; `job_kinds.py` no longer imports `blueprints`).
+**Depends on:** plan 03 (`application/documents.py`: `DOCUMENT_CLASSES`, `load_document(cls, version, objid, whole=False)`, `subclass_named`; `job_kinds.py` no longer imports `blueprints`), which in turn depends on plan 02. After plan 02 there are no field roles, no `deferred_fields` and no `@self.loads(...)` decorators: heavy fields (`attachments.data`, `spectra`) are excluded by the default `objects` query of the model, and code that needs them opts in with mongoengine's `.all_fields()`. `load_document(..., whole=True)` is `.all_fields()`; the default (`whole=False`) loads a document without them, which is safe to edit and save (an excluded field is kept in the database). Every job kind below that copies a whole document, or reads or writes spectra or attachment data, loads it with `whole=True` / `.all_fields()`.
 
 ---
 
@@ -39,29 +39,38 @@ Spend review attention on these, not on the mechanical conversions:
 | File | Change |
 |---|---|
 | `src/bgexplorer/application/jobs.py` | add `reject_read_only`, `save_upload`, `remove_upload`, `submit_for_json` |
-| `src/bgexplorer/application/job_kinds.py` | add helpers (`item_ok`, `item_failed`, `summarise`, `report_messages`, `error_text`, `consumed_upload`, `replying`, `run_items`, `shared_spec`, `import_report_messages`) and 14 kinds; `import_version_file` uses `consumed_upload` |
+| `src/bgexplorer/application/job_kinds.py` | add helpers (`item_ok`, `item_failed`, `summarise`, `report_messages`, `error_text`, `consumed_upload`, `replying`, `run_items`, `shared_spec`, `import_report_messages`) and 13 kinds; `import_version_file` uses `consumed_upload` |
 | `src/bgexplorer/application/spectrum_files.py` | new: `parse_spectrum` moved out of `blueprints.py` |
 | `src/bgexplorer/application/blueprints.py` | routes become wrappers; `flash_import_report` and `parse_spectrum` removed; `check_writable` replaced |
-| `src/bgexplorer/application/radiopurity.py`, `versions.py` | `check_writable` replaced by `reject_read_only`; radiopurity import becomes a wrapper |
+| `src/bgexplorer/application/radiopurity.py`, `versions.py` | `check_writable` replaced by `reject_read_only`; the `POST /radiopurity` import becomes a wrapper (`GET` search unchanged) |
 | `src/bgexplorer/application/templates/datatable.html` | one `_bulk(action)` function replaces the two fetch blocks |
 | `tests/test_job_items.py` | new: helpers (Task 1) |
 | `tests/test_jobs_bulk.py` | new: Tasks 2, 3 |
 | `tests/test_jobs_mutations.py` | new: Tasks 4 to 9 |
 | `tests/test_jobs_edits.py` | add the foreign-lock tests of Task 10 |
 
-New kinds, all `EDIT`, scope = the version they change:
+## Endpoints and job kinds this plan changes
 
-| Kind | Route (unchanged URL) | Params |
-|---|---|---|
-| `bulk_delete`, `bulk_clone` | `POST /bulk/delete`, `/bulk/clone` | `cls, version, ids` |
-| `sourceterms_bulk_delete`, `sourceterms_bulk_clone` | `POST /<objid>/sourceterms/bulk/...` | `version, ids` |
-| `add_attachment` | `POST <objid>/attachments/add` | `cls, version, objid, path, filename, mimetype, description` |
-| `delete_attachment` | `POST <objid>/attachments/<attachmentid>/delete` | `cls, version, objid, attachment_id` |
-| `make_specific` | `POST /<objid>/makespecific/<specid>` | `version, objid, specid` |
-| `import_spectrum`, `rename_spectrum`, `delete_spectrum` | `POST /<objid>/spectra/...` | `version, objid, ...` |
-| `import_item` | `import_from` | `cls, version, from_version, objid` |
-| `import_documents` (extra, not in the contract list) | `POST /import` | `cls, version, path, filename` |
-| `import_assays` (extra) | `POST /radiopurity` | `version, term, synonyms, selected` |
+This plan adds **no** `/api/v1` endpoint. It converts existing UI routes (HTML pages and the page-script JSON endpoints, which keep their URLs) into thin wrappers that submit an `EDIT` job (serial per version, scope = the version changed), and it leaves reads synchronous. Plan 05's `/api/v1/versions/<v>/<collection>/...` write endpoints call the same kinds through `submit_for_api`. In the paths below `<c>` is the UI collection name: `component`, `emission`, `hiteff` or `activation` (the blueprint prefix `/explore/<v>/<c>`); `<v>` is the version.
+
+| Method | UI path | Collections | Sync or job | Kind (all `EDIT`) | Params |
+|---|---|---|---|---|---|
+| POST | `/explore/<v>/<c>/bulk/delete` (JSON `{ids}`) | all | job (`submit_for_json`: 200, 4xx/5xx, or 202 + status URL) | `bulk_delete` | `cls, version, ids` |
+| POST | `/explore/<v>/<c>/bulk/clone` (JSON `{ids}`) | all | job (`submit_for_json`) | `bulk_clone` | `cls, version, ids` |
+| POST | `/explore/<v>/<c>/<objid>/sourceterms/bulk/delete` | all | job (`submit_for_json`) | `sourceterms_bulk_delete` | `version, ids` |
+| POST | `/explore/<v>/<c>/<objid>/sourceterms/bulk/clone` | all | job (`submit_for_json`) | `sourceterms_bulk_clone` | `version, ids` |
+| POST | `/explore/<v>/<c>/<objid>/attachments/add` | those with attachments (`component`, `emission`) | job (`submit_and_redirect`) | `add_attachment` | `cls, version, objid, path, filename, mimetype, description` |
+| POST | `/explore/<v>/<c>/<objid>/attachments/<attachmentid>/delete` | same | job | `delete_attachment` | `cls, version, objid, attachment_id` |
+| POST | `/explore/<v>/component/<objid>/makespecific/<specid>` | `component` | job | `make_specific` | `version, objid, specid` |
+| POST | `/explore/<v>/hiteff/<objid>/spectra/import` | `hiteff` | job | `import_spectrum` | `version, objid, path, ...` |
+| POST | `/explore/<v>/hiteff/<objid>/spectra/rename` | `hiteff` | job | `rename_spectrum` | `version, objid, ...` |
+| POST | `/explore/<v>/hiteff/<objid>/spectra/delete` | `hiteff` | job | `delete_spectrum` | `version, objid, ...` |
+| POST | `/explore/<v>/<c>/import_from/<from_version>/<itemid>` | all | job | `import_item` | `cls, version, from_version, objid` |
+| POST | `/explore/<v>/<c>/import` (the GET form page stays synchronous) | all | job | `import_documents` (not in the contract list) | `cls, version, path, filename` |
+| POST | `/explore/<v>/emission/radiopurity` | `emission` | job | `import_assays` (not in the contract list) | `version, term, synonyms, selected` |
+| GET | `/explore/<v>/emission/radiopurity` | `emission` | **sync, unchanged** | none | search page; reads only, nothing is saved |
+
+Also changed, without a new kind: every converted route, and the already-converted `edit`, `delete`, `clone` and `edit_settings` routes, call `reject_read_only` instead of `check_writable` (Task 10), so a locked version queues the edit instead of answering 403.
 
 `import_item` is `EDIT` scoped to the destination, not `WHOLE`: `import_document` already takes `hold_locks([to_tag, from_tag])`, and it only reads `from_tag`, so a concurrent edit of the source version waits on the lock for the short time it takes and nothing needs to be excluded for longer.
 
@@ -720,7 +729,7 @@ def request_ids() -> list:
         flask.abort(400, "ids must be a list of document ids")
     return ids
 ```
-Replace the two routes (decorators for `bulk_clone` lose `@self.loads(*self.deferred_fields)`; the job loads the whole document):
+Replace the two routes (`bulk_clone` loses its `@self.loads(*self.deferred_fields)` decorator, which plan 02 has already removed together with `deferred_fields`; the request loads nothing, and the job loads each document with `load_document(..., whole=True)`, i.e. `.all_fields()`, so the copy carries the spectra and attachment data that the default query leaves out):
 
 ```python
         @self.post('/bulk/delete')
@@ -1265,6 +1274,7 @@ def make_specific(params):
                    'success']],
         redirect=url)
 ```
+`make_specific` copies the shared spec, and `clone()` refuses a partially loaded document, so the spec must have its attachment data. Unverified: how `component.specs` loads each spec once plan 02's default exclusion is in place (a dereference may or may not go through the model's `objects`). In this step, add an assertion to the success test that the copy keeps the spec's attachment (give the shared spec one), and if it fails make `shared_spec` re-load the spec with `EmissionSpec.select_version(version).all_fields().get(original_id=...)`.
 
 - [ ] **Step 4: Route**:
 
@@ -1423,6 +1433,10 @@ def replying(*errors):
 
 
 def _spectrum_target(params):
+    """ The hit efficiency with its spectra: the default query leaves them
+    out, and saving a document that was loaded without them would not touch
+    them, so import, rename and delete must load them (`whole=True` is
+    `.all_fields()`) """
     check_writable(params['version'])
     return load_document(HitEfficiency, params['version'], params['objid'],
                          whole=True)
@@ -1472,7 +1486,7 @@ def delete_spectrum(params):
 ```
 `check_writable(params['version'])` before the `consumed_upload` block: a locked version raises before the file is touched, which keeps it for the retry.
 
-- [ ] **Step 5: Routes** (`_create_spectra_endpoints`). Remove `done` and `errors`, and the `@self.loads('spectra')` decorators on the three POST routes (the job loads the spectra; the request no longer needs them). Keep `spectra_json`:
+- [ ] **Step 5: Routes** (`_create_spectra_endpoints`). Remove `done` and `errors`. The three POST routes carry no loading decorator (plan 02 removed `loads`); the request needs no document at all, and each job loads the spectra itself through `_spectrum_target` (Step 4: `load_document(..., whole=True)`, i.e. `.all_fields()`). `flask.g.object`, loaded by the blueprint without `spectra`, is used only for its `original_id` and for the redirect. Keep `spectra_json`:
 
 ```python
         def edit_target():
@@ -1826,7 +1840,7 @@ def import_documents_file(params):
 
 ### Task 9: `import_assays` (the radiopurity import)
 
-Also a request-thread mutation (`assay.save()` in `application/radiopurity.py`), and it makes a network request that is better off in a job. See the open question about the extra kinds.
+Also a request-thread mutation (`assay.save()` in `application/radiopurity.py`), and it makes a network request that is better off in a job. Only the import `POST` becomes a job. The search page (`GET /radiopurity`, `search()`) stays synchronous and is not touched: it only reads, so it needs no job and no lock. The import job repeats the search, so it holds up other edits of that version for the length of the HTTP search; that is accepted (the user's decision), because making version edits wait is less disruptive than tying up a web worker for the same time.
 
 **Files:** `job_kinds.py`, `radiopurity.py`, `tests/test_jobs_mutations.py`.
 
@@ -1863,12 +1877,22 @@ class TestImportAssays(MutationCase):
         self.post([])
         self.assertEqual(models.Job.objects.count(), 0)
 
+    def test_the_search_page_stays_synchronous(self):
+        """ GET reads only: it renders the results at once, makes no job
+        and saves nothing (the same assertions as the existing search test
+        in tests/test_app_radiopurity.py) """
+        response = self.client.get(self.url('radiopurity.search', 'b',
+                                            q='copper'))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(models.Job.objects.count(), 0)
+        self.assertEqual(Assay.select_version('b').count(), 0)
+
     def test_read_only(self):
         vc.create_tag('t', 'main')
         self.assertEqual(self.post(['r1'], 't').status_code, 403)
         self.assertEqual(models.Job.objects.count(), 0)
 ```
-Add a threaded test as in Task 5: with `acquire_lock('d', ...)` the POST returns 303 and the assays exist after `release_lock` and `self.finish(...)`.
+Add a threaded test as in Task 5: with `acquire_lock('d', ...)` the POST returns 303 and the assays exist after `release_lock` and `self.finish(...)`. (`Assay` is `bgexplorer.models.assay.Assay`; add the import to this test module if it is not there.)
 
 - [ ] **Step 2: Run, expect failure.**
 
@@ -2023,15 +2047,15 @@ Run it. If it lists a call, read the line: if it is a mutation Tasks 2-9 missed,
 
 ## Self-Review
 
-- **Coverage of the brief:** `bulk/delete|clone` (T2), `sourceterms/bulk/*` (T3), `attachments/add|delete` (T4), `makespecific` (T5), `spectra/import|rename|delete` (T6), `import_from` (T7, EDIT, with the reason), plus two found by the guard grep: `/import` (T8) and the radiopurity import (T9). Contract kind names are used as given; `import_documents` and `import_assays` are additions.
+- **Coverage of the brief:** `bulk/delete|clone` (T2), `sourceterms/bulk/*` (T3), `attachments/add|delete` (T4), `makespecific` (T5), `spectra/import|rename|delete` (T6), `import_from` (T7, EDIT, with the reason), plus two found by the guard grep: `/import` (T8) and the radiopurity import `POST` (T9; its search `GET` stays synchronous). Contract kind names are used as given; `import_documents` and `import_assays` are additions.
 - **Per kind, tests for:** success, a failing item with the rest done and the failure reported (bulk kinds and `import_documents`/`import_assays` per item; single-item kinds as a failed job with the error flashed), locked version (every kind has a background test using `acquire_lock`; the bulk ones also check the retry rule), read-only (every kind: 403 and no job), and serial execution (two bulk deletes, and a delete with a clone, in T2).
 - **Success path identical in eager mode:** redirects and flash texts of attachments, make-specific, spectra, import-from are unchanged and pinned by the existing tests that stay in the plan's test runs. New flashes appear only where the old page said nothing and hid failures (bulk) or showed escaped tags (T8, T9).
 - **No placeholders:** the only unfilled spots are the two payload fixtures in T8, the stub setup in T9 and the spectrum file in T6, each marked with the exact existing test to copy from (they are data fixtures that already exist in the repo and are not worth duplicating here).
 - **Type consistency:** `run_items(version, ids, action, stage)`, `summarise(results, **extra)`, `report_messages(verb, past, results, noun)`, `item_ok/item_failed`, `consumed_upload(path)`, `reject_read_only(version)`, `submit_for_json(kind, params, scope)` are defined in T1/T2 and used with those signatures in T3-T10. Seams for tests: `_delete_one`, `_clone_one` are module-level in `job_kinds`.
-- **Layering:** `job_kinds.py` gains no import of `blueprints` (`parse_spectrum` is moved out, `DOCUMENT_CLASSES` and `load_document` come from `documents.py` of plan 03); `blueprints.py` imports `job_kinds` for `Reported` and `shared_spec`.
+- **Layering:** `job_kinds.py` gains no import of `blueprints` (`parse_spectrum` is moved out, `DOCUMENT_CLASSES` and `load_document` come from `documents.py` of plan 03; there is no `loads`, `deferred_fields` or `DEFERRED_FIELDS` left to import or mention after plan 02, and every kind that needs spectra or attachment data loads with `whole=True` / `.all_fields()`); `blueprints.py` imports `job_kinds` for `Reported` and `shared_spec`.
 
 ## Open questions (for the user)
 
-1. **Extra kinds.** `import_documents` (`/import`) and `import_assays` (radiopurity) are not in the contract's list. They are request-thread mutations, so they are included. Drop T9 if the radiopurity page should stay synchronous; its search then runs inside a serial job, which holds up other edits of that version for the length of the HTTP search.
+1. **Extra kinds.** `import_documents` (`/import`) and `import_assays` (radiopurity) are not in the contract's list. They are request-thread mutations, so they are included. The radiopurity question is settled: `GET /radiopurity` (search) stays synchronous and only the import `POST` is an `EDIT` job; because the job repeats the HTTP search, it holds up other edits of that version for that time, which was accepted as less disruptive than tying up a web worker.
 2. **Flash escaping.** `base.html` prints `{{ message }}` escaped, so the existing flashes built with `<ul><li>` (import report, radiopurity, `import_from` missing references) show literal tags. T8 and T9 emit plain text; T7 leaves the `import_from` flash as it is because `tests/test_import_document.py` pins it. Fixing the display (an `|safe` on a message list, or a structured `messages` entry) is separate work.
 3. **`reject_read_only` on existing routes (T10)** changes locked-version behaviour from 403 to "queue and wait" for edit, delete, clone, settings and import. That is what the `EDIT` kinds were declared for; say so if a 403 is preferred for some pages.

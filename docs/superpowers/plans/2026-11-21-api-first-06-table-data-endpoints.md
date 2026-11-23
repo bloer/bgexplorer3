@@ -2,16 +2,16 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Overview and shared contracts: `2026-11-21-api-first-00-overview.md`.
 
-**Goal:** No endpoint returns HTML fragments for tables any more. Every table (overview, results/contributions, bill of materials, source terms, reference picker) is fetched from a typed data endpoint under `/api/v1/versions/<version>/tables/...` and rendered by JavaScript. Cells carry a typed value, a display text, a sort key and an optional link; LaTeX cells are typeset by MathJax on the client.
+**Goal:** No endpoint returns HTML fragments for tables any more. Every table (overview, results/contributions, bill of materials, source terms, reference picker) is fetched from a typed data endpoint under the collection it belongs to, `/api/v1/versions/<version>/<collection>/tabledata` and `/api/v1/versions/<version>/<collection>/<objid>/tabledata/<table>`, and rendered by JavaScript. Cells carry a typed value, a display text, a sort key and an optional link; LaTeX cells are typeset by MathJax on the client. The template says how a table looks: each `<th>` names the fields it needs and the renderer that draws them (`data-field`, `data-fields`, `data-render`, `data-sort`); no Python code lists the columns of an overview table.
 
 **Architecture:** Three small Python modules and one JS module.
-`application/table_data.py` is pure: `format_cell(value, fmt)` and the JSON envelope helpers. `application/tables.py` builds the columns and rows of each table from the models (it imports `models` and `flask.url_for`, never `blueprints`). `application/table_api.py` registers two routes on the `api` blueprint and dispatches by table name. `static/bgtables.js` turns a response into DataTables rows, builds cell nodes (never HTML strings, so text is escaped by construction) and re-typesets MathJax. Tasks go one table at a time; the fragment endpoint of a table is deleted in the task that moves its consumer.
+`application/table_data.py` is pure: `format_cell(value, fmt, href=None)`, the cell, row and JSON envelope helpers. `application/tables.py` holds the field-path cell builder `field_cell(doc, path, fmt)` and builds the tables whose rows are not just documents of a collection (contributions, bill of materials, source terms), plus the two helpers they share, `collection_of(doc)` and `view_url(collection, doc)` (with the `VIEW_ENDPOINTS` map); it imports `models`, plan 05's `COLLECTIONS` and `flask.url_for`, never `blueprints`. `application/table_api.py` registers the two route families on the `api` blueprint: the generic `fields`-driven `tabledata` endpoint of a collection (built on plan 05's `COLLECTIONS` and `fields_query`) and the per-object tables (results, bill of materials, source terms). `static/bgtables.js` reads the headers (`th.dataset`) to build the DataTables `columns`, keeps the registry of named renderers, turns a response into DataTables rows, builds cell nodes (never HTML strings, so text is escaped by construction) and re-typesets MathJax. Tasks go one table at a time; the fragment endpoint of a table is deleted in the task that moves its consumer.
 
 **Tech Stack:** Flask blueprints, MongoEngine models, DataTables 1.13.8 (bs5, Scroller, Select), MathJax 3 (CDN), unittest + Playwright (`tests/test_browser.py`).
 
 **Spec:** `docs/superpowers/notes/2026-11-19-prebeta-review.md` section 7 (decision 4 of the overview: table-row fragment endpoints become data endpoints with a `format` parameter).
 
-**Depends on:** plan 02 (`Role.OVERVIEW`, `fields_with`) and plan 03 (`documents.load_document`, the layering test). Plans 04 and 05 are independent of this one.
+**Depends on:** plan 05 (`documents_api.COLLECTIONS`, `documents_api.fields_query`, `api.APIError`, the `api` blueprint with the collection routes `/versions/<version>/<collection>/<objid>`) and plan 03 (`documents.load_document`, `DOCUMENT_CLASSES`, the layering test). Plan 02 (no field roles; default exclusion by `queryset_manager`; `derived=True` kwarg) shapes what `fields_query` does, but this plan imports nothing from it. There is no `Role`, `fields_with` or `deferred_fields` anywhere in this plan.
 
 ## Global Constraints
 
@@ -19,40 +19,61 @@
 - Layering (checked by `tests/test_layering.py` from plan 03): `table_api.py`, `tables.py`, `table_data.py` import nothing from `blueprints`. `tables.py` uses `flask.url_for` only.
 - No storage ids in any response. Row ids and link targets use `original_id` as a string.
 - Every JSON body must survive `json.dumps(..., allow_nan=False)`: non-finite floats become `None`.
-- Text reaches the DOM through `textContent` / text nodes or an `esc()`-escaped string only. The old fragments put server-escaped HTML into JSON; the new renderer never builds HTML from data.
+- Text reaches the DOM through `textContent` / text nodes or an `esc()`-escaped string only. The old fragments put server-escaped HTML into JSON; the new renderer never builds HTML from data. Every renderer in the registry escapes (it returns text or DOM nodes, never markup built from a cell).
+- Collection names are the UI's: `component` (assemblies included), `emission`, `hiteff`, `activation`. The Flask blueprint endpoint names differ (`component`, `emissionspec`, `hitefficiency`, `activatedmaterial`); `tables.VIEW_ENDPOINTS` is the one place that maps them (collection name to the blueprint whose `view` route shows a document).
 - Each task ends with the pages it touched working in a browser (procedure in Task 2, Step 8) and a commit on the feature branch. Never push.
 
-## Review Focus
+## Endpoints added by this plan
 
-1. **Contract.** `format_cell` returns `{'v','text','sort','href'}`; the extra optional keys (`class`, `title`, `note`, `badge`, `badge_title`, `unit`, `parts`, `layout`) are the minimum the existing tables need (breadcrumbs, multi-link cells, owner badge, override tooltips). Is that acceptable, or should the multi-part cells be a separate type?
-2. **Sort keys.** Quantity cells sort by the mode (upper limits by the 90 % quantile), as `source_sort_val` does today. Check that DataTables client-side ordering uses `sort` (the `render` function's `sort`/`type` branch) and not the display text.
-3. **MathJax lifecycle.** `bgtables.typeset(root)` must be safe when MathJax is absent (pages without it), still loading (its startup typesets the page once it is ready), or has typeset the old rows (`typesetClear` before replacing rows). Tests assert text only; the CDN may be unreachable in the sandbox.
-4. **Escaping.** Look for any `innerHTML` with data in `bgtables.js`. The DataTables `display` render escapes, then `createdCell` swaps in real nodes.
-5. **Behaviour changes** (all deliberate): non-sortable `order[0][column]` on source terms is now a 400 (it was ignored); the breadcrumb highlight in source terms compares `original_id` (it compared the version-specific `id`); the overview thead is built server-side, so a row can disagree with the head only if specs change between page load and data fetch.
-6. **Version/ETag.** The new GET endpoints sit under `/versions/<version>/` so `page_state()` gives them ETag/304 for free; Task 1 pins this with a test.
-7. **Route clash.** `/tables/<kind>` must not be shadowed by plan 05's `/versions/<version>/<collection>`; werkzeug prefers static segments, but plan 05 should be rechecked after both land.
+All are `GET` on the `api` blueprint (`/api/v1`), synchronous (no job) and read-only (no `If-Match`). Because they sit under `/versions/<version>/`, `page_state()` gives them a weak ETag and `304` (pinned by the `test_etag` tests of Tasks 2 and 4). `<collection>` is one of `component`, `emission`, `hiteff`, `activation`.
+
+| Method | Path | Query parameters | Validation (400 unless noted) | Task |
+|---|---|---|---|---|
+| GET | `/versions/<v>/<collection>/tabledata` | `fields` (comma list, required, at most `MAX_FIELDS` = 40 paths), `format` (`plain` default, `latex`), `owned` (`1`/`true`, emission only: also list component-owned specs), `type` (subtype name, e.g. `assembly`), `draw`, `start`, `length`, `search[value]`, `order[0][field]`, `order[0][dir]` | unknown `<collection>`: 404; `fields` missing, empty or too long; a path that is not a stored field of the class (dotted paths are walked through embedded fields); `format` not `plain`/`latex`; `start`/`length` not integers or `length` above `MAX_PAGE`; `order[0][field]` not one of `fields` or not a sortable stored type (Task 4's `SORTABLE`); `dir` not `asc`/`desc` | 4 |
+| GET | `/versions/<v>/<collection>/<objid>/tabledata/<table>` | `format`, `relativeto` (the existing relative-to parameter), plus for `sourceterms` only: `fields`, `draw`, `start`, `length`, `search[value]`, `order[0][field]`, `order[0][dir]` | unknown `<table>` or `<table>` not applicable to `<collection>` (`contributions`: component, emission, hiteff; `billofmaterials`: component; `sourceterms`: component, emission, hiteff): 404; `objid` not found: 404; `sourceterms`: `fields` missing or naming a cell the table lacks, `draw`/`start`/`length` not integers, `length` outside 1 to `MAX_PAGE` (default 100), `order[0][field]` not one of `assemblyPathStr`, `source.name`, `location`, `dir` not `asc`/`desc`, `relativeto` malformed: 400; `relativeto` not found: 404 | 1-6 |
+
+`<table>` values: `contributions` (Task 2), `billofmaterials` (Task 3), `sourceterms` (Task 6). The overview, picker and any future list-of-documents table need no new route: they use the first row of the table. There is no top-level `/tables/...` path and no `kind` parameter. Plan 05's `<objid>` variable and the static segment `tabledata` do not collide: `/<collection>/tabledata` has one segment after `<collection>`, and the `<objid>` routes of plan 05 are `/<collection>/<objid>` and `/<collection>/<objid>/...`. Tests pin both shapes: Task 1 (`GET /<collection>/<objid>` still serves a document) and Task 4 (`GET /<collection>/tabledata` is the table, not an object lookup of the id `tabledata`).
+
+## How a table says what it shows
+
+Two kinds of table, one JSON envelope (`{'version', 'format', 'draw', 'recordsTotal', 'recordsFiltered', 'data': [...]}`):
+
+1. **Field tables** (the overview and picker tables of a collection, and the source terms table of an object): the *page* declares the columns in the `<thead>`; the response has no `columns`. Each row is `{'id', 'url', 'class', <path>: cell, ...}` with one typed cell per requested field path (cells of embedded documents and lists of them carry `fields` / `items`, see Task 4). A header is `<th data-field="mass" data-render="quantity" data-sort="yes">Mass</th>` for one field, or `<th data-fields="purchaseinfo.vendor,purchaseinfo.partnum" data-href="purchaseinfo.link" data-render="link" data-sort="yes">Part</th>` for a combined column (`data: null`, the renderer gets the whole row). `data-render` names an entry of `bgtables.renderers` (`text` default, `link`, `quantity`, `date`, `latex`, `list`, `sourcerate`, `badge`, `confidence`, ...). `data-sort="yes"` makes the column orderable (client-side by the cell's `sort`, server-side by the stored field); any other value or no attribute means not orderable.
+2. **Computed tables** (contributions, bill of materials): the server decides the columns (they depend on the version's settings and data) and answers `{'columns': [...], 'data': [{'id','class','cells': [cell, ...]}]}`; the header is built by JS from `columns`.
 
 ## Contract deviations from the overview (to be folded into the table by the overview owner)
 
 | Item | Overview says | This plan |
 |---|---|---|
-| `format_cell` | `(value, fmt: str) -> dict` | `(value, fmt, href=None) -> dict`; same four keys, plus optional extra keys on cells built by `tables.py`. `fmt` is validated by `check_format` (ValueError, mapped to 400). |
-| New modules | only `table_data.py` | also `application/tables.py`, `application/table_api.py`, `static/bgtables.js` |
-| Endpoints | "under `/api/v1/versions/<v>/...` with a `format` parameter" | `GET .../tables/<kind>` (overview) and `GET .../tables/<kind>/<objid>/<table>` with `table` in `billofmaterials`, `contributions`, `sourceterms`; `format` defaults to `plain` |
+| `format_cell` | `(value, fmt: str) -> dict` | `(value, fmt, href=None) -> dict`; same four keys, plus optional extra keys on cells built by `tables.py` and `field_cell`. `fmt` is validated by `check_format` (ValueError, mapped to 400). |
+| New modules | only `table_data.py` | also `application/tables.py` (computed tables), `application/table_api.py`, `static/bgtables.js` |
+| Endpoints | "under `/api/v1/versions/<v>/...` with a `format` parameter" | the two route families in the table above; `format` defaults to `plain` |
+| Table columns | `Role.OVERVIEW` / `Role.LISTED` lists on the classes | gone: column fields live in the template headers and travel as the `fields` parameter |
+
+## Review Focus
+
+1. **Contract.** `format_cell` returns `{'v','text','sort','href'}`; the extra optional keys (`class`, `title`, `note`, `badge`, `badge_title`, `unit`, `parts`, `layout`, `items`, `fields`) are the minimum the existing tables need (breadcrumbs, multi-link cells, owner badge, override tooltips, list and embedded-document values). Is that acceptable, or should the multi-part cells be a separate type?
+2. **Sort keys.** Quantity cells sort by the mode (upper limits by the 90 % quantile), as `source_sort_val` does today. Check that DataTables client-side ordering uses `sort` (the `render` function's `sort`/`type` branch) and not the display text. For server-side tables only stored scalar fields are orderable (Task 4's `SORTABLE`).
+3. **MathJax lifecycle.** `bgtables.typeset(root)` must be safe when MathJax is absent (pages without it), still loading (its startup typesets the page once it is ready), or has typeset the old rows (`typesetClear` before replacing rows). Tests assert text only; the CDN may be unreachable in the sandbox.
+4. **Escaping.** Look for any `innerHTML` with data in `bgtables.js`, and for any renderer in the registry that returns markup. The DataTables `display` render escapes, then `createdCell` swaps in real nodes. A `data-href` value (e.g. `purchaseinfo.link`) is checked client-side by `isSafeHref` (`http(s)://`, or a relative `/`, `#`, `?` link) before it becomes an `href`.
+5. **Behaviour changes** (all deliberate): non-sortable `order[0][field]` on source terms is now a 400 (it was ignored); the breadcrumb highlight in source terms compares `original_id` (it compared the version-specific `id`); the overview `<thead>` is written in the template (per-source columns come from `all_source_names()`), so a row can disagree with the head only if specs change between page load and data fetch; the overview columns follow the headers instead of a Python column list, so a header naming an unknown field is a 400, visible in the browser console and caught by the smoke tests.
+6. **Version/ETag.** The new GET endpoints sit under `/versions/<version>/` so `page_state()` gives them ETag/304 for free; the `test_etag` tests of Tasks 2 and 4 pin this.
+7. **Route clash.** The static segment `tabledata` against plan 05's `<objid>` variable: werkzeug prefers static segments, and Tasks 1 and 4 have tests that pin both shapes. Recheck after plan 05 changes its routes.
+8. **Header-declared fields.** `fields_query` (plan 05) is the only place that turns requested paths into a projection, and a path never reaches `fields_query` without being validated against the class by `table_data.resolve_path` (Task 4), which also drives the cell builder. Heavy fields excluded by default (attachment data, spectra) load only on an explicit request (a header asking for `spectra` would get them through `fields_query`'s `.all_fields().only(...)`); no overview header does.
 
 ## File Structure
 
 | File | Change | Task |
 |---|---|---|
-| `src/bgexplorer/application/table_data.py` | create: cells, columns, envelope | 1 |
-| `src/bgexplorer/application/table_api.py` | create: routes, dispatch, template globals; one `@object_table` per table | 1-6 |
-| `src/bgexplorer/application/tables.py` | create: per-table builders | 2-6 |
+| `src/bgexplorer/application/table_data.py` | create: cells, rows, columns, envelope, quantity text (pure) | 1 |
+| `src/bgexplorer/application/table_api.py` | create: routes, dispatch, template global; one `@object_table` per computed table; the generic `collection_tabledata` | 1-6 |
+| `src/bgexplorer/application/tables.py` | create: `VIEW_ENDPOINTS`, `collection_of`, `view_url`; field-path cells (`resolve_path`, `field_cell`, `field_row`); `ENDPOINT_COLLECTIONS`; builders for contributions, billofmaterials and sourceterms (`SOURCETERM_CELLS`) | 1-6 |
 | `src/bgexplorer/application/api.py` | register `table_api` before `return api` | 1 |
-| `src/bgexplorer/application/static/bgtables.js` | create: renderer | 2-6 |
+| `src/bgexplorer/application/static/bgtables.js` | create: renderer registry, header glue, tables | 2-6 |
 | `src/bgexplorer/application/static/bgplots.js` | `filteredTable` uses `bgtables` | 2 |
-| `src/bgexplorer/application/blueprints.py` | delete `results_table`, `billofmaterials_rows`, `overview_data`, `table_rows`, `sourceterm_data`, `_SOURCETERM_SORT`, `_MAX_PAGE`, `overview_queryset`, `OVERVIEW_FIELDS`, then-unused imports (`math`, `bs4`) | 2-6 |
+| `src/bgexplorer/application/blueprints.py` | delete `results_table`, `billofmaterials_rows`, `overview_data`, `table_rows`, `sourceterm_data`, `_SOURCETERM_SORT`, `_MAX_PAGE`, `overview_queryset`, then-unused imports (`math`, `bs4`); plan 02 already removed `OVERVIEW_FIELDS` | 2-6 |
 | `src/bgexplorer/application/relativeto.py` | drop `results_table`, `sourceterm_rows` from `STICKY` | 2, 6 |
-| `src/bgexplorer/application/templates/` | `results_table.html` (skeleton), `results.html`, `view_billofmaterials.html`, `datatable.html`, `overview_*.html`, `forms.html`, `utils.html`, `view_sourceterms.html`; delete `bom_rows.html`, `overview_rows.html` | 2-7 |
+| `src/bgexplorer/application/templates/` | create `overview_heads.html` (the `<th>` of the four collections, Task 4); `results_table.html` (skeleton), `results.html`, `view_billofmaterials.html`, `datatable.html`, `overview_*.html`, `forms.html` (picker templates, buttons, `loadReferenceSelector`), `utils.html`, `view_sourceterms.html`; delete `bom_rows.html`, `overview_rows.html` | 2-6 |
 | `tests/test_table_data.py` | create | 1-7 |
 | `tests/test_browser.py`, `test_budget.py`, `test_plotting.py`, `test_unitcheck.py`, `test_overview_data` and others | convert tests that pin the old endpoints | 2-6 |
 
@@ -65,8 +86,8 @@
 - Modify: `src/bgexplorer/application/api.py` (before `return api` in `create_api`), `tests/test_app.py` (smoke-test skip list)
 
 **Interfaces:**
-- Produces: `table_data.format_cell`, `check_format`, `quantity_text`, `magnitude_text`, `mode_of`, `sort_value`, `source_sort_value`, `cell`, `link_cell`, `part`, `parts_cell`, `column`, `row`, `envelope`; `table_api.register(api)`, `table_api.object_table(name, kinds)` decorator, `table_api.OBJECT_TABLES`; template globals `object_table_url`, `overview_table_url` (Task 4 adds the overview route, the global is defined now).
-- Consumes: `models.fields.get_fromstr`; `documents.load_document` (plan 03); `api.APIError`.
+- Produces: `table_data.format_cell`, `check_format`, `quantity_text`, `magnitude_text`, `mode_of`, `sort_value`, `source_sort_value`, `cell`, `link_cell`, `part`, `parts_cell`, `column`, `row`, `envelope`; `tables.VIEW_ENDPOINTS`, `tables.collection_of`, `tables.view_url`; `table_api.register(api)`, `table_api.object_table(name, collections)` decorator, `table_api.OBJECT_TABLES`, `table_api.collection_class`; the route `api.object_tabledata` and the template globals `object_table_url(obj, table, **query)` and `collection_table_url(collection, **query)` (Task 4 adds the `api.collection_tabledata` route behind the second, the global is defined now).
+- Consumes: `models.fields.get_fromstr`; `documents.load_document` (plan 03); `documents_api.COLLECTIONS` (plan 05); `api.APIError`.
 
 - [ ] **Step 1: Write the failing tests for `format_cell`**
 
@@ -80,7 +101,7 @@ import unittest
 import flask
 from bgexplorer.application import table_data
 from bgexplorer.application.table_data import format_cell
-from bgexplorer.application.tables import kind_of
+from bgexplorer.application.tables import collection_of
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
 from bgexplorer.models.emissionspec import SourceCategory
@@ -376,15 +397,27 @@ class TableFixture(AppTestCase):
                                query_string=query)
 
     def table(self, obj, name, **query):
-        return self.get(f'/tables/{kind_of(obj)}/{obj.original_id}/{name}',
-                        **query)
+        return self.get(f'/{collection_of(obj)}/{obj.original_id}'
+                        f'/tabledata/{name}', **query)
 
 
 class TestTableApi(TableFixture):
-    def test_unknown_kind(self):
-        response = self.get('/tables/nonsense/abc/sourceterms')
+    def test_collection_names(self):
+        self.assertEqual(
+            [collection_of(o) for o in (self.c1, self.a1, self.assay,
+                                        self.e2, self.cu,
+                                        next(iter(self.hits.values())))],
+            ['component', 'component', 'emission', 'emission', 'activation',
+             'hiteff'])
+
+    def test_unknown_collection(self):
+        response = self.get('/nonsense/abc/tabledata/sourceterms')
         self.assertEqual(response.status_code, 404)
         self.assertTrue(response.get_json()['error']['message'])
+
+    def test_collection_without_tables(self):
+        response = self.get('/sourceterm/abc/tabledata/sourceterms')
+        self.assertEqual(response.status_code, 404)
 
     def test_unknown_table(self):
         response = self.table(self.c1, 'nonsense')
@@ -393,10 +426,18 @@ class TestTableApi(TableFixture):
 
     def test_unknown_version(self):
         self.assertEqual(self.table(self.c1, 'nonsense').status_code, 404)
-        response = self.get(f'/tables/component/{self.c1.original_id}'
-                            '/sourceterms', version='nope')
+        response = self.get(f'/component/{self.c1.original_id}'
+                            '/tabledata/sourceterms', version='nope')
         self.assertEqual(response.status_code, 404)
+
+    def test_objid_route_unaffected(self):
+        """ plan 05's ``/<collection>/<objid>`` still serves the document """
+        response = self.get(f'/component/{self.c1.original_id}')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json()['name'], 'c1')
 ```
+
+`test_objid_route_unaffected` assumes plan 05 serves `{'name': ...}` at the top level of the body; if plan 05's envelope differs when this lands, adjust the assertion (only the status matters to this plan).
 
 `TableFixture` is a copy of the `TestBom` fixture (`tests/test_bom.py:28-72`) plus an `ActivatedMaterial`. Do not subclass or import `TestBom`: unittest would re-run all its tests under the new class.
 
@@ -407,7 +448,9 @@ Run: `diff <(sed -n 30,72p tests/test_bom.py) <(sed -n '/super().setUp()/,/self.
 - [ ] **Step 7: Write `table_api.py`**
 
 ```python
-""" Table data endpoints: ``/versions/<v>/tables/...`` (see tables.py) """
+""" Table data endpoints, under the collection they belong to:
+``/versions/<v>/<collection>/tabledata`` (Task 4) and
+``/versions/<v>/<collection>/<objid>/tabledata/<table>`` (see tables.py) """
 import functools
 import bson.errors
 import flask
@@ -415,15 +458,16 @@ from ..models.component import Component
 from . import tables
 from .api import APIError
 from .documents import load_document
+from .documents_api import COLLECTIONS
 from .table_data import check_format
 
-# table name -> (handler(doc, fmt), kinds it applies to)
+# table name -> (handler(doc, fmt, version), collections it applies to)
 OBJECT_TABLES = {}
 
 
-def object_table(name, kinds):
+def object_table(name, collections):
     def decorator(handler):
-        OBJECT_TABLES[name] = (handler, tuple(kinds))
+        OBJECT_TABLES[name] = (handler, tuple(collections))
         return handler
     return decorator
 
@@ -437,6 +481,14 @@ def api_errors(view):
         except ValueError as error:
             raise APIError(str(error), status=400) from error
     return wrapper
+
+
+def collection_class(collection):
+    """ The document class of a collection that has tables, else a 404 """
+    if collection not in tables.TABLE_COLLECTIONS:
+        raise APIError(f'Unknown collection {collection!r} (tables exist for '
+                       f"{', '.join(tables.TABLE_COLLECTIONS)})", status=404)
+    return COLLECTIONS[collection]
 
 
 def load(cls, version, objid):
@@ -458,15 +510,14 @@ def relativeto(version):
 
 
 def register(api):
-    @api.get('/versions/<active_version>/tables/<kind>/<objid>/<table>')
+    @api.get('/versions/<active_version>/<collection>/<objid:objid>/tabledata/'
+             '<table>')
     @api_errors
-    def table_object(kind, objid, table):
-        cls = tables.TABLE_CLASSES.get(kind)
-        if cls is None:
-            raise APIError(f'Unknown kind {kind!r}', status=404)
-        handler, kinds = OBJECT_TABLES.get(table, (None, ()))
-        if handler is None or kind not in kinds:
-            raise APIError(f'There is no {table!r} table for {kind!r}',
+    def object_tabledata(collection, objid, table):
+        cls = collection_class(collection)
+        handler, collections = OBJECT_TABLES.get(table, (None, ()))
+        if handler is None or collection not in collections:
+            raise APIError(f'There is no {table!r} table for {collection!r}',
                            status=404)
         fmt = requested_format()
         version = flask.g.active_version
@@ -479,59 +530,75 @@ def register(api):
         if 'relativeto' not in query and page_relativeto is not None:
             query['relativeto'] = str(page_relativeto.original_id)
         return flask.url_for(
-            'api.table_object', active_version=flask.g.active_version,
-            kind=tables.kind_of(obj), objid=str(obj.original_id),
+            'api.object_tabledata', active_version=flask.g.active_version,
+            collection=tables.collection_of(obj), objid=str(obj.original_id),
             table=table, **query)
 
     @api.app_template_global()
-    def overview_table_url(clsname, **query):
+    def collection_table_url(collection, **query):
+        """ URL of the table of a whole collection (Task 4 adds the route) """
         return flask.url_for(
-            'api.table_overview', active_version=flask.g.active_version,
-            kind=clsname.lower(), **query)
+            'api.collection_tabledata', active_version=flask.g.active_version,
+            collection=collection, **query)
 ```
 
-`flask.g.relativeto` is a `Component` document set by `relativeto.load_relativeto` for the pages of the `component`, `emissionspec` and `hitefficiency` blueprints (`relativeto.py:24-35`); the API accepts only its string `original_id`, hence the conversion. `object_table_url(obj, table, relativeto=None)` drops it (a `None` query value is omitted by `url_for`).
+`flask.g.relativeto` is a `Component` document set by `relativeto.load_relativeto` for the pages of the `component`, `emissionspec` and `hitefficiency` blueprints (`relativeto.py:24-35`); the API accepts only its string `original_id`, hence the conversion. `object_table_url(obj, table, relativeto=None)` drops it (a `None` query value is omitted by `url_for`). `collection_class` is called before the table lookup, so an unknown collection is a 404 even for an unknown table, and `load` happens last, so an unknown table never costs a query. The routes sit under `/versions/<active_version>/`, so `page_state()` (`app.py:129-147`) serves the weak ETag and 304.
 
-- [ ] **Step 8: `tables.py` stub with the class registry**
+- [ ] **Step 8: `tables.py` with the collection helpers**
 
-Create `src/bgexplorer/application/tables.py`:
+Create `src/bgexplorer/application/tables.py` (Tasks 2, 3 and 6 add the computed tables below these helpers):
 
 ```python
-""" Columns and rows of the tables, built from the models (no blueprints) """
+""" Computed tables (contributions, bill of materials, source terms), built
+from the models (no blueprints), and the helpers they share """
 import flask
-from ..models.component import Component
-from ..models.cosmogenic import ActivatedMaterial
-from ..models.emissionspec import EmissionSpec
-from ..models.hiteff import HitEfficiency
+from .documents_api import COLLECTIONS
 
-TABLE_CLASSES = {'component': Component, 'emissionspec': EmissionSpec,
-                 'hitefficiency': HitEfficiency,
-                 'activatedmaterial': ActivatedMaterial}
+# the collections that have table data (a SourceTerm collection, if plan 05
+# lists one in COLLECTIONS, is not a table of documents)
+TABLE_COLLECTIONS = ('component', 'emission', 'hiteff', 'activation')
+
+# collection (the UI's url prefix) -> endpoint (blueprint name) of its pages
+VIEW_ENDPOINTS = {'component': 'component', 'emission': 'emissionspec',
+                  'hiteff': 'hitefficiency', 'activation': 'activatedmaterial'}
 
 
-def kind_of(doc_or_cls):
-    """ ``'component'`` for a Component or Assembly, etc. """
+def collection_of(doc_or_cls):
+    """ ``'component'`` for a Component or Assembly, ``'emission'`` for any
+    EmissionSpec, etc. """
     cls = doc_or_cls if isinstance(doc_or_cls, type) else type(doc_or_cls)
-    for kind, base in TABLE_CLASSES.items():
-        if issubclass(cls, base):
-            return kind
+    for collection in TABLE_COLLECTIONS:
+        if issubclass(cls, COLLECTIONS[collection]):
+            return collection
     raise ValueError(f'{cls.__name__} has no tables')
 
 
-def view_url(kind, doc, **query):
-    return flask.url_for(f'{kind}.view', objid=str(doc.original_id), **query)
+def view_url(collection, doc, **query):
+    """ The UI page of ``doc``; ``collection`` is ``collection_of(doc)`` """
+    return flask.url_for(f'{VIEW_ENDPOINTS[collection]}.view',
+                         objid=str(doc.original_id), **query)
+```
+
+Add to `TestTableApi` (and `from bgexplorer.application import tables` to the imports of the test file), pinning the map against the app's real routes:
+
+```python
+    def test_view_endpoints_follow_the_collection_prefix(self):
+        for collection, endpoint in tables.VIEW_ENDPOINTS.items():
+            self.assertTrue(
+                self.url(f'{endpoint}.view', objid='x')
+                .startswith(f'/explore/main/{collection}/'), collection)
 ```
 
 - [ ] **Step 9: Register in `create_api` and skip the smoke test**
 
-In `api.py`, immediately before the final `return api` of `create_api`:
+In `api.py`, immediately before the final `return api` of `create_api` (line 530 today):
 
 ```python
     from . import table_api
     table_api.register(api)
     return api
 ```
-In `tests/test_app.py` find `SKIP_ENDPOINTS` and add `'api.table_overview'` and `'api.table_object'` (data endpoints with their own tests).
+In `tests/test_app.py` find `SKIP_ENDPOINTS` and add `'api.collection_tabledata'` and `'api.object_tabledata'` (data endpoints with their own tests; Task 4 adds the first route, the name is harmless before).
 
 - [ ] **Step 10: Run, then commit**
 
@@ -547,7 +614,7 @@ The first real table, and the one that introduces `bgtables.js`. The page keeps 
 - Modify: `application/tables.py`, `application/table_api.py`, `application/blueprints.py` (delete `results_table`, lines ~866-882), `application/relativeto.py` (`STICKY`), `templates/results_table.html`, `templates/results.html`, `templates/utils.html` (`plotscripts`), `static/bgplots.js` (`filteredTable`), `tests/test_table_data.py`, `tests/test_budget.py`, `tests/test_plotting.py`, `tests/test_unitcheck.py`, `tests/test_app.py`, `tests/test_browser.py`
 
 **Interfaces:**
-- Produces: `tables.contribution_columns(columns)`, `tables.contributions(obj, filters, relativeto, fmt)`; table `contributions` for kinds `component`, `emissionspec`, `hitefficiency`: `{format, columns, data, count, ntotal, filtered}`, each row `{id: None, class: 'component depth<N>', cells: [label, value...]}`; JS `bgtables.esc`, `fetchJson`, `fill`, `typeset`, `cellNode`, `showContributions`, `contributionsError`.
+- Produces: `tables.contribution_columns(columns)`, `tables.contributions(obj, filters, relativeto, fmt)`; table `contributions` (`GET /versions/<v>/<collection>/<objid>/tabledata/contributions`) for the collections `component`, `emission`, `hiteff`: `{format, columns, data, count, ntotal, filtered}`, each row `{id: None, class: 'component depth<N>', cells: [label, value...]}`; JS `bgtables.esc`, `fetchJson`, `fill`, `typeset`, `cellNode`, `showContributions`, `contributionsError`.
 - Consumes: `models.budget.table`, `table_headings`, `BudgetFilter`, `plotting.unit_str`.
 
 - [ ] **Step 1: Write the failing endpoint tests**
@@ -613,12 +680,12 @@ class TestContributions(TableFixture):
         self.assertEqual(self.table(self.a2, 'contributions',
                                     relativeto=str(ObjectId())).status_code,
                          404)
-        self.assertEqual(self.get('/tables/component/not-an-id/contributions'
+        self.assertEqual(self.get('/component/not-an-id/tabledata/contributions'
                                   ).status_code, 404)
 
     def test_etag(self):
-        path = f'{API}/versions/main/tables/component/{self.a2.original_id}' \
-               '/contributions'
+        path = f'{API}/versions/main/component/{self.a2.original_id}' \
+               '/tabledata/contributions'
         first = self.client.get(path)
         etag = first.headers['ETag']
         again = self.client.get(path, headers={'If-None-Match': etag})
@@ -679,10 +746,10 @@ def contributions(obj, filters, relativeto, fmt):
 In `table_api.py` add `from ..models.budget import BudgetFilter` to the imports, and above `register`:
 
 ```python
-RESULT_KINDS = ('component', 'emissionspec', 'hitefficiency')
+RESULT_COLLECTIONS = ('component', 'emission', 'hiteff')
 
 
-@object_table('contributions', RESULT_KINDS)
+@object_table('contributions', RESULT_COLLECTIONS)
 def contributions_table(obj, fmt, version):
     relative = relativeto(version)
     if not isinstance(obj, Component) and relative is None:
@@ -953,10 +1020,10 @@ Also change the comment above `filteredTable`'s caller at line ~620 ("see `filte
 4. `tests/test_budget.py::test_table_html` (lines 651-677): keep lines 651-659 (the page has headings, no rows). Replace lines 660-677 with:
 
 ```python
-        self.assertIn(f'/tables/component/{self.a2.original_id}/contributions',
+        self.assertIn(f'/component/{self.a2.original_id}/tabledata/contributions',
                       page)
-        url = (f'/api/v1/versions/main/tables/component/'
-               f'{self.a2.original_id}/contributions')
+        url = (f'/api/v1/versions/main/component/'
+               f'{self.a2.original_id}/tabledata/contributions')
         data = self.client.get(url).get_json()
         self.assertEqual(data['columns'][1]['title'], 'Value [mdru]')
         self.assertIn('component depth2', [r['class'] for r in data['data']])
@@ -973,8 +1040,8 @@ Also change the comment above `filteredTable`'s caller at line ~620 ("see `filte
         self.assertEqual(response.status_code, 400)
         # relative to a parent assembly
         data = self.client.get(
-            f'/api/v1/versions/main/tables/component/'
-            f'{self.a1.original_id}/contributions',
+            f'/api/v1/versions/main/component/'
+            f'{self.a1.original_id}/tabledata/contributions',
             query_string=dict(relativeto=str(self.a2.original_id))).get_json()
         labels = [r['cells'][0]['text'] for r in data['data']]
         self.assertIn('c2 label', labels)
@@ -983,15 +1050,17 @@ Also change the comment above `filteredTable`'s caller at line ~620 ("see `filte
 5. `tests/test_plotting.py::test_pages` (lines 212-214): replace the three lines with
 
 ```python
-        data = self.client.get(f'/api/v1/versions/main/tables/component/'
-                               f'{self.a1.original_id}/contributions').get_json()
+        data = self.client.get(f'/api/v1/versions/main/component/'
+                               f'{self.a1.original_id}/tabledata/contributions'
+                               ).get_json()
         self.assertIn('component depth1', [r['class'] for r in data['data']])
 ```
 6. `tests/test_unitcheck.py::test_page_reports_mismatch` (lines 426-429): replace with
 
 ```python
-        response = self.client.get(f'/api/v1/versions/main/tables/component/'
-                                   f'{self.comp.original_id}/contributions')
+        response = self.client.get(f'/api/v1/versions/main/component/'
+                                   f'{self.comp.original_id}'
+                                   '/tabledata/contributions')
         self.assertEqual(response.status_code, 400)
         self.assertIn('not the display unit',
                       response.get_json()['error']['message'])
@@ -1071,7 +1140,7 @@ The BOM page already loads its rows with `fetch` into a DataTable that reads the
 - Delete: `application/templates/bom_rows.html`
 
 **Interfaces:**
-- Produces: `tables.bom_cell(value, fmt)`, `tables.bom_table(obj, fmt)`; table `billofmaterials` for kind `component`: columns from `bom_columns(version)` (`key`, `title`, `visible`, `group`, `units`), row id `'<placement ids>.<component id>'`, row class `bom-assembly` when the row has children.
+- Produces: `tables.bom_cell(value, fmt)`, `tables.bom_table(obj, fmt)`; table `billofmaterials` of the `component` collection (`GET /api/v1/versions/<v>/component/<objid>/tabledata/billofmaterials`): columns from `bom_columns(version)` (`key`, `title`, `visible`, `group`, `units`), row id `'<placement ids>.<component id>'`, row class `bom-assembly` when the row has children.
 - Consumes: `models.budget.bom`, `Link`; Task 2's `bgtables.fetchJson`/`fill`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -1133,6 +1202,7 @@ class TestBomTable(TableFixture):
                                    objid=str(obj.original_id)), hrefs)
 
     def test_only_components_have_one(self):
+        # the assay is an emission spec: the table is 404 under its collection
         self.assertEqual(self.table(self.assay, 'billofmaterials').status_code,
                          404)
 ```
@@ -1233,10 +1303,10 @@ Replace the helper `page` (lines ~331-335) and the four row tests with:
 
     def rows(self, obj):
         return self.client.get(
-            f'/api/v1/versions/main/tables/component/{obj.original_id}'
-            '/billofmaterials')
+            f'/api/v1/versions/main/component/{obj.original_id}'
+            '/tabledata/billofmaterials')
 ```
-`test_page`: add, after the existing assertions, `self.assertIn(f'/tables/component/{self.a2.original_id}/billofmaterials', html)`.
+`test_page`: add, after the existing assertions, `self.assertIn(f'/component/{self.a2.original_id}/tabledata/billofmaterials', html)`.
 
 ```python
     def test_rows(self):
@@ -1312,336 +1382,631 @@ One session at a time: `tests/test_table_data.py`, `tests/test_bom.py`, then `te
 
 ## Task 4: Overview tables
 
-Moves `overview_data` (the four overview pages) to `GET /api/v1/versions/<v>/tables/<kind>` and replaces the checkbox-plus-`c: [[html, sort]]` DataTables setup in `datatable.html` with `bgtables.dataTable`. The reference picker (`?embedded=1`) keeps its in-page rows until Task 5, so `overview_rows.html`, `overview_queryset` and `OVERVIEW_FIELDS` stay for now.
+Adds the generic `GET /api/v1/versions/<v>/<collection>/tabledata` endpoint, moves the four overview pages to it, and replaces the checkbox-plus-`c: [[html, sort]]` DataTables setup of `datatable.html` with `bgtables.dataTable`, which builds its columns from the `<th>` attributes. The reference picker (`?embedded=1`) keeps its in-page rows until Task 5, so `overview_rows.html` and `overview_queryset` stay for now.
 
 **Files:**
+- Create: `templates/overview_heads.html`
 - Modify: `application/tables.py`, `application/table_api.py`, `application/blueprints.py` (delete `overview_data`), `static/bgtables.js`, `templates/datatable.html`, `templates/view_billofmaterials.html`, the four `templates/overview_*.html`, `tests/test_table_data.py`, `tests/test_app_components.py`, `tests/test_admin.py`, `tests/test_caching.py`, `tests/test_app_activatedmaterial.py`, `tests/test_browser.py`
 
-**Produces:** `GET /api/v1/versions/<v>/tables/<kind>[?owned=1][&format=]` with `kind` in `component | emissionspec | hitefficiency | activatedmaterial`; envelope `{format, columns, data}` where each row is `{id: <original_id>, class, cells}`. Template globals `overview_table_url(clsname, **query)` (Task 1) and `overview_headings(clsname)`. JS `bgtables.dataTable(table, url, serverSide)` and `bgtables.state` (`{table, selected, rowTexts}`).
+**Interfaces:**
+- Produces: `GET /api/v1/versions/<v>/<collection>/tabledata?fields=...` (the parameters and errors are in the table at the top of this plan); envelope `{version, format, draw, recordsTotal, recordsFiltered, data}`, each row `{id: <original_id>, url, class, cells: {<path>: cell}}`; a cell of a list (`sources.rate`) or of a list of embedded documents carries `items`, one cell per element, parallel to the other paths of the same list. `tables.resolve_path(cls, path)`, `tables.field_cell(doc, path, fmt)`, `tables.field_row(collection, doc, paths, fmt)`; `table_api.parse_fields`, `MAX_FIELDS`, `MAX_PAGE`, `SORTABLE`; the route `api.collection_tabledata` behind the `collection_table_url` global of Task 1. Template macros `datatable.render(heads, ...)` and `datatable.overview(collection, heads, rows)`. JS `bgtables.renderers`, `bgtables.dataTable(table, url, serverSide)` and `bgtables.state` (`{table, selected, rowTexts}`).
+- Consumes: `documents_api.COLLECTIONS`, `documents_api.fields_query(qs, fields)` (plan 05), `documents.subclass_named` (plan 03), Task 1's `collection_class`, `api_errors`, `requested_format`, `TABLE_COLLECTIONS`, `view_url`, `collection_of`.
 
 - [ ] **Step 1: Write the failing tests**
 
-Add to `tests/test_table_data.py`:
+Add `import re` to the imports of `tests/test_table_data.py` and change its model import to `from bgexplorer.models.emissionspec import EmissionSource, EmissionSpec, SourceCategory` (`test_owned_and_type` needs the first two). Append:
 
 ```python
-class TestOverviewTables(TableFixture):
-    def overview(self, kind, **query):
-        response = self.get(f'/tables/{kind}', **query)
-        self.assertEqual(response.status_code, 200)
+HEAD = re.compile(r'<th\b[^>]*>')
+HEAD_FIELDS = re.compile(r'data-(field|fields|href|note|badge)="([^"]*)"')
+
+
+def header_fields(html):
+    """ The field paths the ``<th>`` of a page ask for, as the browser sends them """
+    paths = []
+    for head in HEAD.findall(html):
+        for key, value in HEAD_FIELDS.findall(head):
+            paths += value.split(',') if key == 'fields' else [value]
+    return list(dict.fromkeys(paths))
+
+
+class TestCollectionTabledata(TableFixture):
+    def tabledata(self, collection, fields, **query):
+        response = self.get(f'/{collection}/tabledata', fields=fields, **query)
+        self.assertEqual(response.status_code, 200,
+                         response.get_data(as_text=True))
         return response.get_json()
 
-    def cells(self, data, name, column=0):
-        return [r['cells'] for r in data['data']
-                if r['cells'][column]['text'] == name][0]
+    def row(self, data, name, field='name'):
+        return [r for r in data['data']
+                if r['cells'][field]['text'] == name][0]
+
+    def names(self, collection, **query):
+        data = self.tabledata(collection, 'name', **query)
+        return [r['cells']['name']['text'] for r in data['data']]
 
     def test_component(self):
-        data = self.overview('component')
-        self.assertEqual([c['title'] for c in data['columns']],
-                         ['Name', 'Hierarchy', 'Description', 'Material',
-                          'Mass (kg)', 'Confidence', 'Part', 'Modified'])
+        paths = ['name', 'description', 'material', 'mass',
+                 'purchaseinfo.vendor', 'purchaseinfo.partnum',
+                 'hierarchy_level']
+        data = self.tabledata('component', ','.join(paths))
+        self.assertEqual(data['format'], 'plain')
+        self.assertNotIn('columns', data)
         self.assertEqual(len(data['data']), 5)
-        row = [r for r in data['data'] if r['cells'][0]['text'] == 'c1'][0]
+        row = self.row(data, 'c1')
         self.assertEqual(row['id'], str(self.c1.original_id))
         self.assertEqual(row['class'], 'component')
-        cells = row['cells']
-        self.assertEqual(cells[0]['href'], self.url(
+        self.assertEqual(row['url'], self.url(
             'component.view', objid=str(self.c1.original_id)))
-        self.assertEqual(cells[2]['text'], 'a copper part')
-        self.assertEqual(cells[3]['text'], 'copper')
-        self.assertEqual(cells[4]['text'], '2')
-        self.assertEqual(cells[4]['sort'], 2.0)
-        self.assertEqual(cells[6]['text'], 'Acme X-1')
-        self.assertIsInstance(cells[7]['sort'], float)
-        a2 = [r for r in data['data'] if r['cells'][0]['text'] == 'a2'][0]
-        self.assertEqual(a2['class'], 'component assembly')
+        cells = row['cells']
+        self.assertEqual(set(cells), set(paths))
+        self.assertEqual(cells['description']['text'], 'a copper part')
+        self.assertEqual(cells['material']['text'], 'copper')
+        self.assertEqual(cells['mass']['text'], '2 kg')
+        self.assertEqual(cells['mass']['sort'], 2.0)
+        self.assertEqual(cells['purchaseinfo.vendor']['text'], 'Acme')
+        self.assertEqual(cells['purchaseinfo.partnum']['text'], 'X-1')
+        # a component without purchase info has empty cells, not a missing key
+        self.assertEqual(self.row(data, 'c2')['cells']['purchaseinfo.vendor']
+                         ['text'], '')
+        a2 = self.row(data, 'a2')
+        self.assertEqual(a2['class'], 'assembly')
+        self.assertGreater(a2['cells']['hierarchy_level']['v'], 1)
 
     def test_mass_sort_is_in_kg(self):
         self.c2.mass = '500 g'
         self.c2.save()
-        cells = self.cells(self.overview('component'), 'c2')
-        self.assertEqual(cells[4]['sort'], 0.5)
+        cell = self.row(self.tabledata('component', 'name,mass'),
+                        'c2')['cells']['mass']
+        self.assertEqual(cell['text'], '500 g')
+        self.assertAlmostEqual(cell['sort'], 0.5)
 
-    def test_emissionspec(self):
-        data = self.overview('emissionspec')
-        titles = [c['title'] for c in data['columns']]
-        self.assertEqual(titles[:2], ['Name', 'Sample'])
-        self.assertEqual(titles[-3:], ['Measurement', 'Reference', 'Modified'])
-        self.assertEqual(sorted(titles[2:-3]), ['Co60', 'K40', 'Th232'])
-        self.assertEqual(
-            [c['key'] for c in data['columns'] if c['key'].startswith('source:')],
-            [f'source:{t}' for t in titles[2:-3]])
-        th = 2 + titles[2:-3].index('Th232')
-        cells = self.cells(data, 'copper assay')
-        self.assertEqual(cells[th]['sort'], 0.01)
-        self.assertEqual(cells[th]['class'], 'emissionrate')
-        self.assertIn('10', cells[th]['text'])
-        self.assertEqual(cells[-2]['text'], 'Smith 2020')
-        self.assertEqual(cells[2 + titles[2:-3].index('K40')]['sort'] is not None,
-                         True)
-        e2 = self.cells(data, 'e2')
-        self.assertEqual(e2[2 + titles[2:-3].index('Co60')]['text'], '')
+    def test_modified_is_a_timestamp(self):
+        cell = self.row(self.tabledata('component', 'name,modified'),
+                        'c1')['cells']['modified']
+        self.assertIsInstance(cell['sort'], float)
+        self.assertRegex(cell['text'], r'^\d{4}-\d\d-\d\d \d\d:\d\d$')
 
-    def test_owned_specs(self):
+    def test_list_fields_are_parallel_items(self):
+        data = self.tabledata(
+            'emission', 'name,sources.name,sources.rate,sources.generated_from')
+        cells = self.row(data, 'copper assay')['cells']
+        self.assertEqual([i['text'] for i in cells['sources.name']['items']],
+                         ['Th232', 'K40', 'Co60'])
+        rates = cells['sources.rate']['items']
+        self.assertEqual(len(rates), 3)
+        self.assertEqual(len(cells['sources.generated_from']['items']), 3)
+        self.assertIn('10', rates[0]['text'])
+        self.assertAlmostEqual(rates[0]['sort'], 0.01)   # base units: 1/(s kg)
+        self.assertIn('25', rates[1]['text'])
+        e2 = self.row(data, 'e2')['cells']
+        self.assertEqual([i['text'] for i in e2['sources.name']['items']],
+                         ['Th232'])
+        json.dumps(data, allow_nan=False)
+
+    def test_reference_field_is_a_link_cell(self):
         self.c1.add_owned_spec(EmissionSpec(name='c1 own', sources=[
             EmissionSource(name='Th232', rate='1 mBq/kg')]))
-        names = [r['cells'][0]['text']
-                 for r in self.overview('emissionspec')['data']]
-        self.assertNotIn('c1 own', names)
-        cells = self.cells(self.overview('emissionspec', owned=1), 'c1 own')
-        self.assertEqual(cells[0]['badge'], 'c1')
-        self.assertEqual(cells[0]['badge_title'], 'Belongs to c1')
+        data = self.tabledata('emission', 'name,owner', owned=1)
+        cell = self.row(data, 'c1 own')['cells']['owner']
+        self.assertEqual(cell['text'], 'c1')
+        self.assertEqual(cell['href'], self.url(
+            'component.view', objid=str(self.c1.original_id)))
+        self.assertEqual(self.row(data, 'copper assay')['cells']['owner']
+                         ['text'], '')
+
+    def test_assay_only_fields_on_the_base_collection(self):
+        data = self.tabledata('emission', 'name,sample.vendor,publication.shortlabel')
+        assay = self.row(data, 'copper assay')['cells']
+        self.assertEqual(assay['publication.shortlabel']['text'], 'Smith 2020')
+        self.assertEqual(assay['sample.vendor']['text'], '')
+        self.assertEqual(self.row(data, 'e2')['cells']['sample.vendor']['text'],
+                         '')
+
+    def test_owned_and_type(self):
+        self.c1.add_owned_spec(EmissionSpec(name='c1 own', sources=[
+            EmissionSource(name='Th232', rate='1 mBq/kg')]))
+        self.assertNotIn('c1 own', self.names('emission'))
+        self.assertIn('c1 own', self.names('emission', owned=1))
+        self.assertEqual(self.names('emission', type='Assay'),
+                         ['copper assay'])
+        self.assertEqual(sorted(self.names('component', type='Assembly')),
+                         ['a1', 'a2'])
+        response = self.get('/component/tabledata', fields='name',
+                            type='Nonsense')
+        self.assertEqual(response.status_code, 400)
 
     def test_hitefficiency(self):
-        data = self.overview('hitefficiency')
-        titles = [c['title'] for c in data['columns']]
-        self.assertEqual(titles[:5], ['Source', 'Location', 'Nprimaries',
-                                      'Primary', 'Multiplier'])
+        data = self.tabledata(
+            'hiteff', 'source,location,nprimaries,primary_particle,norm')
         self.assertEqual(len(data['data']), 6)
-        cells = [r['cells'] for r in data['data']
-                 if r['cells'][0]['text'] == 'K40'][0]
-        self.assertEqual(cells[1]['text'], 'c1')
-        self.assertEqual(cells[2]['text'], 'N/A')
+        row = self.row(data, 'K40', 'source')
+        self.assertEqual(row['cells']['location']['text'], 'c1')
+        self.assertEqual(row['class'], 'hitefficiency')
+        self.assertEqual(row['url'], self.url('hitefficiency.view',
+                                               objid=row['id']))
 
-    def test_activatedmaterial(self):
-        data = self.overview('activatedmaterial')
-        self.assertEqual([c['title'] for c in data['columns']],
-                         ['Name', 'Material', 'Isotopes', 'Reference',
-                          'Modified'])
-        cells = self.cells(data, 'Cu')
-        self.assertEqual(cells[1]['text'], 'copper')
-        self.assertEqual(cells[2]['text'], 'Co60')
+    def test_hitefficiency_extra_columns(self):
+        from bgexplorer.models.hiteff import HitEfficiency
+        HitEfficiency(source='U238', location='c1', geometry='v2',
+                      scalars=dict(v1='0.1 +- 0.01 dru/mBq')).save()
+        data = self.tabledata('hiteff', 'source,location,geometry')
+        geometry = {(r['cells']['source']['text'], r['cells']['location']['text']):
+                    r['cells']['geometry']['text'] for r in data['data']}
+        self.assertEqual(geometry[('U238', 'c1')], 'v2')
+        self.assertEqual(geometry[('Th232', 'c1')], '')
+
+    def test_activation(self):
+        data = self.tabledata('activation', 'name,material,isotopes.isotope')
+        row = self.row(data, 'Cu')
+        self.assertEqual(row['class'], 'activatedmaterial')
+        self.assertEqual(row['cells']['material']['text'], 'copper')
+        self.assertEqual([i['text'] for i in
+                          row['cells']['isotopes.isotope']['items']], ['Co60'])
 
     def test_text_is_data(self):
         self.c1.description = '<b>x</b> & "y"'
         self.c1.save()
-        text = self.cells(self.overview('component'), 'c1')[2]['text']
+        text = self.row(self.tabledata('component', 'name,description'),
+                        'c1')['cells']['description']['text']
         self.assertEqual(text, '<b>x</b> & "y"')
 
+    def test_overview_pages_ask_for_valid_fields(self):
+        """ every header of every overview page names fields the endpoint accepts """
+        from bgexplorer.models.settings import get_settings
+        settings = get_settings('main')
+        settings.hiteffdbconfig.extra_columns = ['geometry']
+        settings.save()
+        for collection, endpoint in tables.VIEW_ENDPOINTS.items():
+            with self.subTest(collection):
+                html = self.html(self.client.get(self.url(f'{endpoint}.overview')))
+                paths = header_fields(html)
+                self.assertTrue(paths, 'the page declares no fields')
+                self.assertIn(f'/{collection}/tabledata', html)
+                self.assertEqual(self.get(f'/{collection}/tabledata',
+                                          fields=','.join(paths)).status_code, 200)
+        self.assertIn('geometry', header_fields(self.html(self.client.get(
+            self.url('hitefficiency.overview')))))
+
     def test_format_and_errors(self):
-        self.assertEqual(self.overview('component', format='latex')['format'],
-                         'latex')
-        self.assertEqual(self.get('/tables/component', format='html')
-                         .status_code, 400)
-        self.assertEqual(self.get('/tables/nonsense').status_code, 404)
-        self.assertEqual(self.get('/tables/component', version='nope')
+        self.assertEqual(self.tabledata('component', 'name',
+                                        format='latex')['format'], 'latex')
+        self.assertEqual(self.get('/component/tabledata', fields='name',
+                                  format='html').status_code, 400)
+        self.assertEqual(self.get('/nonsense/tabledata', fields='name')
                          .status_code, 404)
+        self.assertEqual(self.get('/sourceterm/tabledata', fields='name')
+                         .status_code, 404)
+        self.assertEqual(self.get('/component/tabledata', fields='name',
+                                  version='nope').status_code, 404)
+
+    def test_bad_fields(self):
+        too_many = ','.join(f'name{i}' for i in range(table_api.MAX_FIELDS + 1))
+        for fields in ('', ',', 'name,nonsense', 'name,_cls', 'name,_id',
+                       'name,purchaseinfo', 'name,purchaseinfo.nonsense',
+                       'name,.name', too_many):
+            with self.subTest(fields=fields):
+                response = self.get('/component/tabledata', fields=fields)
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(response.get_json()['error']['message'])
+        self.assertEqual(self.get('/component/tabledata').status_code, 400)
+        self.assertIn(str(table_api.MAX_FIELDS), self.get(
+            '/component/tabledata', fields=too_many).get_json()['error']['message'])
+        for fields in ('name,sources', 'name,sources.nonsense'):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.get('/emission/tabledata', fields=fields)
+                                 .status_code, 400)
+        # maps (spectra, extra_metadata) are not table values
+        for fields in ('source,spectra', 'source,extra_metadata'):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.get('/hiteff/tabledata', fields=fields)
+                                 .status_code, 400)
+
+    def test_paging_and_order(self):
+        order = {'order[0][field]': 'name', 'order[0][dir]': 'asc'}
+        data = self.tabledata('component', 'name', draw=3, start=1, length=2,
+                              **order)
+        self.assertEqual(data['draw'], 3)
+        self.assertEqual((data['recordsTotal'], data['recordsFiltered']), (5, 5))
+        self.assertEqual([r['cells']['name']['text'] for r in data['data']],
+                         ['a2', 'c1'])
+        order['order[0][dir]'] = 'desc'
+        data = self.tabledata('component', 'name', length=2, **order)
+        self.assertEqual([r['cells']['name']['text'] for r in data['data']],
+                         ['c3', 'c2'])
+        # without paging parameters all rows come back
+        self.assertEqual(len(self.tabledata('component', 'name')['data']), 5)
+
+    def test_search(self):
+        data = self.tabledata('component', 'name,description,material',
+                              **{'search[value]': 'copper'})
+        self.assertEqual([r['cells']['name']['text'] for r in data['data']],
+                         ['c1'])
+        self.assertEqual((data['recordsTotal'], data['recordsFiltered']), (5, 1))
+        # regex characters are text
+        data = self.tabledata('component', 'name', **{'search[value]': '.*'})
+        self.assertEqual(data['data'], [])
+        response = self.get('/component/tabledata', fields='mass',
+                            **{'search[value]': 'x'})
+        self.assertEqual(response.status_code, 400)
+
+    def test_bad_paging_and_order(self):
+        bad = [{'length': 'abc'}, {'length': 0}, {'length': table_api.MAX_PAGE + 1},
+               {'start': -1}, {'draw': 'x'},
+               {'order[0][field]': 'mass'},           # not a stored scalar
+               {'order[0][field]': 'description'},    # not in `fields`
+               {'order[0][field]': 'name', 'order[0][dir]': 'sideways'}]
+        for query in bad:
+            with self.subTest(query=query):
+                response = self.get('/component/tabledata',
+                                    fields='name,mass', **query)
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(response.get_json()['error']['message'])
+        response = self.get('/emission/tabledata', fields='name,sources.name',
+                            **{'order[0][field]': 'sources.name'})
+        self.assertEqual(response.status_code, 400)
+
+    def test_tabledata_is_not_an_object_id(self):
+        """ the static segment wins over plan 05's ``/<collection>/<objid>`` """
+        self.assertEqual(self.get('/component/tabledata', fields='name')
+                         .status_code, 200)
+        self.assertEqual(self.get(f'/component/{self.c1.original_id}')
+                         .status_code, 200)
+        self.assertEqual(self.get('/component/tabledata').status_code, 400)
 
     def test_etag(self):
-        response = self.get('/tables/component')
+        response = self.get('/component/tabledata', fields='name')
         etag = response.headers['ETag']
-        again = self.client.get(f'{API}/versions/main/tables/component',
+        again = self.client.get(f'{API}/versions/main/component/tabledata',
+                                query_string={'fields': 'name'},
                                 headers={'If-None-Match': etag})
         self.assertEqual(again.status_code, 304)
         self.c1.description = 'changed'
         self.c1.save()
-        self.assertEqual(self.get('/tables/component').status_code, 200)
-        self.assertNotEqual(self.get('/tables/component').headers['ETag'], etag)
+        changed = self.get('/component/tabledata', fields='name')
+        self.assertEqual(changed.status_code, 200)
+        self.assertNotEqual(changed.headers['ETag'], etag)
 ```
+Add `from bgexplorer.application import table_api, tables` to the imports of the test file (Task 1 already imports `collection_of` from `tables`; keep it). `test_overview_pages_ask_for_valid_fields` fails until Step 5 puts the attributes into the headers; run it again then.
 
-Run `tests/test_table_data.py -k TestOverviewTables`: expect 404 failures.
+Run `tests/test_table_data.py -k TestCollectionTabledata`: expect 404/405 failures (no route yet).
 
-- [ ] **Step 2: Add the overview builders to `tables.py`**
+- [ ] **Step 2: Field-path cells in `tables.py`**
 
-Imports to add: `from ..models.settings import get_settings`, `from ..models.roles import Role, deferred_fields, fields_with`, `from .common import pretty_date`. Append:
+Add to the imports of `tables.py`: `import pint`, `from mongoengine import fields as mf`, `from mongoengine.base import BaseField`, `from mongoengine.errors import LookUpError`, `from ..models.fields import RawDictField`, `from . import table_data as td` (`flask` is already imported). Add after `view_url`:
 
 ```python
-def overview_queryset(cls, version, owned=False):
-    """ The documents of an overview table: the listing fields only, and the
-    specs that belong to one component only on request """
-    docs = cls.select_version(version).exclude(*deferred_fields(cls))
-    if kind_of(cls) == 'emissionspec' and not owned:
-        docs = docs(owner=None)
-    fields = fields_with(cls, Role.OVERVIEW)
-    return docs.only(*fields) if fields else docs
+# values a table cannot show: maps and binary data
+UNSUPPORTED = (mf.DictField, mf.MapField, mf.BinaryField, RawDictField)
 
 
-def overview_columns(kind, version):
-    """ ``[column]`` of an overview table; a column per source name for specs
-    and a column per extra column of the settings for hit efficiencies """
-    def make(*pairs, sortable=True):
-        return [td.column(key, title, sortable=sortable) for key, title in pairs]
-
-    if kind == 'component':
-        return make(('name', 'Name'), ('hierarchy_level', 'Hierarchy'),
-                    ('description', 'Description'), ('material', 'Material'),
-                    ('mass', 'Mass (kg)'), ('confidence_rating', 'Confidence'),
-                    ('purchaseinfo', 'Part'), ('modified', 'Modified'))
-    if kind == 'emissionspec':
-        names = sorted(EmissionSpec.select_version(version)
-                       .distinct('sources.name'))
-        return (make(('name', 'Name'), ('sample', 'Sample'))
-                + [td.column(f'source:{name}', name) for name in names]
-                + make(('measurement', 'Measurement'),
-                       ('publication', 'Reference'), ('modified', 'Modified')))
-    if kind == 'hitefficiency':
-        extra = get_settings(version, create=True).hiteffdbconfig.extra_columns
-        return (make(('source', 'Source'), ('location', 'Location'),
-                     ('nprimaries', 'Nprimaries'), ('primary', 'Primary'),
-                     ('multiplier', 'Multiplier'))
-                + [td.column(f'extra:{name}', name) for name in extra])
-    if kind == 'activatedmaterial':
-        return make(('name', 'Name'), ('material', 'Material'),
-                    ('isotopes', 'Isotopes'), ('publication', 'Reference'),
-                    ('modified', 'Modified'))
-    raise KeyError(kind)
+def resolve_path(cls, path):
+    """ The chain of fields a dotted ``path`` leads through in ``cls`` (for
+    ``sources.rate``: the list of sources, then its rate). A ValueError if the
+    path leads nowhere a table can show a value. Fields that only a subclass
+    has (``sample`` of an Assay) resolve on the base class; a document that
+    lacks them has an empty cell. """
+    names = path.split('.')
+    if not all(names) or any(name.startswith('_') for name in names):
+        raise ValueError(f'Bad field name {path!r}')
+    try:
+        chain = cls._lookup_field(names)
+    except (LookUpError, KeyError, AttributeError) as error:
+        raise ValueError(f'{cls.__name__} has no field {path!r}') from error
+    # a dynamic embedded document (a source) answers any name with a string
+    if not all(isinstance(field, BaseField) for field in chain):
+        raise ValueError(f'{cls.__name__} has no field {path!r}')
+    if any(isinstance(field, UNSUPPORTED) for field in chain):
+        raise ValueError(f'{path!r} is a map or binary value; tables show '
+                         'scalars, quantities and lists of them')
+    last = chain[-1]
+    if (isinstance(last, mf.EmbeddedDocumentField)
+            or isinstance(getattr(last, 'field', None),
+                          mf.EmbeddedDocumentField)):
+        raise ValueError(f'{path!r} is an embedded document; ask for its '
+                         f'fields ({path}.<name>)')
+    return chain
 
 
-def _join(*items):
-    return ' '.join(str(item) for item in items if item)
+def _path_value(value, names):
+    """ What ``names`` lead to below ``value``; lists are mapped over, a
+    missing value is None, so lists of paths stay parallel """
+    if isinstance(value, list):
+        return [_path_value(item, names) for item in value]
+    if not names or value is None:
+        return value
+    return _path_value(getattr(value, names[0], None), names[1:])
 
 
-def _modified_cell(modified):
-    return td.cell(modified.isoformat(), pretty_date(modified),
-                   sort=modified.timestamp(),
-                   title=modified.strftime('%Y-%m-%d %H:%M:%S'))
+def _value_cell(value, fmt):
+    if isinstance(value, list):
+        items = [_value_cell(item, fmt) for item in value]
+        text = ', '.join(item['text'] for item in items if item['text'])
+        return td.cell(text, text, sort=text.lower(), items=items)
+    if hasattr(value, 'original_id'):          # a referenced document
+        text = getattr(value, 'name', None) or str(value.original_id)
+        try:
+            href = view_url(collection_of(value), value)
+        except ValueError:                     # a class without pages
+            href = None
+        return td.link_cell(text, href)
+    result = td.format_cell(value, fmt)
+    if hasattr(value, 'm') and hasattr(value, 'units'):
+        # sort keys in base units, so 10 mBq/kg and 1 Bq/kg compare
+        try:
+            result['sort'] = td.sort_value(value.to_base_units())
+        except (AttributeError, ValueError, pint.errors.PintError):
+            pass
+    return result
 
 
-def _reference_cell(publication):
-    """ Organisation, linked label and details of a ``PublicationInfo``, the
-    full reference as the tooltip """
-    if not publication:
-        return td.cell(None, '')
-    parts = []
-    if publication.org:
-        parts.append(td.part(publication.org))
-    label = publication.shortlabel or publication.url
-    if label:
-        url = publication.url
-        safe = url and url.startswith(('http://', 'https://'))
-        parts.append(td.part(label, url if safe else None, external=bool(safe)))
-    if publication.details:
-        parts.append(td.part(f'({publication.details})'))
-    if not parts:
-        return td.cell(None, '')
-    return td.parts_cell(parts, 'inline', ' '.join(p['text'] for p in parts),
-                         title=publication.reference)
+def field_cell(doc, path, fmt):
+    """ The typed cell of the value at the dotted ``path`` of ``doc`` """
+    return _value_cell(_path_value(doc, path.split('.')), fmt)
 
 
-def _name_cell(doc, kind, fmt):
-    extra = {}
-    if getattr(doc, 'description', None):
-        extra['note'] = doc.description
-    owner = getattr(doc, 'owner', None)
-    if owner:
-        extra['badge'] = owner.name
-        extra['badge_title'] = f'Belongs to {owner.name}'
-    return td.link_cell(doc.name, view_url(kind, doc), **extra)
-
-
-def component_row(c, fmt, names=()):
-    purchase = c.purchaseinfo
-    mass = c.mass.to('kg').m if c.mass is not None else None
-    cells = [
-        td.link_cell(c.name, view_url('component', c)),
-        td.format_cell(c.hierarchy_level, fmt),
-        td.format_cell(c.description or '', fmt),
-        td.format_cell(c.material or '', fmt),
-        td.cell(td.finite(mass), '' if mass is None else f'{mass:.3g}'),
-        td.format_cell(c.confidence_rating, fmt),
-        td.cell(None, _join(purchase.vendor, purchase.partnum,
-                            purchase.batch and f'batch {purchase.batch}')
-                if purchase else ''),
-        _modified_cell(c.modified)]
-    css = 'component assembly' if (c.hierarchy_level or 0) > 1 else 'component'
-    return td.row(str(c.original_id), cells, css=css)
-
-
-def _rate_cell(source, fmt):
-    if source is None:
-        return td.cell(None, '')
-    text = get_fromstr(source.rate) or td.quantity_text(source.rate, fmt)
-    css = 'emissionrate autosource' if source.generated_from else 'emissionrate'
-    return td.cell(td.mode_of(source.rate), text,
-                   sort=td.source_sort_value(source.rate), css=css)
-
-
-def _sample_text(spec):
-    sample = getattr(spec, 'sample', None)
-    if not sample:
-        return ''
-    text = _join(sample.material, sample.vendor, sample.partnum)
-    return f'{text} (batch {sample.batch})' if sample.batch else text
-
-
-def emissionspec_row(spec, fmt, names=()):
-    measurement = getattr(spec, 'measurement', None)
-    cells = [_name_cell(spec, 'emissionspec', fmt),
-             td.cell(None, _sample_text(spec))]
-    cells += [_rate_cell(spec.sourcemap.get(name), fmt) for name in names]
-    cells += [td.cell(None, _join(measurement.institution, measurement.technique)
-                      if measurement else ''),
-              _reference_cell(spec.publication),
-              _modified_cell(spec.modified)]
-    css = 'spec assay' if 'sample' in spec._fields else 'spec'
-    return td.row(str(spec.original_id), cells, css=css)
-
-
-def hitefficiency_row(h, fmt, names=()):
-    nprimaries = str(h.nprimaries) if h.nprimaries else 'N/A'
-    if h.biasweight:
-        nprimaries += f' biasweight={h.biasweight:.2g}'
-    cells = [td.link_cell(h.source, view_url('hitefficiency', h)),
-             td.format_cell(h.location, fmt),
-             td.cell(None, nprimaries),
-             td.cell(None, _join(h.primary_particle, h.primary_spectrum)),
-             td.cell(None, h.norm.name if h.norm else '')]
-    cells += [td.format_cell(getattr(h, name, None), fmt) for name in names]
-    return td.row(str(h.original_id), cells, css='hiteff')
-
-
-def activatedmaterial_row(m, fmt, names=()):
-    publication = m.publication
-    cells = [_name_cell(m, 'activatedmaterial', fmt),
-             td.format_cell(m.material or '', fmt),
-             td.cell(None, ', '.join(i.isotope for i in m.isotopes)),
-             _reference_cell(publication),
-             _modified_cell(m.modified)]
-    return td.row(str(m.original_id), cells, css='activatedmaterial')
-
-
-OVERVIEW_ROWS = {'component': component_row, 'emissionspec': emissionspec_row,
-                 'hitefficiency': hitefficiency_row,
-                 'activatedmaterial': activatedmaterial_row}
-
-
-def overview_table(kind, version, fmt, owned=False):
-    columns = overview_columns(kind, version)
-    names = [c['key'].partition(':')[2] for c in columns if ':' in c['key']]
-    build = OVERVIEW_ROWS[kind]
-    rows = [build(doc, fmt, names)
-            for doc in overview_queryset(TABLE_CLASSES[kind], version, owned)]
-    return td.envelope(fmt, columns, rows)
+def field_row(collection, doc, paths, fmt):
+    return {'id': str(doc.original_id), 'url': view_url(collection, doc),
+            'class': type(doc).__name__.lower(),
+            'cells': {path: field_cell(doc, path, fmt) for path in paths}}
 ```
-Also add `from ..models.fields import get_fromstr` to the imports. Notes for the implementer: `Component.modified`/`original_id`/`version_tags` are in the OVERVIEW set (plan 02), so `.only()` covers every attribute read above; the Recorder test of Task 5, Step 1 enforces that. `sourcemap`, `generated_from`, `Publication.reference` and `Component.purchaseinfo.batch` are the names the old `overview_rows.html` used; if a name differs in the model, the template is the authority: `grep -n "sourcemap\|generated_from\|batch" src/bgexplorer/application/templates/overview_rows.html`. An `EmissionSpec` row reads `spec.owner`, which loads the owner (one query per owned spec); that is the old cost, and only `?owned=1` has such rows.
 
-- [ ] **Step 3: Register the route and the heading global**
+`cls._lookup_field` is mongoengine API (underscore-prefixed), but it is what `order_by` and `only` use to resolve the same paths; `tests/test_table_data.py::test_bad_fields` pins what it rejects. Checked against the models: it resolves paths through lists (`sources.rate` gives `[EmbeddedDocumentListField, UncertainQuantityField]`), `sample.vendor` on the base class `EmissionSpec`, answers `DynamicField` for any name of the dynamic `HitEfficiency` (so its extra columns are accepted, with empty cells where a document lacks them), and raises `LookUpError` for unknown names of non-dynamic documents and for `_id`. `sources.nonsense` is not an error: `EmissionSource` is dynamic, so the chain ends in the plain string `'nonsense'`; hence the `BaseField` check.
 
-In `table_api.py`, inside `register(api)`, next to the other route:
+Nothing moves out of `blueprints.py` here: `overview_queryset` (which the picker's in-page rows still use) and `overview_rows.html` stay until Task 5.
+
+- [ ] **Step 3: The endpoint in `table_api.py`**
+
+Add to the imports `import operator`, `from mongoengine import Q`, `from mongoengine import fields as mf`, and change two of the existing ones: `from .documents import load_document, subclass_named`, `from .documents_api import COLLECTIONS, fields_query`. Add after `relativeto`:
 
 ```python
-    @api.get('/versions/<active_version>/tables/<kind>')
+MAX_FIELDS = 40
+MAX_PAGE = 1000
+
+# stored fields the database can order by (quantities are not among them:
+# they are text in the database)
+SORTABLE = (mf.StringField, mf.IntField, mf.FloatField, mf.DateTimeField,
+            mf.DateField, mf.BooleanField, mf.EnumField)
+
+
+def int_arg(name, default, low=0, high=None):
+    raw = flask.request.args.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f'{name} must be an integer, not {raw!r}') from None
+    if value < low:
+        raise ValueError(f'{name} must be at least {low}')
+    if high is not None and value > high:
+        raise ValueError(f'{name} must be at most {high}')
+    return value
+
+
+def split_fields(raw):
+    """ The distinct paths of a ``fields`` parameter """
+    paths = list(dict.fromkeys(
+        path.strip() for path in (raw or '').split(',') if path.strip()))
+    if not paths:
+        raise ValueError('fields is required: a comma-separated list of '
+                         'field paths, e.g. fields=name,mass')
+    if len(paths) > MAX_FIELDS:
+        raise ValueError(f'at most {MAX_FIELDS} fields per request, not '
+                         f'{len(paths)}')
+    return paths
+
+
+def parse_fields(cls, raw):
+    """ ``(paths, {path: field chain})`` of a ``fields`` parameter """
+    paths = split_fields(raw)
+    return paths, {path: tables.resolve_path(cls, path) for path in paths}
+
+
+def in_list(chain):
+    return any(isinstance(field, mf.ListField) for field in chain)
+
+
+def search_filter(paths, resolved, term):
+    """ Case-insensitive text search over the text fields of ``fields`` """
+    clauses = [Q(**{path.replace('.', '__') + '__icontains': term})
+               for path in paths
+               if isinstance(resolved[path][-1], mf.StringField)
+               and not in_list(resolved[path])]
+    if not clauses:
+        raise ValueError('search needs at least one single-valued text '
+                         'field in fields')
+    return functools.reduce(operator.or_, clauses)
+```
+and, inside `register(api)` before `object_tabledata`:
+
+```python
+    @api.get('/versions/<active_version>/<collection>/tabledata')
     @api_errors
-    def table_overview(kind):
-        if kind not in tables.TABLE_CLASSES:
-            raise APIError(f'No table data for {kind!r}', 404)
-        return flask.jsonify(tables.overview_table(
-            kind, flask.g.active_version, requested_format(),
-            owned=bool(flask.request.args.get('owned'))))
-
-    @api.app_template_global()
-    def overview_headings(clsname):
-        return [c['title'] for c in
-                tables.overview_columns(clsname, flask.g.active_version)]
+    def collection_tabledata(collection):
+        cls = collection_class(collection)
+        fmt = requested_format()
+        paths, resolved = parse_fields(cls, flask.request.args.get('fields'))
+        name = flask.request.args.get('type')
+        if name:
+            try:
+                cls = subclass_named(cls, name)
+            except LookupError as error:
+                raise ValueError(f'{collection} has no type {name!r}') \
+                    from error
+        docs = cls.select_version(flask.g.active_version)
+        if (collection == 'emission' and
+                flask.request.args.get('owned') not in ('1', 'true')):
+            docs = docs(owner=None)
+        total = docs.count()
+        term = flask.request.args.get('search[value]', '')
+        if term:
+            docs = docs.filter(search_filter(paths, resolved, term))
+        filtered = docs.count() if term else total
+        keys = ['original_id']
+        field = flask.request.args.get('order[0][field]')
+        if field:
+            direction = flask.request.args.get('order[0][dir]', 'asc')
+            if direction not in ('asc', 'desc'):
+                raise ValueError("order[0][dir] must be 'asc' or 'desc'")
+            chain = resolved.get(field)
+            if chain is None:
+                raise ValueError(f'cannot order by {field!r}: it is not in '
+                                 'fields')
+            if in_list(chain) or not isinstance(chain[-1], SORTABLE):
+                raise ValueError(
+                    f'cannot order by {field!r}: the server orders only '
+                    'single-valued text, number, date and boolean fields')
+            keys.insert(0, ('-' if direction == 'desc' else '')
+                        + field.replace('.', '__'))
+        docs = docs.order_by(*keys)
+        start = int_arg('start', 0)
+        length = int_arg('length', None, 1, MAX_PAGE)
+        draw = int_arg('draw', 0)
+        docs = docs.skip(start)
+        if length:
+            docs = docs.limit(length)
+        docs = fields_query(docs, ['original_id', *paths])
+        return flask.jsonify({
+            'version': flask.g.active_version, 'format': fmt, 'draw': draw,
+            'recordsTotal': total, 'recordsFiltered': filtered,
+            'data': [tables.field_row(collection, doc, paths, fmt)
+                     for doc in docs]})
 ```
-Run Step 1's tests: expect them to pass.
+`draw`, `recordsTotal` and `recordsFiltered` are the names DataTables expects of a server-side response; a client-side table ignores them. `fields_query` is plan 05's helper: `.only(...)` of the validated paths, switching to `.all_fields().only(...)` when a requested path is a field the class excludes by default (`spectra`, `attachments`), so it receives only paths `resolve_path` accepted. If plan 05 settles on another signature, this is the one call to adapt. The search is a substring match on the text fields among `fields` (no quantities, no lists); `?search[value]=` is data, never a pattern (`icontains` escapes it).
 
-(The module `tests/test_table_data.py` needs `EmissionSource` and `EmissionSpec` at module level for `test_owned_specs`: change its import to `from bgexplorer.models.emissionspec import EmissionSource, EmissionSpec, SourceCategory`.)
+Run `tests/test_table_data.py -k "TestCollectionTabledata and not overview"`. Expect pass; if `test_hitefficiency_extra_columns` fails with an empty `geometry`, `fields_query` is not projecting dynamic names (check `only('geometry')` against a `HitEfficiency`), and if a dotted path such as `sources.rate` comes back whole, check that it passes the dotted paths through unchanged.
 
-- [ ] **Step 4: `bgtables.dataTable` and the shared selection state**
+- [ ] **Step 4: `bgtables.dataTable`, the header glue and the renderers**
 
 In `static/bgtables.js`, add before the `return {...}` of the module:
 
 ```js
+    /* ---- columns declared by the headings ----
+     * A heading says which fields of the endpoint it shows and how:
+     *   data-field / data-fields  the field paths (comma-separated)
+     *   data-render               a renderer of `renderers` (default: text)
+     *   data-href, data-note, data-badge   a field for the link / a small note
+     *                             / a badge of the name (renderer `link`)
+     *   data-sort="yes"           the column can be ordered
+     *   data-sort-field           the field a server-side order uses
+     *                             (default: the heading's only field)
+     * The cells of a row are by field path; a renderer turns the cells of its
+     * fields into one cell of the same shape as a server cell, which cellNode
+     * draws (so everything is escaped the same way). */
+    const NO_CELL = {v: null, text: '', sort: null, href: null};
+
+    function cellOf(row, path){
+        return (row.cells && row.cells[path]) || NO_CELL;
+    }
+
+    function itemsOf(row, path){
+        return cellOf(row, path).items || [];
+    }
+
+    function headerSpec(th){
+        const data = th.dataset;
+        const fields = (data.fields || data.field || '').split(',')
+            .map(path => path.trim()).filter(Boolean);
+        const spec = {
+            fields: fields, render: data.render || 'text',
+            href: data.href || null, note: data.note || null,
+            badge: data.badge || null, badgeTitle: data.badgeTitle || '',
+            sourceName: data.sourceName || null, sortable: data.sort === 'yes',
+            sortField: data.sortField
+                || (fields.length === 1 ? fields[0] : null)};
+        spec.paths = Array.from(new Set(fields.concat(
+            [spec.href, spec.note, spec.badge].filter(Boolean))));
+        return spec;
+    }
+
+    /* One spec per heading of `table`; null for the select-all column */
+    function headerSpecs(table){
+        return Array.from(table.tHead.rows[0].cells).map(th =>
+            th.querySelector('.select-all') ? null : headerSpec(th));
+    }
+
+    /* The `fields` a table asks the endpoint for: the union of its headings */
+    function tableFields(specs){
+        const paths = new Set();
+        specs.filter(Boolean).forEach(spec =>
+            spec.paths.forEach(path => paths.add(path)));
+        return Array.from(paths);
+    }
+
+    /* A page can register more: bgtables.renderers.mine = (row, spec) => cell */
+    const renderers = {
+        /* the texts of the fields joined by a space; one field keeps its own
+         * cell (quantity sort keys, links); data-href gives the link */
+        text: function(row, spec){
+            const cells = spec.fields.map(path => cellOf(row, path));
+            const href = spec.href ? cellOf(row, spec.href).text || null : null;
+            if(cells.length === 1)
+                return Object.assign({}, cells[0],
+                                     {href: href || cells[0].href});
+            const text = cells.map(cell => cell.text).filter(Boolean).join(' ');
+            return {v: text, text: text, sort: text.toLowerCase(), href: href};
+        },
+        /* the name of a document: linked to its page, with a note and a badge */
+        link: function(row, spec){
+            const cell = renderers.text(row, spec);
+            if(!spec.href)
+                cell.href = row.url;
+            if(spec.note)
+                cell.note = cellOf(row, spec.note).text;
+            const badge = spec.badge ? cellOf(row, spec.badge).text : '';
+            if(badge){
+                cell.badge = badge;
+                cell.badge_title = spec.badgeTitle + badge;
+            }
+            return cell;
+        },
+        quantity: function(row, spec){ return renderers.text(row, spec); },
+        number: function(row, spec){ return renderers.text(row, spec); },
+        /* the day of a timestamp, the full time as the tooltip */
+        date: function(row, spec){
+            const cell = renderers.text(row, spec);
+            return Object.assign({}, cell,
+                                 {text: cell.text.slice(0, 10), title: cell.text});
+        },
+        /* the elements of one list field, comma-separated */
+        list: function(row, spec){
+            const text = itemsOf(row, spec.fields[0])
+                .map(item => item.text).filter(Boolean).join(', ');
+            return {v: text, text: text, sort: text.toLowerCase(), href: null};
+        },
+        /* the rate of the source `data-source-name` out of the parallel lists
+         * sources.name, sources.rate, sources.generated_from */
+        sourcerate: function(row, spec){
+            const [namePath, ratePath, generatedPath] = spec.fields;
+            const index = itemsOf(row, namePath)
+                .findIndex(item => item.text === spec.sourceName);
+            if(index < 0)
+                return NO_CELL;
+            const generated = (itemsOf(row, generatedPath)[index] || NO_CELL).text;
+            return Object.assign({}, itemsOf(row, ratePath)[index] || NO_CELL,
+                {class: generated ? 'emissionrate autosource' : 'emissionrate'});
+        },
+        /* a publication: its organisation, its label linked to its url, its
+         * details; the full reference as the tooltip. Fields, in this order:
+         * org, shortlabel, url, details, reference */
+        reference: function(row, spec){
+            const [org, label, url, details, full] =
+                spec.fields.map(path => cellOf(row, path).text);
+            const parts = [];
+            if(org)
+                parts.push({text: org});
+            if(label || url)
+                parts.push({text: label || url, href: url || null,
+                            external: /^https?:/i.test(url || '')});
+            if(details)
+                parts.push({text: '(' + details + ')'});
+            const text = parts.map(part => part.text).join(' ');
+            return {v: text, text: text, sort: text.toLowerCase(), href: null,
+                    parts: parts, layout: 'inline', title: full || null};
+        }
+    };
+
     /* What the bulk bar of datatable.html works on: the table, the ids of the
      * selected rows and their cell text (for the CSV export), however far the
      * table is scrolled */
@@ -1665,32 +2030,47 @@ In `static/bgtables.js`, add before the `return {...}` of the module:
         table.before(alert);
     }
 
-    /* The request of a server-side table. The response has no checkbox
-     * column, so the column of an order is one less than DataTables thinks;
-     * the list of columns is not sent */
-    function serverParams(params){
-        const request = {draw: params.draw, start: params.start,
-                         length: params.length,
-                         'search[value]': params.search.value};
-        (params.order || []).forEach((order, i) => {
-            request[`order[${i}][column]`] = order.column - 1;
-            request[`order[${i}][dir]`] = order.dir;
-        });
-        return request;
+    /* The request of a table: the fields its headings show, the format of its
+     * `data-format` (plain unless it is latex) and, server-side, the paging,
+     * search and order (by field, as the endpoint wants; only the first order
+     * is sent) */
+    function requestParams(table, specs, serverSide){
+        const fields = tableFields(specs).join(',');
+        const format = table.dataset.format || 'plain';
+        return function(params){
+            const request = {fields: fields, format: format};
+            if(!serverSide)
+                return request;
+            request.draw = params.draw;
+            request.start = params.start;
+            request.length = params.length;
+            request['search[value]'] = params.search.value;
+            const order = (params.order || [])[0];
+            if(order){
+                request['order[0][field]'] = specs[order.column].sortField;
+                request['order[0][dir]'] = order.dir;
+            }
+            return request;
+        };
     }
 
     /* The DataTables columns of `table`: the selection checkbox, then one
-     * column per heading whose rows are the `cells` of the response */
-    function dataColumns(table){
-        const columns = [{data: null, defaultContent: '', orderable: false,
-                          searchable: false, className: 'select-checkbox'}];
-        const heads = table.tHead.rows[0].cells;
-        for(let i = 1; i < heads.length; i++){
-            columns.push({
-                data: null,
-                orderable: heads[i].dataset.orderable !== 'false',
+     * column per heading, drawn from the cells of its fields */
+    function dataColumns(specs, serverSide){
+        return specs.map(spec => {
+            if(!spec)
+                return {data: null, defaultContent: '', orderable: false,
+                        searchable: false, className: 'select-checkbox'};
+            const renderer = renderers[spec.render];
+            if(!renderer)
+                throw new Error(`Unknown renderer "${spec.render}"`);
+            if(serverSide && spec.sortable && !spec.sortField)
+                throw new Error('A server-side column with several fields '
+                                + 'needs data-sort-field');
+            return {
+                data: null, orderable: spec.sortable,
                 render: function(data, type, row){
-                    const cell = row.cells[i - 1];
+                    const cell = renderer(row, spec);
                     if(type === 'sort' || type === 'type')
                         return cell.sort === null || cell.sort === undefined
                             ? '' : cell.sort;
@@ -1699,13 +2079,12 @@ In `static/bgtables.js`, add before the `return {...}` of the module:
                     return esc(cell.text);
                 },
                 createdCell: function(td, data, row){
-                    const cell = row.cells[i - 1];
+                    const cell = renderer(row, spec);
                     styleCell(td, cell);
                     td.replaceChildren(cellNode(cell));
                 }
-            });
-        }
-        return columns;
+            };
+        });
     }
 
     /* Turn `table` (headings only, the first one the select-all checkbox)
@@ -1714,13 +2093,16 @@ In `static/bgtables.js`, add before the `return {...}` of the module:
      * typed `sort` and `text`; server-side the endpoint pages, orders and
      * searches. Rows are selected with Select. */
     function dataTable(table, url, serverSide){
+        const specs = headerSpecs(table);
+        const rowTexts = row => specs.filter(Boolean).map(spec =>
+            cellText(renderers[spec.render](row, spec)));
         const dt = state.table = new DataTable(table, {
             ajax: {url: url, dataSrc: 'data',
-                   data: serverSide ? serverParams : undefined,
+                   data: requestParams(table, specs, serverSide),
                    error: (xhr, status, error) =>
                        tableError(table, xhr, status, error)},
             serverSide: serverSide, processing: true,
-            columns: dataColumns(table), rowId: 'id',
+            columns: dataColumns(specs, serverSide), rowId: 'id',
             createdRow: function(tr, row){
                 if(row.class)
                     tr.classList.add(...row.class.split(' '));
@@ -1738,13 +2120,15 @@ In `static/bgtables.js`, add before the `return {...}` of the module:
                 if(state.selected.has(this.id()))
                     this.select();
             });
+            if(table.dataset.format === 'latex')
+                typeset(table);
         });
         dt.on('select', function(e, api, type, indexes){
             if(type !== 'row')
                 return;
             api.rows(indexes).every(function(){
                 state.selected.add(this.id());
-                state.rowTexts.set(this.id(), this.data().cells.map(cellText));
+                state.rowTexts.set(this.id(), rowTexts(this.data()));
             });
             updateBar();
         });
@@ -1760,7 +2144,7 @@ In `static/bgtables.js`, add before the `return {...}` of the module:
         return dt;
     }
 ```
-and add `dataTable: dataTable, state: state` to the returned object. A server-side table's `columns[i].orderable` follows the heading's `data-orderable`, set by `datatable.render(..., unsortable=...)`.
+and add `dataTable: dataTable, state: state, renderers: renderers` to the returned object. The renderers return a cell, never HTML, so `cellNode` escapes everything the same way as for a server cell; the DataTables `display` render (`esc(cell.text)`) is only what the search box and the no-JS fallback see. A heading's `data-sort="yes"` is what makes a column orderable; a column with several fields sorts on the joined text, client-side.
 
 - [ ] **Step 5: Templates**
 
@@ -1773,8 +2157,9 @@ and add `dataTable: dataTable, state: state` to the returned object. A server-si
 {%- if initialize %}
 <script>
     // a table with `data-ajax-url` gets its rows as typed json from a table
-    // endpoint (bgtables.dataTable); with `data-server-side` the endpoint also
-    // pages, sorts and searches them. Other tables are plain DataTables.
+    // endpoint (bgtables.dataTable), its columns from its headings; with
+    // `data-server-side` the endpoint also pages, sorts and searches them.
+    // Other tables are plain DataTables.
     if (typeof DataTable !== 'undefined') {
         document.querySelectorAll("table.datatable").forEach(function(table) {
             if (table.dataset.ajaxUrl) {
@@ -1823,71 +2208,162 @@ and add `dataTable: dataTable, state: state` to the returned object. A server-si
 </script>
 {% endif -%}
 ```
-3. The comment above `render` becomes `{#- with `ajax_url`, the rows are the typed json of that table endpoint. `unsortable` are the indexes of the headings that can't be sorted -#}`.
+(The bulk `fetch` calls are the page's existing bulk endpoints; plan 04 moves them to jobs, not this plan.)
+
+3. Replace the comment and the first lines of the `render` macro: the headings are no longer a list of titles but the markup of the `<th>` elements, which carry what the column shows (see the header glue of Step 4):
+
+```html
+{#- `heads` is the markup of the `<th>` elements (data-field, data-render, ...).
+    With `ajax_url`, the rows are the typed json of that table endpoint and
+    the columns are built from `heads`; `data_format` ('latex') is the format
+    it is asked for. Otherwise the rows are `caller()` -#}
+{% macro render(heads, tableid="dtable", bulk=false, ajax_url=none, server_side=false, data_format=none) %}
+```
+and the `<table ...>` and `<thead>` of the macro become:
+
+```html
+<table id="{{ tableid }}" class="table table-hover table-bordered table-sm  nowrap datatable" width="100%"
+    {%- if ajax_url %} data-ajax-url="{{ ajax_url }}"{% if server_side %} data-server-side="1"{% endif %}{% endif %}
+    {%- if data_format %} data-format="{{ data_format }}"{% endif %}>
+    <thead class="table-light">
+        <tr>
+            {%- if bulk %}<th style="width:1px"><input type="checkbox" class="select-all"></th>{% endif %}
+            {{ heads }}
+        </tr>
+    </thead>
+```
+The `unsortable` parameter and `data-orderable` are gone: a column is orderable if its `<th>` says `data-sort="yes"`. (`heads` is built with `{% set heads %}...{% endset %}`, which is markup the template already trusts; titles that come from data, such as the source names below, go through `{{ }}` inside it and are escaped.)
+
 4. Replace the `overview` macro with:
 
 ```html
-{#- an overview table. In a reference picker (`embedded`) its rows are in the
-    page, otherwise they come from the `overview` table endpoint -#}
-{% macro overview(headings, rows, clsname) %}
+{#- an overview table of `collection`. In a reference picker (`embedded`) its
+    rows are in the page, otherwise they come from the collection's
+    `tabledata` endpoint -#}
+{% macro overview(collection, heads, rows) %}
 {%- if request.args.get('embedded') %}
-{%- call render(headings, bulk=true) %}{{ rows }}{% endcall %}
+{%- call render(heads, bulk=true) %}{{ rows }}{% endcall %}
 {%- else %}
-{%- call render(headings, bulk=true, ajax_url=overview_table_url(clsname, owned=request.args.get('owned'), format='plain')) %}{% endcall %}
+{%- call render(heads, bulk=true, ajax_url=collection_table_url(collection, owned=request.args.get('owned'))) %}{% endcall %}
 {%- endif %}
 {% endmacro %}
 ```
+(`fields` and `format` are added by `bgtables.dataTable` from the headings, not put into the url.)
 
-The four overview templates build their headings from the endpoint's column list (one source of truth) and pass their class name:
+The headings of the four collections are declared once, in a new `templates/overview_heads.html` (the reference picker of Task 5 shows the same columns, so they are macros):
 
-- `overview_component.html`: replace the `{% set headers = [...] %}` and the `datatable.overview` line with `{{ datatable.overview(overview_headings('component'), rows.component(data), 'component') }}`.
-- `overview_emissionspec.html`: `{{ datatable.overview(overview_headings('emissionspec'), rows.emissionspec(data), 'emissionspec') }}` (the `all_source_names()` set goes).
-- `overview_hitefficiency.html`: `{{ datatable.overview(overview_headings('hitefficiency'), rows.hitefficiency(data), 'hitefficiency') }}` (the `settings.hiteffdbconfig.extra_columns` expression goes).
-- `overview_activatedmaterial.html`: `{{ datatable.overview(overview_headings('activatedmaterial'), rows.activatedmaterial(data), 'activatedmaterial') }}`.
+```html
+{#- The `<th>` of the overview tables, one macro per collection. A `<th>`
+    says which fields of `.../<collection>/tabledata` its column shows
+    (`data-field`/`data-fields`), how (`data-render`, a renderer of
+    bgtables.js) and whether it can be ordered (`data-sort="yes"`) -#}
+{% macro component() -%}
+<th data-field="name" data-render="link" data-sort="yes">Name</th>
+<th data-field="hierarchy_level" data-sort="yes">Hierarchy</th>
+<th data-field="description" data-sort="yes">Description</th>
+<th data-field="material" data-sort="yes">Material</th>
+<th data-field="mass" data-render="quantity" data-sort="yes">Mass</th>
+<th data-field="confidence_rating" data-sort="yes">Confidence</th>
+<th data-fields="purchaseinfo.vendor,purchaseinfo.partnum,purchaseinfo.batch" data-href="purchaseinfo.link" data-sort="yes">Part</th>
+<th data-field="modified" data-render="date" data-sort="yes">Modified</th>
+{%- endmacro %}
 
-`blueprints.py`: delete the `overview_data` handler (lines ~340-348) and update the comment of `overview` to say "the table loads its rows from the `overview` table endpoint, unless it is embedded in a form's reference picker". `table_rows` stays for now (`sourceterm_data` uses it until Task 6).
+{% macro emission() -%}
+<th data-field="name" data-render="link" data-note="description" data-badge="owner" data-badge-title="Belongs to " data-sort="yes">Name</th>
+<th data-fields="sample.material,sample.vendor,sample.partnum,sample.batch" data-sort="yes">Sample</th>
+{%- for name in all_source_names() %}
+<th data-fields="sources.name,sources.rate,sources.generated_from" data-render="sourcerate" data-source-name="{{ name }}" data-sort="yes">{{ name }}</th>
+{%- endfor %}
+<th data-fields="measurement.institution,measurement.technique" data-sort="yes">Measurement</th>
+<th data-fields="publication.org,publication.shortlabel,publication.url,publication.details,publication.reference" data-render="reference" data-sort="yes">Reference</th>
+<th data-field="modified" data-render="date" data-sort="yes">Modified</th>
+{%- endmacro %}
+
+{% macro hiteff() -%}
+<th data-field="source" data-render="link" data-sort="yes">Source</th>
+<th data-field="location" data-sort="yes">Location</th>
+<th data-field="nprimaries" data-sort="yes">Nprimaries</th>
+<th data-fields="primary_particle,primary_spectrum" data-sort="yes">Primary</th>
+<th data-field="norm" data-sort="yes">Multiplier</th>
+{%- for name in settings.hiteffdbconfig.extra_columns %}
+<th data-field="{{ name }}" data-sort="yes">{{ name }}</th>
+{%- endfor %}
+{%- endmacro %}
+
+{% macro activation() -%}
+<th data-field="name" data-render="link" data-sort="yes">Name</th>
+<th data-field="material" data-sort="yes">Material</th>
+<th data-field="isotopes.isotope" data-render="list" data-sort="yes">Isotopes</th>
+<th data-fields="publication.org,publication.shortlabel,publication.url,publication.details,publication.reference" data-render="reference" data-sort="yes">Reference</th>
+<th data-field="modified" data-render="date" data-sort="yes">Modified</th>
+{%- endmacro %}
+```
+(A macro's result is markup, so `datatable.render` prints it unescaped; the source and column names inside are escaped by `{{ }}`.) Each of the four overview templates gets `{%- import "overview_heads.html" as heads with context -%}` next to its other imports (before the `{% extends %}` line or the `{%- if not embedded -%}` of the pages that have one; the macros read `settings` and `all_source_names()`), and its `pagecontent` block becomes the one line below, replacing the `{% set headers = ... %}` and the `datatable.overview` lines:
+
+- `overview_component.html`: `{{ datatable.overview('component', heads.component(), rows.component(data)) }}`
+- `overview_emissionspec.html`: `{{ datatable.overview('emission', heads.emission(), rows.emissionspec(data)) }}`
+- `overview_hitefficiency.html`: `{{ datatable.overview('hiteff', heads.hiteff(), rows.hitefficiency(data)) }}`
+- `overview_activatedmaterial.html`: `{{ datatable.overview('activation', heads.activation(), rows.activatedmaterial(data)) }}`
+
+Each page has the same number of columns as before (the picker's in-page rows still have those columns). The extra hit efficiency columns are the `settings.hiteffdbconfig.extra_columns` of the version, now a field name each, resolved on the dynamic `HitEfficiency` (a name no document has gives empty cells).
+
+`blueprints.py`: delete the `overview_data` handler (lines ~340-348) and update the comment of `overview` to say "the table loads its rows from the collection's `tabledata` endpoint, unless it is embedded in a form's reference picker". `table_rows` stays for now (`sourceterm_data` uses it until Task 6).
+
+Run `tests/test_table_data.py -k TestCollectionTabledata`: all pass now, including `test_overview_pages_ask_for_valid_fields`.
 
 - [ ] **Step 6: Convert the tests that pin `overview_data`**
+
+Import `header_fields` where needed: `from tests.test_table_data import header_fields` (the function only, so the test classes of that module are not collected twice). The endpoint of a page is `{endpoint: collection}` by `tables.VIEW_ENDPOINTS` inverted.
 
 `tests/test_app_components.py::test_overview_data`: replace the JSON part. The loop body becomes:
 
 ```python
+                collection = {v: k for k, v in
+                              tables.VIEW_ENDPOINTS.items()}[clsname]
                 url = self.url(f'{clsname}.overview')
                 html = self.html(self.client.get(url))
-                self.assertIn(f'/tables/{clsname}?format=plain', html)
+                self.assertIn(f'/api/v1/versions/main/{collection}/tabledata',
+                              html)
                 self.assertNotIn('<tr class=', html)
                 response = self.client.get(
-                    f'/api/v1/versions/main/tables/{clsname}')
+                    f'/api/v1/versions/main/{collection}/tabledata',
+                    query_string={'fields': ','.join(header_fields(html))})
                 self.assertEqual(response.status_code, 200)
                 rows = response.get_json()['data']
                 self.assertTrue(rows[0]['id'])
-                self.assertTrue(any(row['cells'][0]['text'] == name
-                                    for row in rows))
+                self.assertTrue(any(
+                    name in [cell['text'] for cell in row['cells'].values()]
+                    for row in rows))
                 picker = self.html(self.client.get(url + '?embedded=1'))
                 self.assertIn('<tr class=', picker)
                 self.assertNotIn('data-ajax-url="', picker)
 ```
-and the sort-value block after it:
+(`from bgexplorer.application import tables` joins the test's imports.) The sort-value block after it:
 
 ```python
-        # the sort value of a mass is in kg, a spec has a column per source
-        mass = self.client.get('/api/v1/versions/main/tables/component')
+        # the sort value of a mass is in kg, of a rate in base units
+        mass = self.client.get('/api/v1/versions/main/component/tabledata',
+                               query_string={'fields': 'name,mass'})
         c1 = [row for row in mass.get_json()['data']
-              if row['cells'][0]['text'] == 'c1'][0]
-        self.assertEqual(c1['cells'][4]['sort'], 1.0)
-        spec = self.client.get(
-            '/api/v1/versions/main/tables/emissionspec').get_json()['data'][0]
-        self.assertEqual(spec['cells'][2]['sort'], 0.001)
+              if row['cells']['name']['text'] == 'c1'][0]
+        self.assertEqual(c1['cells']['mass']['sort'], 1.0)
+        specs = self.client.get(
+            '/api/v1/versions/main/emission/tabledata',
+            query_string={'fields': 'name,sources.rate'}).get_json()['data']
+        e1 = [row for row in specs if row['cells']['name']['text'] == 'e1'][0]
+        self.assertEqual(e1['cells']['sources.rate']['items'][0]['sort'],
+                         0.001)
 ```
 The embedded assertions stay until Task 5. In the owned-specs test (`~line 371`):
 
 ```python
         # owned specs are only listed on request, and not in the picker
-        overview = '/api/v1/versions/b/tables/emissionspec'
+        overview = '/api/v1/versions/b/emission/tabledata'
 
         def listed(**query):
-            data = self.client.get(overview, query_string=query).get_json()
-            return [row['cells'][0]['text'] for row in data['data']]
+            data = self.client.get(overview, query_string={
+                'fields': 'name', **query}).get_json()
+            return [row['cells']['name']['text'] for row in data['data']]
         self.assertNotIn('c1 own', listed())
         self.assertNotIn('>c1 own</a>', self.html(self.client.get(
             self.url('emissionspec.overview', 'b', embedded=1))))
@@ -1896,29 +2372,32 @@ The embedded assertions stay until Task 5. In the owned-specs test (`~line 371`)
 `tests/test_admin.py::test_version_named_admin`: replace the two lines starting `data = self.client.get(self.url('component.overview_data'...` with
 
 ```python
-        data = self.client.get('/api/v1/versions/admin/tables/component')
-        self.assertIn('c1', [row['cells'][0]['text']
+        data = self.client.get('/api/v1/versions/admin/component/tabledata',
+                               query_string={'fields': 'name'})
+        self.assertIn('c1', [row['cells']['name']['text']
                              for row in data.get_json()['data']])
 ```
-`tests/test_caching.py::test_table_data`: the first URL of the tuple becomes `'/api/v1/versions/main/tables/component'`.
+`tests/test_caching.py::test_table_data`: the first URL of the tuple becomes `'/api/v1/versions/main/component/tabledata?fields=name'`.
 
 `tests/test_app_activatedmaterial.py::test_overview_and_view`: replace the `data = ...overview_data...` block with
 
 ```python
-        self.assertIn('/tables/activatedmaterial?format=plain', html)
-        rows = self.client.get('/api/v1/versions/b/tables/activatedmaterial'
-                              ).get_json()['data']
-        texts = [cell['text'] for row in rows for cell in row['cells']]
+        self.assertIn('/activation/tabledata', html)
+        rows = self.client.get(
+            '/api/v1/versions/b/activation/tabledata',
+            query_string={'fields': ','.join(header_fields(html))}
+        ).get_json()['data']
+        texts = [cell['text'] for row in rows for cell in row['cells'].values()]
         self.assertIn('Co60, Mn54', texts)
         self.assertIn('Cu ref', texts)
 ```
-`tests/test_app.py` smoke test: `EXPECTED_STATUS` / `SKIP_ENDPOINTS` entries for `overview_data` (grep `overview_data` in `tests/`) are removed with the endpoint.
+(`'Co60, Mn54'` is the joined text of the `isotopes.isotope` list cell; `'Cu ref'` is the `publication.shortlabel` cell.) After the edits `grep -rn overview_data tests/ src/` finds only the comment of `overview_rows.html`, which Task 5 deletes.
 
-Run: `tests/test_table_data.py -k TestOverviewTables`, then `tests/test_app_components.py -k "overview or owned"`, `tests/test_admin.py -k admin`, `tests/test_caching.py -k table_data`, `tests/test_app_activatedmaterial.py -k overview`, one at a time.
+Run, one at a time: `tests/test_table_data.py -k TestCollectionTabledata`, then `tests/test_app_components.py -k "overview or owned"`, `tests/test_admin.py -k admin`, `tests/test_caching.py -k table_data`, `tests/test_app_activatedmaterial.py -k overview`.
 
 - [ ] **Step 7: Browser test**
 
-Add to `TestTablesInBrowser`:
+Add to `TestTablesInBrowser` (with `from bgexplorer.models.common import units` in its imports):
 
 ```python
     def test_overview(self):
@@ -1930,9 +2409,9 @@ Add to `TestTablesInBrowser`:
         self.assertIn('c1', page.locator(link).all_inner_texts())
         self.assertEqual(page.locator('#dtable tbody img').count(), 0)
         self.assertIsNone(page.evaluate('window.injected'))
-        # numbers sort as numbers
-        page.locator('#dtable thead th', has_text='Mass (kg)').click()
-        masses = [float(text) for text in page.locator(
+        # numbers sort as numbers, whatever the unit the text shows
+        page.locator('#dtable thead th', has_text='Mass').click()
+        masses = [units(text).to('kg').magnitude for text in page.locator(
             '#dtable tbody td:nth-child(6)').all_inner_texts() if text]
         self.assertEqual(masses, sorted(masses))
         # the search finds text of the cells, rows can be selected
@@ -1943,105 +2422,156 @@ Add to `TestTablesInBrowser`:
         self.assertEqual(page.locator('#bulk-count').inner_text(),
                          '1 selected')
 ```
-*Manual fallback.* With `serve_tables.py` of Task 2: `browser_navigate` to the component overview of the fixture, `browser_wait_for` text `c1`, `browser_snapshot` (rows present, headings as in the test), `browser_click` the first row's checkbox cell and check that the bar shows "1 selected", click "Export CSV" (no error), `browser_console_messages` level `error`: none. Repeat for the emissionspec overview (source columns), the hit efficiency overview and `activatedmaterial`.
+*Manual fallback.* With `serve_tables.py` of Task 2: `browser_navigate` to the component overview of the fixture, `browser_wait_for` text `c1`, `browser_snapshot` (rows present, headings as in the test), `browser_click` the first row's checkbox cell and check that the bar shows "1 selected", click "Export CSV" (no error), `browser_console_messages` level `error`: none. Repeat for the emission overview (a column per source, the Reference column links its label), the hit efficiency overview and `activation`.
 
 - [ ] **Step 8: Run and commit**
 
-One session at a time: `tests/test_table_data.py`, then the targeted runs of Step 6, `tests/test_roles.py -k Overview` (plan 02's test reads `overview_rows.html`, which still exists), `tests/test_browser.py -k "test_overview or test_results_table or test_bom"`. Commit: `git add -A && git commit -m "Serve the overview tables as typed data"`.
+One session at a time: `tests/test_table_data.py`, then the targeted runs of Step 6, `tests/test_browser.py -k "test_overview or test_results_table or test_bom"`. Commit: `git add -A && git commit -m "Serve the overview tables from the generic tabledata endpoint"`.
+
+*Deliberate differences from the old overview pages* (the contract the overview reconciles): the Modified column shows the date (`YYYY-MM-DD`, full time as tooltip) instead of `pretty_date`; the mass heading is "Mass" and shows the text with its unit ('500 g'), sorting in kg; the Part column is `vendor partnum batch` without the word "batch" and links to the part's link; the Sample column drops the "(batch)" decoration; Nprimaries shows an empty cell instead of "N/A" and the bias weight is no longer in the table; the Multiplier shows the enum's value; each row's `class` is the lowercase class name (`assembly`, `component`); the Reference column is the same on the emission and activation pages; sort keys of quantities are in base units, so they compare across units of one dimension; the sort key of an empty cell is empty.
 
 ## Task 5: Reference picker
 
-The picker (`forms.html` `loadReferenceSelector`) fetched the whole overview page with `?embedded=1` and put it in a modal. It now fetches the overview table endpoint of Task 4 and builds a plain table from the typed rows. With its last consumer gone, the `embedded` branch of every overview page, `overview_rows.html`, `overview_queryset` and `OVERVIEW_FIELDS` are deleted.
+The picker (`forms.html` `loadReferenceSelector`) fetched the whole overview page with `?embedded=1` and put it in a modal. It now reads the headings of the picked collection from a `<template>` in the page (the same `overview_heads.html` macros as the overview pages), fetches the collection's `tabledata` with the fields those headings ask for, and builds a plain table from the rows with the same renderers. With its last consumer gone, the `embedded` branch of every overview page, `overview_rows.html` and `overview_queryset` are deleted.
 
 **Files:**
-- Modify: `static/bgtables.js`, `templates/forms.html`, `templates/datatable.html` (`overview` macro), the four `templates/overview_*.html`, `application/blueprints.py`, `tests/test_table_data.py`, `tests/test_app_components.py`, `tests/test_app_activatedmaterial.py`, `tests/test_browser.py`, `tests/test_roles.py` (plan 02's `TestOverview`)
+- Modify: `application/tables.py`, `application/table_api.py`, `application/blueprints.py`, `static/bgtables.js`, `templates/forms.html`, `templates/datatable.html` (`overview` macro), the four `templates/overview_*.html`, `tests/test_table_data.py`, `tests/test_app_components.py`, `tests/test_app_activatedmaterial.py`, `tests/test_browser.py`
 - Delete: `templates/overview_rows.html`
 
-**Produces:** `bgtables.pickerTable(url) -> Promise<HTMLTableElement>`; picker buttons carry `data-url="<overview table endpoint>"`.
+**Interfaces:**
+- Produces: `tables.ENDPOINT_COLLECTIONS` (`{'component': 'component', 'emissionspec': 'emission', 'hitefficiency': 'hiteff', 'activatedmaterial': 'activation'}`, the inverse of `VIEW_ENDPOINTS`), the template global `picker_collection(endpoint)`, `bgtables.pickerTable(collection, url) -> Promise<HTMLTableElement>`; picker buttons carry `data-collection` and `data-url` (the collection's `tabledata` url); `forms.modal()` carries one `<template id="pickerheads-<collection>">` of headings per collection.
+- Consumes: Task 4's `overview_heads.html`, `headerSpecs`, `tableFields`, `renderers`, `collection_table_url`; Task 1's `fetchJson`, `node`, `cellNode`, `styleCell`.
 
 - [ ] **Step 1: Write the failing tests**
 
-Add to `tests/test_table_data.py` (add `from bgexplorer.application import tables` and `from bgexplorer.models.roles import Role, fields_with` to its imports):
+Add to `tests/test_table_data.py` (`re`, `tables` and `header_fields` are already there from Task 4):
 
 ```python
-class Recorder:
-    """ A document that records the names of the attributes read from it """
-    def __init__(self, doc, seen):
-        self._doc = doc
-        self._seen = seen
-
-    def __getattr__(self, name):
-        self._seen.add(name)
-        return getattr(self._doc, name)
-
-
-class TestOverviewFields(TableFixture):
-    def test_component_row_reads_only_overview_fields(self):
-        """ the overview loads components with `.only(OVERVIEW fields)`; a
-        field read outside them would silently be None """
-        from bgexplorer.models.component import Component
-        seen = set()
-        with self.app.test_request_context():
-            flask.g.active_version = 'main'
-            tables.component_row(Recorder(self.c1, seen), 'plain')
-        self.assertTrue(seen)
-        self.assertLessEqual(seen, set(fields_with(Component, Role.OVERVIEW)))
-
-    def test_overview_rows_have_values_with_only(self):
-        """ end to end: the endpoint's rows carry the fields it loads """
-        cells = [r['cells'] for r in self.get('/tables/component')
-                 .get_json()['data'] if r['cells'][0]['text'] == 'c1'][0]
-        self.assertEqual(cells[3]['text'], 'copper')
-        self.assertEqual(cells[6]['text'], 'Acme X-1')
-
-
-class TestReferenceEndpoints(TableFixture):
-    def test_reference_endpoints_have_tables(self):
-        """ every `endpoint=` of a reference field is a table kind, so every
-        reference picker has data to show """
+class TestReferencePicker(TableFixture):
+    def test_reference_endpoints_are_collections(self):
+        """ every `endpoint=` of a reference field is a collection with table
+        data, so every reference picker has data to show """
         import pathlib
-        import re
         models = pathlib.Path(tables.__file__).parents[1] / 'models'
         endpoints = set()
         for path in models.rglob('*.py'):
             endpoints |= set(re.findall(r"endpoint='(\w+)'", path.read_text()))
         self.assertTrue(endpoints)
-        self.assertLessEqual(endpoints, set(tables.TABLE_CLASSES))
-```
-Run `tests/test_table_data.py -k "TestOverviewFields or TestReferenceEndpoints"`. The first two should already pass if Task 4's builders read only OVERVIEW fields; if `test_component_row_reads_only_overview_fields` fails, the failure names the extra attribute: add it to `Component`'s OVERVIEW role (plan 02) or stop reading it, then rerun.
+        self.assertLessEqual(endpoints, set(tables.ENDPOINT_COLLECTIONS))
 
-- [ ] **Step 2: The picker table builder**
+    def test_edit_pages_carry_the_picker(self):
+        for url, collection in (
+                (self.url('emissionspec.edit', type='cosmogenicactivation'),
+                 'activation'),
+                (self.url('component.edit'), 'emission')):
+            with self.subTest(url=url):
+                html = self.html(self.client.get(url))
+                self.assertIn(
+                    f'data-collection="{collection}" '
+                    f'data-url="{API}/versions/main/{collection}/tabledata"',
+                    html)
+                for name in tables.TABLE_COLLECTIONS:
+                    self.assertIn(f'<template id="pickerheads-{name}">', html)
+
+    def test_picker_headings_are_valid_fields(self):
+        html = self.html(self.client.get(self.url('component.edit')))
+        for collection in tables.TABLE_COLLECTIONS:
+            with self.subTest(collection):
+                segment = re.search(
+                    rf'<template id="pickerheads-{collection}">(.*?)</template>',
+                    html, re.DOTALL).group(1)
+                paths = header_fields(segment)
+                self.assertTrue(paths)
+                self.assertEqual(self.get(f'/{collection}/tabledata',
+                                          fields=','.join(paths)).status_code,
+                                 200)
+
+    def test_overview_pages_ignore_embedded(self):
+        for endpoint in tables.VIEW_ENDPOINTS.values():
+            with self.subTest(endpoint):
+                html = self.html(self.client.get(
+                    self.url(f'{endpoint}.overview', embedded=1)))
+                self.assertIn('data-ajax-url="', html)
+                self.assertNotIn('<tr class=', html)
+```
+Run `tests/test_table_data.py -k TestReferencePicker`. The first test passes already (it only needs `ENDPOINT_COLLECTIONS`, so it fails with an `AttributeError` until Step 2); the others fail until Steps 4 and 5.
+
+- [ ] **Step 2: Collection of an endpoint, as a template global**
+
+`tables.py`, after `VIEW_ENDPOINTS`:
+
+```python
+# endpoint (blueprint name) -> collection: what a reference field's `endpoint=` shows
+ENDPOINT_COLLECTIONS = {endpoint: collection
+                        for collection, endpoint in VIEW_ENDPOINTS.items()}
+```
+`table_api.register`, after `collection_table_url`:
+
+```python
+    @api.app_template_global()
+    def picker_collection(endpoint):
+        """ The collection a reference field's `endpoint=` lists """
+        return tables.ENDPOINT_COLLECTIONS[endpoint]
+```
+
+- [ ] **Step 3: The picker table builder**
 
 Add to `bgtables.js` before the `return`, and `pickerTable: pickerTable` to the returned object:
 
 ```js
-    /* The table of a table endpoint as a plain, unattached table (headings
-     * from `columns`, rows from `data`) for the reference picker; the caller
-     * attaches it and makes it a DataTable. Rejects with the API's message. */
-    function pickerTable(url){
-        return fetchJson(url, {format: 'plain'}).then(data => {
-            const table = node('table', 'table table-hover table-sm nowrap');
-            const headings = node('tr');
-            for(const column of data.columns)
-                headings.appendChild(node('th', undefined, column.title));
-            table.appendChild(node('thead', 'table-light'))
-                .appendChild(headings);
-            fill(table.appendChild(node('tbody')), data.data);
+    /* The table of a collection as a plain, unattached table for the
+     * reference picker: its headings are the `<th>` of the page's
+     * `<template id="pickerheads-<collection>">`, its rows come from the
+     * collection's table endpoint `url`, drawn with the renderers (so a cell
+     * is text, never markup). Each row carries its id as `data-original_id`
+     * and each cell its sort key as `data-order`. The caller attaches the
+     * table and makes it a DataTable. Rejects with the API's message. */
+    function pickerTable(collection, url){
+        const heads = document.getElementById('pickerheads-' + collection);
+        if(!heads)
+            return Promise.reject(new Error(`no headings for ${collection}`));
+        const table = heads.content.querySelector('table').cloneNode(true);
+        table.className = 'table table-hover table-sm nowrap';
+        const specs = headerSpecs(table);
+        return fetchJson(url, {fields: tableFields(specs).join(','),
+                               format: 'plain'}).then(data => {
+            const body = table.appendChild(node('tbody'));
+            for(const row of data.data){
+                const tr = body.appendChild(node('tr'));
+                tr.dataset.original_id = row.id;
+                for(const spec of specs){
+                    const cell = renderers[spec.render](row, spec);
+                    const td = tr.appendChild(node('td'));
+                    styleCell(td, cell);
+                    if(cell.sort !== null && cell.sort !== undefined)
+                        td.dataset.order = cell.sort;
+                    td.appendChild(cellNode(cell));
+                }
+            }
             return table;
         });
     }
 ```
+(`headerSpecs` skips nothing here: the picker headings have no select-all column. DataTables takes a cell's order key from `data-order`.)
 
-- [ ] **Step 3: `forms.html`**
+- [ ] **Step 4: `forms.html`**
 
-1. At the top of `formscripts()`, before the first `<script>`, add `<script src="{{ url_for('static', filename='bgtables.js') }}"></script>` (the module builds itself once, so pages that also load `datatable.scripts()` are fine).
-2. Both picker buttons (lines ~150 and ~175): `data-url="{{ url_for(field.endpoint~'.overview',embedded=1) }}"` becomes `data-url="{{ overview_table_url(field.endpoint) }}"` (the second one has `url_for(field.endpoint~'.overview', embedded=1)` with a space; same replacement).
-3. Replace the body of `loadReferenceSelector` after `modal.show();` (through the closing `});` of the `.then`) with:
+1. First line of the file, before `{% macro formscripts() %}`: `{%- import "overview_heads.html" as heads with context -%}` (the `modal` macro below uses it; a page that imports `forms.html` without context and never calls `modal` is not affected).
+2. At the top of `formscripts()`, before the first `<script>`, add `<script src="{{ url_for('static', filename='bgtables.js') }}"></script>` (the module builds itself once, so pages that also load `datatable.scripts()` are fine).
+3. In `modal()`, after the closing `</div>` of the modal, add the headings the picker shows:
+
+```html
+{%- for collection, columns in (('component', heads.component), ('emission', heads.emission), ('hiteff', heads.hiteff), ('activation', heads.activation)) %}
+<template id="pickerheads-{{ collection }}"><table><thead><tr>{{ columns() }}</tr></thead></table></template>
+{%- endfor %}
+```
+4. Both picker buttons (lines ~150 and ~175): replace `data-url="{{ url_for(field.endpoint~'.overview',embedded=1) }}"` (the second has a space after the comma) with `data-collection="{{ picker_collection(field.endpoint) }}" data-url="{{ collection_table_url(picker_collection(field.endpoint)) }}"`.
+5. Replace the body of `loadReferenceSelector` after `modal.show();` (through the closing `});` of the `.then`) with:
 
 ```js
         var modalBody = document.getElementById("selectReferenceModalBody");
-        modalBody.replaceChildren();
-        bgtables.pickerTable(caller.dataset.url).then(table => {
+        modalBody.textContent = 'Loading...';
+        bgtables.pickerTable(caller.dataset.collection, caller.dataset.url).then(table => {
             modalBody.replaceChildren(table);
             var dtable = new DataTable(table);
             // column headers aren't being set right, so brute-force it
@@ -2073,45 +2603,44 @@ Add to `bgtables.js` before the `return`, and `pickerTable: pickerTable` to the 
             modalBody.textContent = 'Could not load the choices: ' + error.message;
         });
 ```
+(`dtable` is built after the rows are attached, so DataTables reads the `data-order` keys; with more than a screenful of rows it pages, and the `onclick` handlers set before it redraws stay on the row nodes it keeps.)
 
-- [ ] **Step 4: Remove the embedded branches**
+- [ ] **Step 5: Remove the embedded branches**
 
 1. `templates/datatable.html`, macro `overview`: replace with
 
 ```html
-{#- an overview table; its rows come from the `overview` table endpoint -#}
-{% macro overview(headings, clsname) %}
-{%- call render(headings, bulk=true, ajax_url=overview_table_url(clsname, owned=request.args.get('owned'), format='plain')) %}{% endcall %}
+{#- an overview table; its rows come from the collection's `tabledata` endpoint -#}
+{% macro overview(collection, heads) %}
+{%- call render(heads, bulk=true, ajax_url=collection_table_url(collection, owned=request.args.get('owned'))) %}{% endcall %}
 {% endmacro %}
 ```
-2. Each `templates/overview_<kind>.html`: delete the `{%- import "overview_rows.html" as rows with context -%}` line, the `{%- set embedded = ... -%}` line, the `{%- if not embedded -%}` line and its matching `{%- endif -%}` (the one after the `{% endblock %}` of the last head block, just before `{% block pagecontent %}`), keeping the `{% extends %}` and the blocks between them. `pagecontent` becomes `{{ datatable.overview(overview_headings('<kind>'), '<kind>') }}` (the `rows.<kind>(data)` argument is gone).
-3. `blueprints.py`: delete `overview_queryset()` (inside `_create_endpoints`), the class attribute `OVERVIEW_FIELDS` and the `data=` argument; the handler becomes
+2. Each `templates/overview_<kind>.html`: delete the `{%- import "overview_rows.html" as rows with context -%}` line and, in the three pages that have one, the `{%- set embedded = ... -%}` line, the `{%- if not embedded -%}` line and its matching `{%- endif -%}` (the one after the `{% endblock %}` of the last head block, just before `{% block pagecontent %}`), keeping the `{% extends %}` and the blocks between them. `pagecontent` loses the `rows.<kind>(data)` argument: `{{ datatable.overview('<collection>', heads.<collection>()) }}`.
+3. `blueprints.py`: delete `overview_queryset()` (inside `_create_endpoints`; plan 02 left it with a local `.only(...)` for components) and its `data=` argument; the handler becomes
 
 ```python
         @self.get('/')
         def overview():
-            # the table loads its rows from the `overview` table endpoint
+            # the table loads its rows from the collection's `tabledata` endpoint
             return flask.render_template(f'overview_{self.clsname}.html',
                                          cls=self.doc_cls)
 ```
-Plan 02's edit of `overview_queryset` (the `FieldRole` alias) is superseded by `tables.overview_queryset`.
 4. `git rm src/bgexplorer/application/templates/overview_rows.html`.
-5. Plan 02's `tests/test_roles.py::TestOverview.test_overview_template_reads_only_loaded_fields` reads the deleted template: delete that test (`TestOverviewFields` of Step 1 is its replacement). Its other tests stay.
 
-- [ ] **Step 5: Convert the tests that pin the embedded pages**
+- [ ] **Step 6: Convert the tests that pin the embedded pages**
 
-`tests/test_app_components.py::test_overview_data`: delete the three lines after `rows = ...`, i.e. `picker = ...`, `self.assertIn('<tr class=', picker)` and `self.assertNotIn('data-ajax-url="', picker)`; update the docstring to "the overview tables load their rows from the table endpoint". In the owned-specs test of Task 4 delete the `self.assertNotIn('>c1 own</a>', self.html(...embedded=1...))` statement (the endpoint is now the only source and `listed()` covers it).
+`tests/test_app_components.py::test_overview_data`: delete the three lines after the JSON assertions that are about the picker, i.e. `picker = ...`, `self.assertIn('<tr class=', picker)` and `self.assertNotIn('data-ajax-url="', picker)`; update the docstring to "the overview tables load their rows from the collection's table endpoint". In the owned-specs test delete the `self.assertNotIn('>c1 own</a>', self.html(...embedded=1...))` statement (`listed()` covers the endpoint, and `test_overview_pages_ignore_embedded` covers the page).
 
-`tests/test_app_activatedmaterial.py`: in `test_new` the assertion `self.assertIn(self.url('activatedmaterial.overview', 'b', embedded=1), html)` becomes `self.assertIn('/api/v1/versions/b/tables/activatedmaterial', html)`; delete `test_embedded_overview` (the picker is covered by the browser test).
+`tests/test_app_activatedmaterial.py`: in `test_new` the assertion `self.assertIn(self.url('activatedmaterial.overview', 'b', embedded=1), html)` becomes `self.assertIn('data-collection="activation" data-url="/api/v1/versions/b/activation/tabledata"', html)`; delete `test_embedded_overview`.
 
-Run, one at a time: `tests/test_table_data.py`, `tests/test_app_components.py -k "overview or owned"`, `tests/test_app_activatedmaterial.py`, `tests/test_roles.py`, `tests/test_app.py` (smoke test of every page; the overview pages must render without `data`).
+Run, one at a time: `tests/test_table_data.py`, `tests/test_app_components.py -k "overview or owned"`, `tests/test_app_activatedmaterial.py`, `tests/test_app.py` (smoke test of every page: the overview and edit pages render with the new templates).
 
-- [ ] **Step 6: Browser test**
+- [ ] **Step 7: Browser test**
 
-Add to `TestTablesInBrowser`:
+`tests/test_browser.py` already drives the picker (`button.referenceSelector`, `#selectReferenceModalBody a:text-is(...)`, lines ~540-610); those tests now run through the new path unchanged. Add to `TestTablesInBrowser`:
 
 ```python
-    def test_reference_picker(self):
+    def test_reference_picker_table(self):
         from bgexplorer.models.cosmogenic import ActivatedMaterial
         cu = ActivatedMaterial(name='Cu', material='copper').save()
         page = self.open(self.url('emissionspec.edit',
@@ -2128,78 +2657,86 @@ Add to `TestTablesInBrowser`:
         page = self.open(self.url('emissionspec.edit',
                                   type='cosmogenicactivation'))
         page.evaluate("document.querySelector('button.referenceSelector')"
-                      ".dataset.url = '/api/v1/versions/main/tables/nonsense'")
+                      ".dataset.url = '/api/v1/versions/main/nonsense/tabledata'")
         page.click('button.referenceSelector')
         page.wait_for_selector('#selectReferenceModalBody:has-text("Could not load")')
 ```
-*Manual fallback.* With `serve_tables.py`: open `/explore/main/emissionspec/edit?type=cosmogenicactivation` (use `self.url` in the script to print it), `browser_click` "choose", `browser_snapshot` (a table of materials in the modal), click a name (modal closes, the name is shown, the hidden input holds the id: `browser_evaluate` `document.getElementById('material').value`), `browser_console_messages` level `error`: none. Repeat for a component's spec picker on `component.edit`.
+*Manual fallback.* With `serve_tables.py`: open `/explore/main/emissionspec/edit?type=cosmogenicactivation` (use `self.url` in the script to print it), `browser_click` "choose", `browser_snapshot` (a table of materials in the modal, headings Name/Material/Isotopes/Reference/Modified), click a name (modal closes, the name is shown, the hidden input holds the id: `browser_evaluate` `document.getElementById('material').value`), `browser_console_messages` level `error`: none. Repeat for a component's spec picker on `component.edit` (clicking the column heading sorts by the cell's `data-order`).
 
-- [ ] **Step 7: Run and commit**
+- [ ] **Step 8: Run and commit**
 
-`tests/test_browser.py -k "reference_picker or test_overview"`, one session. Commit: `git add -A && git commit -m "Fill the reference picker from the table endpoint"`.
-
+`tests/test_browser.py -k "reference_picker or test_overview"`, one session, then the picker tests at lines ~540-610. Commit: `git add -A && git commit -m "Fill the reference picker from the collection tabledata endpoint"`.
 ## Task 6: Source terms (server-side)
 
-The one table that pages, sorts and searches on the server (a component can have thousands of source terms). The old `sourceterm_data` rendered the rows with a Jinja macro and cut them apart again with BeautifulSoup (`table_rows`); the new endpoint builds typed rows from the same `listed_sourceterms` objects and answers the DataTables server-side contract itself.
+The one table that pages, sorts and searches on the server (a component can have thousands of source terms). The old `sourceterm_data` rendered the rows with a Jinja macro and cut them apart again with BeautifulSoup (`table_rows`). The new table is a field table like the overview tables (the page's `<th>` say what each column shows) with its own handler, because its rows are not documents of a collection: they come from `find_sourceterms` / `listed_sourceterms`, which resolve the components, specs and hit efficiencies a term refers to in bulk. The "listed" fields of a term are not a role: the cell builders below name them (`SOURCETERM_CELLS`), `listed_sourceterms` keeps its projection `_LISTED_FIELDS`, and the headings choose which cells a table gets.
 
 **Files:**
 - Modify: `application/tables.py`, `application/table_api.py`, `application/blueprints.py` (delete `sourceterm_data`, `table_rows`, `_SOURCETERM_SORT`, `_MAX_PAGE`), `application/relativeto.py`, `templates/utils.html`, `templates/view_sourceterms.html`, `tests/test_table_data.py`, `tests/test_app_components.py`, `tests/test_caching.py`, `tests/test_browser.py`
 
-**Produces:** `GET /api/v1/versions/<v>/tables/<kind>/<objid>/sourceterms[?relativeto=<id>&draw=&start=&length=&search[value]=&order[0][column]=&order[0][dir]=&format=]` for `kind` in `component | emissionspec | hitefficiency`. The envelope is `{format, columns, data, draw, recordsTotal, recordsFiltered}`; `order[0][column]` is an index into `columns` (the checkbox column is not counted; `bgtables.serverParams` subtracts it). Sortable: `path`, `source`, `location`. Searchable: the same three. A non-sortable or out-of-range column, a non-integer `draw/start/length/order` or an unknown `relativeto` is an error body (400/404).
+**Produces:** `GET /api/v1/versions/<v>/<collection>/<objid>/tabledata/sourceterms?fields=<paths>[&relativeto=<id>&format=&draw=&start=&length=&search[value]=&order[0][field]=&order[0][dir]=]` for `<collection>` in `component | emission | hiteff`. The body is `{version, format, draw, recordsTotal, recordsFiltered, data}` with rows `{id, class: 'sourceterm', cells: {<path>: cell}}` (no `columns`; the page declares them). `fields` (required, from `tables.SOURCETERM_CELLS`): `assemblyPath` (a breadcrumb), `spec`, `source`, `emissionrate`, `location`, `hiteffs`; each answers one cell. `order[0][field]` is one of `tables.SOURCETERM_ORDER` (`assemblyPathStr`, `source.name`, `location`, the stored fields the database can order by), and `search[value]` searches the same three. `length` is 1 to `MAX_PAGE` (default 100). A field outside `SOURCETERM_CELLS`, another order field, a non-integer `draw/start/length`, `length` out of range, `dir` not `asc`/`desc`, an unknown `format` or a malformed `relativeto` is an error body (400, or 404 for `relativeto` and `objid` that do not exist).
 
 - [ ] **Step 1: Write the failing tests**
 
 Add to `tests/test_table_data.py`:
 
 ```python
+SOURCETERM_FIELDS = 'assemblyPath,spec,source,emissionrate,location,hiteffs'
+
+
 class TestSourceTerms(TableFixture):
     def page(self, obj, **query):
+        query.setdefault('fields', SOURCETERM_FIELDS)
         response = self.table(obj, 'sourceterms', **query)
-        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.status_code, 200,
+                         response.get_data(as_text=True))
         return response.get_json()
 
     def test_cells(self):
         data = self.page(self.c1)
-        self.assertEqual([c['title'] for c in data['columns']],
-                         ['Assembly Path', 'Emission spec', 'Source',
-                          'Emission rate', 'Location', 'Hit Efficiencies'])
-        self.assertEqual([c['sortable'] for c in data['columns']],
-                         [True, False, True, False, True, False])
+        self.assertNotIn('columns', data)
         self.assertEqual((data['draw'], data['recordsTotal'],
                           data['recordsFiltered'], len(data['data'])),
                          (0, 3, 3, 3))
         row = [r for r in data['data']
-               if r['cells'][2]['text'].startswith('Th232: ')][0]
+               if r['cells']['source']['text'].startswith('Th232: ')][0]
         self.assertEqual(row['class'], 'sourceterm')
         self.assertTrue(row['id'])
-        path, spec, source, rate, location, hits = row['cells']
+        self.assertEqual(set(row['cells']), set(SOURCETERM_FIELDS.split(',')))
+        cells = row['cells']
+        path = cells['assemblyPath']
         self.assertEqual(path['layout'], 'breadcrumb')
         self.assertEqual([(p['text'], p.get('active')) for p in path['parts']],
                          [('c1', True)])
         self.assertEqual(path['parts'][0]['href'], self.url(
             'component.view', objid=str(self.c1.original_id)))
-        self.assertEqual(spec['text'], 'copper assay')
-        self.assertEqual(spec['href'], self.url(
+        self.assertEqual(cells['spec']['text'], 'copper assay')
+        self.assertEqual(cells['spec']['href'], self.url(
             'emissionspec.view', objid=str(self.assay.original_id)))
-        self.assertIn('mBq/kg', source['text'])
-        self.assertIn('mBq', rate['text'])
-        self.assertIsInstance(rate['sort'], float)
-        self.assertEqual(location['text'], 'c1')
-        self.assertNotIn('class', location)
+        self.assertIn('mBq/kg', cells['source']['text'])
+        self.assertIn('mBq', cells['emissionrate']['text'])
+        self.assertIsInstance(cells['emissionrate']['sort'], float)
+        self.assertEqual(cells['location']['text'], 'c1')
+        self.assertNotIn('class', cells['location'])
+        hits = cells['hiteffs']
         self.assertEqual(hits['layout'], 'semicolon')
         self.assertEqual([p['text'] for p in hits['parts']], ['Th232, c1'])
         self.assertEqual(hits['parts'][0]['href'], self.url(
             'hitefficiency.view',
             objid=str(self.hits[('Th232', 'c1')].original_id)))
 
+    def test_fields_choose_the_cells(self):
+        data = self.page(self.c1, fields='source,location')
+        for row in data['data']:
+            self.assertEqual(set(row['cells']), {'source', 'location'})
+
     def test_breadcrumbs_relative_to_an_assembly(self):
         data = self.page(self.c1, relativeto=str(self.a2.original_id))
         self.assertEqual(data['recordsTotal'], 6)
-        paths = sorted(tuple(p['text'] for p in r['cells'][0]['parts'])
-                       for r in data['data'])
+        paths = sorted(tuple(p['text'] for p in r['cells']['assemblyPath']
+                             ['parts']) for r in data['data'])
         self.assertEqual(paths, [('a2', 'a1', 'c1')] * 3 + [('a2', 'c1')] * 3)
         for r in data['data']:
-            parts = r['cells'][0]['parts']
+            parts = r['cells']['assemblyPath']['parts']
             self.assertEqual([p['text'] for p in parts if p.get('active')],
                              ['c1'])
             if len(parts) == 3:
@@ -2211,137 +2748,185 @@ class TestSourceTerms(TableFixture):
     def test_no_match_and_labels(self):
         data = self.page(self.a1)
         self.assertEqual(data['recordsTotal'], 6)
-        texts = [r['cells'][5]['text'] for r in data['data']]
+        texts = [r['cells']['hiteffs']['text'] for r in data['data']]
         self.assertIn('no match for K40 at c2', texts)
         labels = {p['text'] for r in data['data']
-                  for p in r['cells'][0]['parts']}
+                  for p in r['cells']['assemblyPath']['parts']}
         self.assertEqual(labels, {'a1', 'c1', 'c2 label'})
 
-    def test_other_kinds(self):
+    def test_other_collections(self):
         by_spec = self.page(self.assay)
         self.assertGreaterEqual(by_spec['recordsTotal'], 6)
-        hit = self.hits[('Th232', 'c1')]
-        by_hit = self.page(hit)
+        by_hit = self.page(self.hits[('Th232', 'c1')])
         self.assertTrue(by_hit['data'])
         for r in by_hit['data']:
-            self.assertIn('Th232, c1', r['cells'][5]['text'])
-        response = self.table(self.cu, 'sourceterms')
+            self.assertIn('Th232, c1', r['cells']['hiteffs']['text'])
+        response = self.table(self.cu, 'sourceterms', fields='source')
         self.assertEqual(response.status_code, 404)
         self.assertIn('error', response.get_json())
+
+    def test_search_and_order(self):
+        found = self.page(self.a1, **{'search[value]': 'k40'})
+        self.assertEqual((found['recordsTotal'], found['recordsFiltered']),
+                         (6, 2))
+        by_source = self.page(self.a1, **{'order[0][field]': 'source.name',
+                                          'order[0][dir]': 'desc'})
+        self.assertEqual(
+            [r['cells']['source']['text'].split(':')[0]
+             for r in by_source['data']],
+            ['Th232', 'Th232', 'K40', 'K40', 'Co60', 'Co60'])
+        by_location = self.page(self.a1, **{'order[0][field]': 'location'})
+        locations = [r['cells']['location']['text']
+                     for r in by_location['data']]
+        self.assertEqual(locations, sorted(locations))
 
     def test_text_is_data(self):
         self.c1.name = '<i>c1</i>'
         self.c1.save()
         data = self.page(self.c1)
-        self.assertEqual(data['data'][0]['cells'][0]['parts'][0]['text'],
-                         '<i>c1</i>')
+        self.assertEqual(
+            data['data'][0]['cells']['assemblyPath']['parts'][0]['text'],
+            '<i>c1</i>')
 
     def test_errors(self):
-        for query, status in (({'relativeto': 'nonsense'}, 404),
-                              ({'relativeto': str(self.c3.original_id) * 2},
-                               404),
-                              ({'format': 'html'}, 400),
-                              ({'draw': 'x'}, 400), ({'start': 'x'}, 400),
-                              ({'length': 'x'}, 400),
-                              ({'order[0][column]': 'x'}, 400),
-                              ({'order[0][column]': 1}, 400),
-                              ({'order[0][column]': 99}, 400)):
+        for query, status in (
+                ({'relativeto': 'nonsense'}, 404),
+                ({'relativeto': str(self.c3.original_id) * 2}, 404),
+                ({'format': 'html'}, 400),
+                ({'draw': 'x'}, 400), ({'start': 'x'}, 400),
+                ({'start': -1}, 400),
+                ({'length': 'x'}, 400), ({'length': 0}, 400),
+                ({'length': 1001}, 400),
+                ({'fields': 'nonsense'}, 400),
+                ({'fields': 'source,assemblyPathStr'}, 400),
+                ({'order[0][field]': 'spec'}, 400),
+                ({'order[0][field]': 'nonsense'}, 400),
+                ({'order[0][field]': 'location', 'order[0][dir]': 'up'}, 400)):
             with self.subTest(query=query):
-                response = self.table(self.c1, 'sourceterms', **query)
+                response = self.table(self.c1, 'sourceterms',
+                                      **{'fields': SOURCETERM_FIELDS, **query})
                 self.assertEqual(response.status_code, status)
                 self.assertIn('message', response.get_json()['error'])
+        # no fields at all
+        self.assertEqual(self.table(self.c1, 'sourceterms').status_code, 400)
+
+    def test_page_headings_are_valid(self):
+        """ the page's headings ask for fields the endpoint has, and say how
+        the server may order them """
+        html = self.html(self.client.get(self.url(
+            'component.sourceterms', objid=str(self.a1.original_id))))
+        self.assertIn('data-server-side="1"', html)
+        self.assertIn(
+            f'{API}/versions/main/component/{self.a1.original_id}'
+            '/tabledata/sourceterms', html)
+        paths = header_fields(html)
+        self.assertEqual(set(paths), set(SOURCETERM_FIELDS.split(',')))
+        self.assertEqual(self.page(self.a1, fields=','.join(paths))
+                         ['recordsTotal'], 6)
+        for field in re.findall(r'data-sort-field="([^"]*)"', html):
+            self.assertEqual(
+                self.page(self.a1, **{'order[0][field]': field})
+                ['recordsTotal'], 6, field)
 
     def test_etag(self):
-        path = (f'{API}/versions/main/tables/component/{self.c1.original_id}'
-                '/sourceterms')
-        query = dict(draw=1, start=0, length=10)
+        path = (f'{API}/versions/main/component/{self.c1.original_id}'
+                '/tabledata/sourceterms')
+        query = dict(fields=SOURCETERM_FIELDS, draw=1, start=0, length=10)
         etag = self.client.get(path, query_string=query).headers['ETag']
         again = self.client.get(path, query_string=query,
                                 headers={'If-None-Match': etag})
         self.assertEqual(again.status_code, 304)
 ```
-(`test_errors` row 2: an id of the wrong length is not a valid ObjectId, so it must be a 404 as well, like `nonsense`. Paging, search and ordering are tested by the converted `test_sourceterm_data` of Step 5.) Run `tests/test_table_data.py -k TestSourceTerms`: expect 404 failures on the endpoint.
+(`test_errors` row 2: an id of the wrong length is not a valid ObjectId, so it is a 404 like `nonsense`. Paging beyond the search and order tests is covered by the converted `test_sourceterm_data` of Step 5. `header_fields` is the helper of Task 4.) Run `tests/test_table_data.py -k TestSourceTerms`: expect 404 failures on the endpoint.
 
 - [ ] **Step 2: Add the builders to `tables.py`**
 
 Add `import mongoengine as me` and `from ..models.sourceterm import find_sourceterms, listed_sourceterms` to the imports, then append:
 
 ```python
-MAX_PAGE = 1000
-# the columns of the source terms table that are sorted by the database
-SOURCETERM_SORT = {'path': 'assemblyPathStr', 'source': 'source.name',
-                   'location': 'location'}
+# the stored fields of a source term the database can order and search by
+SOURCETERM_ORDER = ('assemblyPathStr', 'source.name', 'location')
 
 
-def sourceterm_columns():
-    return [td.column('path', 'Assembly Path'),
-            td.column('spec', 'Emission spec', sortable=False,
-                      searchable=False),
-            td.column('source', 'Source'),
-            td.column('rate', 'Emission rate', sortable=False,
-                      searchable=False),
-            td.column('location', 'Location'),
-            td.column('hiteffs', 'Hit Efficiencies', sortable=False,
-                      searchable=False)]
-
-
-def sourceterm_row(st, fmt, active_id):
-    """ A row for a term of ``listed_sourceterms``; the components that are
-    the page's own object (``active_id``, an original_id) are marked active """
+def _path_cell(st, fmt, active_id):
     root = st.assemblyRoot
-    path = [td.part(root.name, view_url('component', root),
-                    active=root.original_id == active_id)]
+    parts = [td.part(root.name, view_url('component', root),
+                     active=root.original_id == active_id)]
     for placement in st.assemblyPath:
         weight = placement.weight
-        path.append(td.part(
+        parts.append(td.part(
             placement.name, view_url('component', placement.component),
             note=f' ({weight:g})' if weight != 1 else None,
             active=placement.component.original_id == active_id))
+    return td.parts_cell(parts, 'breadcrumb',
+                         ' / '.join(part['text'] for part in parts))
+
+
+def _source_cell(st, fmt, active_id):
+    name = st.source.name
+    return td.cell(name, f'{name}: {td.quantity_text(st.source.rate, fmt)}',
+                   sort=name.lower())
+
+
+def _location_cell(st, fmt, active_id):
+    location = st.location or ''
+    return td.cell(location, location, sort=location.lower(),
+                   css='manual' if st.location_overridden else None,
+                   title=st.location_origin or None)
+
+
+def _hiteffs_cell(st, fmt, active_id):
     livetimes = list(st.livetimes or [])
-    hit_parts = []
+    parts = []
     for i, hit in enumerate(st.hiteffs):
         livetime = livetimes[i] if i < len(livetimes) else None
-        hit_parts.append(td.part(
-            f'{hit.source}, {hit.location}', view_url('hitefficiency', hit),
+        parts.append(td.part(
+            f'{hit.source}, {hit.location}', view_url('hiteff', hit),
             note=(': ' + td.quantity_text(livetime, fmt, unit='year')
                   if livetime else None)))
-    if not hit_parts:
-        hit_parts = [td.part(f'no match for {st.source.name} at {st.location}',
-                             css='text-secondary')]
-    location = st.location or ''
-    cells = [
-        td.parts_cell(path, 'breadcrumb', ' / '.join(p['text'] for p in path)),
-        td.link_cell(st.spec.name, view_url('emissionspec', st.spec)),
-        td.cell(st.source.name,
-                f'{st.source.name}: {td.quantity_text(st.source.rate, fmt)}',
-                sort=st.source.name.lower()),
-        td.format_cell(st.emissionrate, fmt),
-        td.cell(location, location, sort=location.lower(),
-                css='manual' if st.location_overridden else None,
-                title=st.location_origin or None),
-        td.parts_cell(hit_parts, 'semicolon',
-                      '; '.join(p['text'] + p.get('note', '')
-                                for p in hit_parts),
-                      css=None if st.hiteffs_auto else 'manual')]
-    return td.row(str(st.original_id), cells, css='sourceterm')
+    if not parts:
+        parts = [td.part(f'no match for {st.source.name} at {st.location}',
+                         css='text-secondary')]
+    return td.parts_cell(parts, 'semicolon',
+                         '; '.join(p['text'] + p.get('note', '')
+                                   for p in parts),
+                         css=None if st.hiteffs_auto else 'manual')
 
 
-def sourceterms(obj, relativeto, fmt, draw=0, start=0, length=100, search='',
-                order=None):
+# what a heading's `data-field` can ask of a source term:
+# path -> builder(listed term, fmt, original_id of the page's object) -> cell
+SOURCETERM_CELLS = {
+    'assemblyPath': _path_cell,
+    'spec': lambda st, fmt, active_id: td.link_cell(
+        st.spec.name, view_url('emission', st.spec)),
+    'source': _source_cell,
+    'emissionrate': lambda st, fmt, active_id: td.format_cell(
+        st.emissionrate, fmt),
+    'location': _location_cell,
+    'hiteffs': _hiteffs_cell}
+
+
+def sourceterms(obj, relativeto, version, fmt, paths, draw=0, start=0,
+                length=100, search='', order=None):
     """ One page of the source terms of ``obj`` (optionally relative to an
-    assembly) in the shape of DataTables' server-side processing. ``order`` is
-    ``(column index, 'asc' | 'desc')``; raises ValueError for a column that
-    can't be sorted """
-    columns = sourceterm_columns()
-    sort = 'id'
+    assembly), the cells ``paths`` of each, in the shape of DataTables'
+    server-side processing. ``order`` is ``(field, 'asc' | 'desc')``; raises
+    ValueError for a path or an order field the table does not have """
+    for path in paths:
+        if path not in SOURCETERM_CELLS:
+            raise ValueError(f'Source terms have no field {path!r} (they have '
+                             f"{', '.join(SOURCETERM_CELLS)})")
+    keys = ['id']
     if order is not None:
-        index, direction = order
-        if not 0 <= index < len(columns) or not columns[index]['sortable']:
-            raise ValueError(f'Source terms cannot be ordered by column '
-                             f'{index}')
-        sort = ('-' if direction == 'desc' else '') \
-            + SOURCETERM_SORT[columns[index]['key']]
-    terms = find_sourceterms(obj, relativeto)
+        field, direction = order
+        if field not in SOURCETERM_ORDER:
+            raise ValueError(f'Source terms cannot be ordered by {field!r} '
+                             f"(only by {', '.join(SOURCETERM_ORDER)})")
+        if direction not in ('asc', 'desc'):
+            raise ValueError("order[0][dir] must be 'asc' or 'desc'")
+        keys.insert(0, ('-' if direction == 'desc' else '')
+                    + field.replace('.', '__'))
+    terms = find_sourceterms(obj, relativeto, version)
     total = terms.count()
     if search:
         terms = terms.filter(
@@ -2349,72 +2934,63 @@ def sourceterms(obj, relativeto, fmt, draw=0, start=0, length=100, search='',
             me.Q(source__name__icontains=search) |
             me.Q(location__icontains=search))
     filtered = terms.count() if search else total
-    terms = terms.order_by(sort, 'id') if sort != 'id' else terms.order_by('id')
-    length = MAX_PAGE if length < 0 else min(length, MAX_PAGE)
-    # a limit of 0 means no limit to the database
-    page = (listed_sourceterms(terms.skip(max(start, 0)).limit(length))
-            if length else [])
+    page = listed_sourceterms(terms.order_by(*keys).skip(start).limit(length))
     active_id = getattr(obj, 'original_id', None)
-    rows = [sourceterm_row(st, fmt, active_id) for st in page]
-    return td.envelope(fmt, columns, rows, draw=draw, recordsTotal=total,
-                       recordsFiltered=filtered)
+    rows = [td.row(str(st.original_id),
+                   {path: SOURCETERM_CELLS[path](st, fmt, active_id)
+                    for path in paths}, css='sourceterm')
+            for st in page]
+    return {'version': version, 'format': fmt, 'draw': draw,
+            'recordsTotal': total, 'recordsFiltered': filtered, 'data': rows}
 ```
+(`td.row(rowid, cells, css)` takes any `cells`, here a dict by path, as `field_row` does. `find_sourceterms` ignores `relativeto=None`. A cell builder returns a cell of the same shape as every other, so the client draws it with the default `text` renderer, which keeps all keys of a one-field cell: `parts`, `layout`, `class`, `title`.)
 
-- [ ] **Step 3: Register the table and the heading global**
+- [ ] **Step 3: Register the table**
 
-In `table_api.py`, below `contributions_table`:
+In `table_api.py` (`split_fields` is Task 4's: the distinct, counted paths of `fields`, without resolving them on a document class), after the last `@object_table`:
 
 ```python
-def _integer(name, default):
-    try:
-        return int(flask.request.args.get(name, default))
-    except ValueError:
-        raise APIError(f'{name} must be an integer', status=400) from None
-
-
-@object_table('sourceterms', RESULT_KINDS)
+@object_table('sourceterms', RESULT_COLLECTIONS)
 def sourceterms_table(obj, fmt, version):
     args = flask.request.args
-    order = None
-    if 'order[0][column]' in args:
-        order = (_integer('order[0][column]', 0),
-                 args.get('order[0][dir]', 'asc'))
+    field = args.get('order[0][field]')
     return tables.sourceterms(
-        obj, relativeto(version), fmt, draw=_integer('draw', 0),
-        start=_integer('start', 0), length=_integer('length', 100),
-        search=args.get('search[value]', '').strip(), order=order)
+        obj, relativeto(version), version, fmt,
+        split_fields(args.get('fields')), draw=int_arg('draw', 0),
+        start=int_arg('start', 0), length=int_arg('length', 100, 1, MAX_PAGE),
+        search=args.get('search[value]', '').strip(),
+        order=(field, args.get('order[0][dir]', 'asc')) if field else None)
 ```
-and inside `register(api)`:
-
-```python
-    @api.app_template_global()
-    def sourceterm_columns():
-        return tables.sourceterm_columns()
-```
-Run `tests/test_table_data.py -k TestSourceTerms`: expect pass. `test_breadcrumbs_relative_to_an_assembly` counts (6 = three assay sources via `a1` and three directly) follow from the fixture; if the count differs, print `[r['cells'][0]['text'] for r in data['data']]` before changing the expectation.
+Run `tests/test_table_data.py -k TestSourceTerms and not headings`: expect pass (the heading test needs Step 4). `test_breadcrumbs_relative_to_an_assembly` counts (6 = three assay sources via `a1` and three directly) follow from the fixture; if the count differs, print `[r['cells']['assemblyPath']['text'] for r in data['data']]` before changing the expectation.
 
 - [ ] **Step 4: Move the page to the endpoint and delete the old code**
 
-1. `templates/view_sourceterms.html`: `{{ utils.print_sourceterms(url_for('.sourceterm_data', object=g.object)) }}` becomes `{{ utils.print_sourceterms(object_table_url(g.object, 'sourceterms', format='plain')) }}` (the page's `relativeto` is carried by `object_table_url`).
+1. `templates/view_sourceterms.html`: `{{ utils.print_sourceterms(url_for('.sourceterm_data', object=g.object)) }}` becomes `{{ utils.print_sourceterms(object_table_url(g.object, 'sourceterms')) }}` (the page's `relativeto` is carried by `object_table_url`; the headings supply `fields`).
 2. `templates/utils.html`: replace the comment and the `print_sourceterms` macro with
 
 ```html
 {#- the rows come from the `sourceterms` table endpoint, which also pages,
-    sorts and searches them -#}
+    sorts and searches them; each heading says which cell it shows and, for
+    the columns the server can order, the stored field it orders by -#}
 {%- macro print_sourceterms(data_url) -%}
-{% set columns = sourceterm_columns() %}
-{% set unsortable = namespace(indexes=[]) %}
-{% for column in columns %}{% if not column.sortable %}{% set unsortable.indexes = unsortable.indexes + [loop.index0] %}{% endif %}{% endfor %}
-{% call datatable.render(columns | map(attribute='title') | list, bulk=true, ajax_url=data_url, server_side=true, unsortable=unsortable.indexes) %}{% endcall %}
+{% set heads %}
+<th data-field="assemblyPath" data-sort="yes" data-sort-field="assemblyPathStr">Assembly Path</th>
+<th data-field="spec">Emission spec</th>
+<th data-field="source" data-sort="yes" data-sort-field="source.name">Source</th>
+<th data-field="emissionrate">Emission rate</th>
+<th data-field="location" data-sort="yes">Location</th>
+<th data-field="hiteffs">Hit Efficiencies</th>
+{% endset %}
+{% call datatable.render(heads, bulk=true, ajax_url=data_url, server_side=true) %}{% endcall %}
 {%- endmacro -%}
 ```
-The column definitions (titles and which are sortable) now live only in `tables.sourceterm_columns`; the indexes count the headings without the checkbox column, as `datatable.render` expects. Delete the macros `print_sourceterm_rows`, `print_sourceterm`, `print_hiteffs` and `print_assemblypath` after `grep -rn "print_sourceterm\|print_hiteffs\|print_assemblypath" src/bgexplorer/application/templates` shows no other user than each other.
+Delete the macros `print_sourceterm_rows`, `print_sourceterm`, `print_hiteffs` and `print_assemblypath` after `grep -rn "print_sourceterm\|print_hiteffs\|print_assemblypath" src/bgexplorer/application/templates` shows no other user than each other.
 3. `blueprints.py`: delete the `sourceterm_data` handler, `_SOURCETERM_SORT`, `_MAX_PAGE`, the whole function `table_rows`, and then the imports that `grep -n "math\.\|BeautifulSoup\|markupsafe" blueprints.py` shows unused (`markupsafe.escape` is still used at line ~147; `math` and `from bs4 import BeautifulSoup` go). If `bs4` is then unused anywhere (`grep -rn "bs4" src tests pyproject.toml`), drop it from the dependencies too.
 4. `relativeto.py`: remove `'sourceterm_rows'` from `STICKY` (the endpoint it names does not exist).
 
 - [ ] **Step 5: Convert the tests that pin `sourceterm_data`**
 
-`tests/test_app_components.py::test_sourceterm_data` becomes (the checks are the same, on the typed rows; the sort column is 2, the checkbox column not counted):
+`tests/test_app_components.py::test_sourceterm_data` becomes (the checks are the same, on the typed rows; `length` is now 1 to 1000, so the "all rows" and "no rows" requests of the old test are 400s):
 
 ```python
     def test_sourceterm_data(self):
@@ -2425,10 +3001,11 @@ The column definitions (titles and which are sortable) now live only in `tables.
             EmissionSource(name=f'S{i}', rate='1 mBq/kg')
             for i in range(5)]).save()
         c3 = Component(name='c3', mass='1 kg', specs=[spec]).save()
-        url = self.url('api.table_object', kind='component',
-                       objid=str(c3.original_id), table='sourceterms')
+        url = (f'/api/v1/versions/main/component/{c3.original_id}'
+               '/tabledata/sourceterms')
 
         def data(**query):
+            query.setdefault('fields', SOURCETERM_FIELDS)
             response = self.client.get(url, query_string=query)
             self.assertEqual(response.status_code, 200)
             return response.get_json()
@@ -2444,31 +3021,33 @@ The column definitions (titles and which are sortable) now live only in `tables.
         self.assertEqual([len(chunk) for chunk in chunks], [2, 2, 1])
         self.assertEqual(sum(chunks, []), ids(everything))
         self.assertEqual(ids(data(start=5, length=2)), [])
-        self.assertEqual(ids(data(length=-1)), ids(everything))
-        self.assertEqual(data(length=0)['data'], [])
 
-        # the cells are typed, without the checkbox column
+        # the cells are typed, by field
         cells = everything['data'][0]['cells']
         self.assertEqual(len(cells), 6)
-        self.assertEqual(cells[0]['parts'][0]['text'], 'c3')
+        self.assertEqual(cells['assemblyPath']['parts'][0]['text'], 'c3')
 
         found = data(**{'search[value]': 's3'})
         self.assertEqual((found['recordsTotal'], found['recordsFiltered']),
                          (5, 1))
-        self.assertTrue(found['data'][0]['cells'][2]['text'].startswith('S3:'))
-        names = [row['cells'][2]['text'].split(':')[0] for row in data(
-            **{'order[0][column]': 2, 'order[0][dir]': 'desc'})['data']]
+        self.assertTrue(
+            found['data'][0]['cells']['source']['text'].startswith('S3:'))
+        names = [row['cells']['source']['text'].split(':')[0] for row in data(
+            **{'order[0][field]': 'source.name',
+               'order[0][dir]': 'desc'})['data']]
         self.assertEqual(names, ['S4', 'S3', 'S2', 'S1', 'S0'])
 
         for query in ({'start': 'x'}, {'draw': 'x'}, {'length': 'x'},
-                      {'order[0][column]': 'x'}, {'order[0][column]': 1}):
+                      {'length': 0}, {'order[0][field]': 'spec'}):
             with self.subTest(query=query):
-                self.assertEqual(self.client.get(url, query_string=query)
-                                 .status_code, 400)
+                self.assertEqual(
+                    self.client.get(url, query_string={
+                        'fields': SOURCETERM_FIELDS, **query}).status_code,
+                    400)
 ```
-In the bulk test (~line 248): `rows = json.loads(self.client.get(self.url('component.sourceterm_data', object=c3)).get_data())['data']` becomes `rows = self.client.get(self.url('api.table_object', kind='component', objid=str(c3.original_id), table='sourceterms')).get_json()['data']` and `ids = [row['DT_RowId'] for row in rows]` becomes `ids = [row['id'] for row in rows]`. In `test_spec_entries` (~line 295): the request becomes the same call with `'b'` and `c1`, and the assertion becomes `self.assertEqual(rows[0]['cells'][4]['title'], 'override on c1')`.
+with `SOURCETERM_FIELDS = 'assemblyPath,spec,source,emissionrate,location,hiteffs'` added at the top of the test module. (`main` is the version the old test's `self.url` calls defaulted to; use the version that test actually uses.) In the bulk test (~line 248): `rows = json.loads(self.client.get(self.url('component.sourceterm_data', object=c3)).get_data())['data']` becomes `rows = self.client.get(f'/api/v1/versions/main/component/{c3.original_id}/tabledata/sourceterms', query_string={'fields': SOURCETERM_FIELDS}).get_json()['data']` and `ids = [row['DT_RowId'] for row in rows]` becomes `ids = [row['id'] for row in rows]`. In `test_spec_entries` (~line 295): the request becomes the same call with version `b` and `c1`, and the assertion becomes `self.assertEqual(rows[0]['cells']['location']['title'], 'override on c1')`.
 
-`tests/test_caching.py::test_table_data`: the second URL becomes `self.url('api.table_object', kind='component', objid=str(self.c1.original_id), table='sourceterms') + '?draw=1&start=0&length=10'`.
+`tests/test_caching.py::test_table_data`: the second URL becomes `f'/api/v1/versions/main/component/{self.c1.original_id}/tabledata/sourceterms?fields={SOURCETERM_FIELDS}&draw=1&start=0&length=10'` (read the version the test uses for its first URL).
 
 Run, one at a time: `tests/test_app_components.py -k "sourceterm or bulk or spec_entries"`, `tests/test_caching.py`, `tests/test_table_data.py`.
 
@@ -2503,7 +3082,7 @@ Add to `TestTablesInBrowser` (its fixture: `a1` places `c1` and `c2`, which shar
         self.assertEqual(page.locator('#bulk-count').inner_text(),
                          '1 selected')
 ```
-*Manual fallback.* With `serve_tables.py`: open `fixture.url('component.sourceterms', object=fixture.a2)` and, with `?relativeto=<c1>`-style links, the Change/Clear banner links; `browser_snapshot` (breadcrumb lists, links to the hit efficiencies, "no match for ..." in grey), type `Th232` in the search box (rows shrink), click the "Location" heading (rows reorder), scroll to the end of a long table (the Scroller loads further pages: `browser_network_requests` shows one request per page with `start=` and `length=`), `browser_console_messages` level `error`: none.
+*Manual fallback.* With `serve_tables.py`: open `fixture.url('component.sourceterms', object=fixture.a2)` and, with `?relativeto=<c1>`-style links, the Change/Clear banner links; `browser_snapshot` (breadcrumb lists, links to the hit efficiencies, "no match for ..." in grey), type `Th232` in the search box (rows shrink), click the "Location" heading (rows reorder: `browser_network_requests` shows `order[0][field]=location`), scroll to the end of a long table (the Scroller loads further pages: one request per page with `start=` and `length=`), `browser_console_messages` level `error`: none.
 
 - [ ] **Step 7: Run and commit**
 
@@ -2521,18 +3100,20 @@ Run each from the repo root; every line of output is either deleted or explained
 
 ```
 grep -rn "embedded" src/bgexplorer/application
-grep -rn "table_rows\|overview_data\|sourceterm_data\|billofmaterials_rows\|results_table\|sourceterm_rows\|overview_rows\|filteredTable" src tests docs/superpowers/plans/2026-11-21-api-first-0[0-5]*.md
+grep -rn "table_rows\|overview_data\|overview_queryset\|sourceterm_data\|billofmaterials_rows\|results_table\|sourceterm_rows\|overview_rows\|filteredTable" src tests docs/superpowers/plans/2026-11-21-api-first-0[0-5]*.md
+grep -rn "api.table_object\|/tables/\|overview_table_url\|overview_headings\|TABLE_CLASSES" src tests docs/superpowers/plans/2026-11-21-api-first-0[0-5]*.md
+grep -rn "fields_with\|deferred_fields\|OVERVIEW_FIELDS\|Role\.\|roles import" src/bgexplorer/application tests/test_table_data.py
 grep -rn "BeautifulSoup\|bs4" src tests pyproject.toml
 grep -rn "print_sourceterm\|print_hiteffs\|print_assemblypath\|print_overview\|print_bom" src/bgexplorer/application/templates
 ```
-Expected: nothing in `src` or `tests` for the second command; `embedded` may remain only where it is an unrelated word (an `EmbeddedDocument` is not a match, since the search is case-sensitive). A hit in an earlier plan's text (`docs/superpowers/plans/...-0[0-5]*`) means that plan describes a deleted endpoint: do not edit it, but list it in the commit message so its owner can adapt. In `static/bgplots.js`, `filteredTable` and its template-side callers must be gone (Task 3); if a `<table>` is still built by string concatenation of HTML anywhere in `static/*.js`, `grep -n "innerHTML" src/bgexplorer/application/static/*.js` shows it: values must go through `bgtables.node`/`textContent`.
+Expected: nothing in `src` or `tests` for the second, third and fifth commands; `embedded` may remain only where it is an unrelated word (an `EmbeddedDocument` is not a match, since the search is case-sensitive); the fourth finds nothing this plan wrote (plan 02 removes the roles; a hit elsewhere belongs to plan 02). A hit in an earlier plan's text (`docs/superpowers/plans/...-0[0-5]*`) means that plan describes a deleted endpoint: do not edit it, but list it in the commit message so its owner can adapt. In `static/bgplots.js`, `filteredTable` and its template-side callers must be gone (Task 3); if a `<table>` is still built by string concatenation of HTML anywhere in `static/*.js`, `grep -n "innerHTML" src/bgexplorer/application/static/*.js` shows it: values must go through `bgtables.node`/`textContent`.
 
 - [ ] **Step 2: Check the layering and the stickiness lists**
 
 ```
 grep -n "blueprints\|flask_login" src/bgexplorer/application/tables.py src/bgexplorer/application/table_api.py src/bgexplorer/application/table_data.py
 ```
-Expected: no output (plan 03's rule: the table modules import nothing from `blueprints`; the plan 03 layering test, if it exists, covers this). Open `relativeto.py`: `STICKY` must hold only endpoints that exist (`python -c "import re,sys; ..."` is not needed: `tests/test_relativeto.py`, if present, asserts it; otherwise add this test to `tests/test_table_data.py`):
+Expected: no output (plan 03's rule: the table modules import nothing from `blueprints`; `tests/test_layering.py` covers this). Open `relativeto.py`: `STICKY` must hold only endpoints that exist (`tests/test_relativeto.py`, if present, asserts it; otherwise add this test to `tests/test_table_data.py`):
 
 ```python
 class TestStickyEndpoints(TableFixture):
@@ -2553,16 +3134,16 @@ One pytest at a time (the tests share one MongoDB), in this order, stopping at t
 
 ```
 PYTHONPATH=src .venv/bin/python -m pytest tests/test_table_data.py -q
-PYTHONPATH=src .venv/bin/python -m pytest tests/test_roles.py tests/test_api_versions.py tests/test_caching.py -q
+PYTHONPATH=src .venv/bin/python -m pytest tests/test_layering.py tests/test_caching.py -q
 PYTHONPATH=src .venv/bin/python -m pytest tests/test_app.py tests/test_app_components.py tests/test_app_activatedmaterial.py -q
 PYTHONPATH=src .venv/bin/python -m pytest tests -q -x --ignore=tests/test_browser.py
 PYTHONPATH=src .venv/bin/python -m pytest tests/test_browser.py -q
 ```
-The last needs Playwright's browser (`playwright install chromium`). If the sandbox cannot run it, use the manual fallback of Task 2, Step 8 for each of the six tables (results, bill of materials, overview, reference picker, source terms, plots' table) and record which of them were run by hand in the commit message.
+(`tests/test_layering.py` is plan 03's; the API tests of plan 05 run in the fourth command.) The last needs Playwright's browser (`playwright install chromium`). If the sandbox cannot run it, use the manual fallback of Task 2, Step 8 for each of the six tables (results, bill of materials, overview, reference picker, source terms, plots' table) and record which of them were run by hand in the commit message.
 
 - [ ] **Step 4: Measure that the pages did not get slower**
 
-The point of the rework is that no handler pays for HTML it does not need. With the fixture of `tests/test_table_data.py` extended by the scratch script of Task 1, Step 6 (not committed), time `overview` and `results` for 500 components and compare with the handler costs measured in `docs/superpowers/notes/2026-11-19-prebeta-review.md`: the table endpoints should be at most as slow as the old fragment handlers, usually faster because `listed_sourceterms` and `only(*fields_with(Role.OVERVIEW))` replace templates that loaded whole documents. A regression of more than 25 % is a reason to stop and look, not to commit.
+The point of the rework is that no handler pays for HTML it does not need. With the fixture of `tests/test_table_data.py` extended by the scratch script of Task 1, Step 6 (not committed), time `overview` and `results` for 500 components and compare with the handler costs measured in `docs/superpowers/notes/2026-11-19-prebeta-review.md`: the table endpoints should be at most as slow as the old fragment handlers, usually faster because the `fields_query` projection of the headings and `listed_sourceterms` replace templates that loaded whole documents. A regression of more than 25 % is a reason to stop and look, not to commit.
 
 - [ ] **Step 5: Commit**
 
@@ -2571,41 +3152,50 @@ The point of the rework is that no handler pays for HTML it does not need. With 
 ## Verification checklist (end of plan)
 
 - [ ] No endpoint under `/explore/` returns an HTML fragment for a table: `grep -rn "render_template" src/bgexplorer/application/blueprints.py` shows only whole pages.
-- [ ] Every table on every page is filled by `bgtables.js` from `/api/v1/versions/<v>/tables/...`; the page works with the network tab showing exactly one table request per table (two for the first draw of the source terms table is a bug: DataTables must not request twice).
+- [ ] Every table on every page is filled by `bgtables.js` from `/api/v1/versions/<v>/<collection>/tabledata` or `/api/v1/versions/<v>/<collection>/<objid>/tabledata/<table>`; the page works with the network tab showing exactly one table request per table (two for the first draw of the source terms table is a bug: DataTables must not request twice).
+- [ ] No Python code lists the columns of an overview or picker table: they are the `<th>` of `templates/overview_heads.html` (`grep -rn "OVERVIEW_FIELDS\|overview_headings\|fields_with" src` is empty).
+- [ ] The paths are the UI's collection names (`component`, `emission`, `hiteff`, `activation`); there is no `/tables/` route and no `kind` parameter.
 - [ ] `format=latex` pages re-typeset (`MathJax.typesetPromise`) after each `fill`; `format=plain` pages never load MathJax.
-- [ ] Hostile names (`<img src=x onerror=...>`) render as text in every table (`test_text_is_data` here and the per-table variants of Tasks 1-5).
-- [ ] 304 on repeat requests of every table endpoint (the `test_etag` tests), and the page state (`?relativeto=`, `?owned=1`) is carried by `object_table_url`.
+- [ ] Hostile names (`<img src=x onerror=...>`) render as text in every table (`test_text_is_data` here and the per-table variants of Tasks 1-6).
+- [ ] 304 on repeat requests of every table endpoint (the `test_etag` tests), and the page state (`?relativeto=`, `?owned=1`) is carried by `object_table_url` / `collection_table_url`.
+- [ ] A heading that names an unknown field is a 400 that shows in the table's error banner (`test_picker_headings_are_valid_fields`, `test_overview_headings_are_valid_fields`, `test_page_headings_are_valid`).
 - [ ] No remaining import of `bs4` in `src`.
 
 ## Self-review
 
 The text above was checked against the directive and the overview:
 
-- **Coverage.** Every inventory item has a task: `overview_data` (Tasks 4-5), `billofmaterials_rows` (Task 3), the results table (Task 2), `sourceterm_data` (Task 6), the reference-picker fetch (Task 5), `table_rows()` (Task 6) and `bgplots.js` `filteredTable` (Task 3). `format_cell` and `table_data.py` are Task 1. Server-side DataTables is only in Task 6. Each task moves its consumer and deletes the old endpoint in the same commit, so every commit leaves the pages working.
-- **Names.** `td.cell`, `td.part`, `td.parts_cell`, `td.column`, `td.row`, `td.envelope`, `td.quantity_text` are defined in Task 1 and used with those signatures in Tasks 2-6; `object_table_url`, `overview_table_url`, `overview_headings`, `sourceterm_columns` are template globals registered in `table_api.register` (Tasks 2, 4, 6). The JS names `fetchJson`, `fill`, `dataTable`, `serverParams`, `pickerTable`, `cellNode` are the ones used by `datatable.html` and `forms.html`.
-- **No placeholders.** Every code step shows the code. Where the plan says "read the tuple first" or "if present" (the `STICKY` format, `tests/test_relativeto.py`), the file was not on hand at planning time; the instruction names the check and what to do with either answer.
+- **Coverage.** Every inventory item has a task: `overview_data` (Task 4), `billofmaterials_rows` (Task 3), the results table (Task 2), `sourceterm_data` (Task 6), the reference-picker fetch (Task 5), `table_rows()` (Task 6) and `bgplots.js` `filteredTable` (Task 3). `format_cell` and `table_data.py` are Task 1 (the field-path cell builder is Task 4). Server-side DataTables is in Tasks 4 (generic) and 6 (source terms). Each task moves its consumer and deletes the old endpoint in the same commit, so every commit leaves the pages working.
+- **Names.** `td.cell`, `td.part`, `td.parts_cell`, `td.column`, `td.row`, `td.envelope`, `td.quantity_text` are defined in Task 1 and used with those signatures in Tasks 2-6 (`td.row` takes a list of cells for computed tables and a dict by path for field tables). `object_table_url`, `collection_table_url` (Task 1) and `picker_collection` (Task 5) are template globals registered in `table_api.register`. `tables.VIEW_ENDPOINTS`, `TABLE_COLLECTIONS`, `collection_of`, `view_url` are Task 1; `resolve_path`, `field_cell`, `field_row` Task 4; `ENDPOINT_COLLECTIONS` Task 5; `SOURCETERM_CELLS`, `SOURCETERM_ORDER`, `sourceterms` Task 6. The JS names `fetchJson`, `fill`, `dataTable`, `renderers`, `headerSpecs`, `tableFields`, `pickerTable`, `cellNode` are the ones used by `datatable.html` and `forms.html`.
+- **No placeholders.** Every code step shows the code. Where the plan says "read the tuple first" or "if present" (the `STICKY` format, `tests/test_relativeto.py`, `tests/test_layering.py`), the file was not on hand at planning time; the instruction names the check and what to do with either answer.
 
 ### Deviations from the overview's contract
 
-1. A cell carries extra keys beyond `v/text/sort/href`: `css`, `title`, `note`, `active`, `layout`, `parts`. `v`, `text`, `sort`, `href` keep their meaning, so a client that reads only those still works.
+1. A cell carries extra keys beyond `v/text/sort/href`: `class`, `title`, `note`, `badge`, `badge_title`, `unit`, `parts`, `layout`, `items`, `fields`. `v`, `text`, `sort`, `href` keep their meaning, so a client that reads only those still works.
 2. `format_cell(value, fmt, href=None)` takes an optional `href`; `fmt` is only `latex` or `plain`.
-3. New modules: `tables.py` (what to show), `table_api.py` (routes) and `static/bgtables.js` (render). `table_data.py` stays free of Flask and the models.
-4. The routes are `/tables/<kind>` and `/tables/<kind>/<objid>/<table>`; `format` defaults to `plain` and anything else than `plain|latex` is a 400.
-5. A DataTables `order` on a non-sortable or unknown column is now a 400 (the old handler ignored it silently).
-6. The breadcrumb "you are here" highlight compares `original_id`, not the stored id, so it survives edits of the other versions' copies.
-7. Placement weights print with `:g` (`2` and `2.5`), not `{}` (`2.0`).
-8. `activatedmaterial` pages never offered a Source Terms tab; if its URL is typed by hand, the page now shows the table's 404 message instead of an empty table.
+3. New modules: `tables.py` (computed tables, field-path cells), `table_api.py` (routes) and `static/bgtables.js` (header glue, renderers, tables). `table_data.py` stays free of Flask and the models.
+4. The routes are `/versions/<v>/<collection>/tabledata` and `/versions/<v>/<collection>/<objid>/tabledata/<table>` under `/api/v1`, with the UI's collection names; `format` defaults to `plain` and anything else than `plain|latex` is a 400.
+5. There are no `Role.OVERVIEW` / `Role.LISTED` column lists: the template headers declare the columns (`data-field(s)`, `data-render`, `data-sort`) and the client sends them as `fields`; field tables answer `cells` by path and no `columns`. Computed tables (contributions, bill of materials) keep `columns` in the response.
+6. A server-side order is `order[0][field]` (a field name), not DataTables' `order[0][column]` (an index); `bgtables` translates. An order on an unsortable or unknown field, and a `length` outside 1 to 1000, are now a 400 (the old handler ignored the first and mapped `-1`/`0` to "all"/"none").
+7. The breadcrumb "you are here" highlight compares `original_id`, not the stored id, so it survives edits of the other versions' copies.
+8. Placement weights print with `:g` (`2` and `2.5`), not `{}` (`2.0`).
+9. `activatedmaterial` pages never offered a Source Terms tab; if its URL is typed by hand, the page now shows the table's 404 message instead of an empty table.
+10. The overview tables show the display differences listed in Task 4, Step 8 (date-only Modified, the Mass heading, the Part column without "batch", empty instead of "N/A", no bias weight column, ...), and `?embedded=1` is ignored by the overview pages.
 
 ### Open assumptions to confirm
 
-- Plan 03's `load_document` raises `LookupError`/`InvalidId` for a missing or malformed id and returns the `Assay` class for the `emissionspec` kind; Task 1's `load` maps both to 404. If it raises something else, change only `load`.
-- `table()['columns']` items are `dict(key, name, units)` (plan 02 / the existing `table()`); `quantity_text` and the results builders read those three keys.
-- Plan 05's `/versions/<v>/<collection>` route and this plan's static `/versions/<v>/tables/...` could clash in werkzeug if `collection` accepts the word `tables`; werkzeug prefers static segments, so it should work, but run `tests/test_table_data.py` after merging plan 05 and rename `tables` if it does not.
+- Nothing in this plan has been run: plans 01, 02 and 05 change what it builds on (queryset managers, `COLLECTIONS`, `fields_query`). Run Task 1's tests first after those land; every assumption below has a test that fails loudly if it is wrong.
+- Plan 03's `load_document` raises `LookupError`/`InvalidId` for a missing or malformed id and returns the `Assay` class for the `emission` collection; Task 1's `load` maps both to 404. `subclass_named` raises `LookupError` for an unknown name (Task 4's `type=`). If either raises something else, change only `load` / the one `except`.
+- Plan 05's `fields_query(qs, fields)` projects dotted paths (`sources.rate`) and the dynamic `HitEfficiency` names unchanged, and uses `.all_fields()` when a requested path is excluded by default. `test_hitefficiency_extra_columns` and the dotted-path tests of Task 4 pin this; if plan 05 changes the signature, adapt the one call in `collection_tabledata`.
+- Plan 05's `document_json` shape for quantities is not used by this plan (cells are built by `field_cell`), but `test_objid_route_unaffected` reads the top level of its body (`{'name': ...}`); adjust that assertion if plan 05's envelope differs.
+- Plan 05's `/versions/<v>/<collection>/<objid>` route and this plan's static `tabledata` segment: werkzeug prefers static segments, so `/<collection>/tabledata` should win; `test_objid_route_unaffected` and `test_tabledata_is_not_an_objid` pin both. Rename the segment if they fail after merging plan 05.
+- The `HasAttachments` mixin (plan 02) must put its `queryset_manager` first in the base order for the default exclusion to apply to `Component`; Task 4's `test_excluded_fields_need_an_explicit_request` is the check.
+- `table()['columns']` items are `dict(key, name, units)` (the existing `table()`); `quantity_text` and the results builders read those three keys.
 - MathJax is not reachable in the sandbox, so the tests assert the `\(...\)` text and the browser tests stay on `format=plain`; the latex pages must be checked once by a person with network access.
+- `{% import "overview_heads.html" as heads with context %}` at the top of `forms.html` works when a page imports `forms.html` without context, and DataTables honours `td data-order` for the picker's sort keys (the browser test covers the first page of results, not the order of a click on a heading); check both once in a browser.
+- `to_base_units()` on an uncertain quantity (Task 4's quantity sort keys) falls back to the mode in the displayed unit if it raises.
 - The `?owned=1` badges look up each row's owner separately (N+1); fine for a few hundred rows, to be batched if the overview of a big version gets slow.
-- The overview's `<thead>` is built on the server and the rows arrive later: if the specs change between page load and the data request, the column count could differ; the client reads `columns` from the response and shows `tableError` in that case rather than a wrong table.
+- The overview's `<thead>` is written in the template and the rows arrive later: if the specs change between page load and the data request, a source column can be empty; a header naming an unknown field is a 400 with the message in the table's banner, rather than a wrong table.
 - The component description is now small grey text after the name link (`note`), a small visual change from the old tooltip-less cell.
 - `quantity_text` uses `to_reduced_units` and `{:.2g~P}` as the existing `printquantity` filter; the old results table used `{:.2g~C}`, so a few units print with a centred dot instead of `·`.
-- The expected counts of `TestSourceTerms` (3, 6, 6) were derived by hand from the fixture, not run; check the first failing count against a printout before changing it.
-- The Recorder test of Task 5 sets `flask.g.active_version` inside `app.test_request_context()`; if plan 03 changes how the version reaches `select_version`, adapt that one line.
-
+- The expected counts of `TestSourceTerms` (3, 6, 6, 2) were derived by hand from the fixture, not run; check the first failing count against a printout before changing it.

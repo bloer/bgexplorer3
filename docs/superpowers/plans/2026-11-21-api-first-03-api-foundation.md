@@ -2,9 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+**Depends on:** plan 02 (`2026-11-21-api-first-02-*.md`, explicit default queries) has been executed: the heavy fields (`attachments.data`, `spectra`) are left out by the model's own default `objects` manager, `.all_fields()` loads them, and `blueprints.py` / `job_kinds.py` no longer contain `DEFERRED_FIELDS`, `deferred_fields`, `loads` or `OVERVIEW_FIELDS` (`job_kinds._load(whole=True)` already uses `.all_fields()`). This plan has no notion of field roles and does not exclude fields itself.
+
+**API endpoints added: none.** This plan adds no HTTP route. The validators and error headers it builds are first attached to endpoints by plan 05.
+
 **Goal:** The pieces every later API plan stands on exist and are pinned by tests: jobs and the API no longer depend on the Flask views, a document has a stable `ETag` / `Last-Modified` and conditional-request checking that surfaces as the standard API error, and a permanent test proves that `revision` and `modified` change on every content mutation (single, bulk and raw bulk writes).
 
-**Architecture:** A new `application/documents.py` holds what the views, the jobs and the API all need (the class registry, `subclass_named`, `load_document`, `deferred_fields`), taken from `blueprints.py` and `job_kinds.py` so that `job_kinds.py` stops importing `blueprints`. A new `application/etag.py` derives a weak validator from `(_id, revision)` and applies `If-Match` / `If-None-Match`; `APIError` gains response headers so that a 412 or a 304 is just an `APIError` rendered by one shared `error_response`. No new endpoint is added in this plan; plan 05 attaches the validators to the document endpoints.
+**Architecture:** A new `application/documents.py` holds what the views, the jobs and the API all need (the class registry, `subclass_named`, `load_document`), taken from `blueprints.py` and `job_kinds.py` so that `job_kinds.py` stops importing `blueprints`. A new `application/etag.py` derives a weak validator from `(_id, revision)` and applies `If-Match` / `If-None-Match`; `APIError` gains response headers so that a 412 or a 304 is just an `APIError` rendered by one shared `error_response`. No new endpoint is added in this plan; plan 05 attaches the validators to the document endpoints.
 
 **Tech Stack:** Python 3.13, Flask 3.1 / werkzeug 3.1, mongoengine, `unittest` (run with pytest), MongoDB at 127.0.0.1:27017.
 
@@ -22,7 +26,7 @@
 
 ## Review Focus
 
-- The refactor must change no behaviour: `job_kinds` kinds and `CollectionViews` deferred-field handling run exactly as before. Pinned by the unchanged job, API and component-page tests in Task 1 step 7, and by Task 4's full run.
+- The refactor must change no behaviour: `job_kinds` kinds and the views run exactly as before (which fields a document loads with is decided by the model's default query, plan 02, and is untouched here). Pinned by the unchanged job, API and component-page tests in Task 1 step 8, by `tests/test_documents.py` (default and `whole` loads), and by Task 4's full run.
 - Only the import closure matters for layering, so the test checks `sys.modules` in a fresh interpreter, not source text. Pinned in `tests/test_layering.py`.
 - A no-op write still increases `revision` (`save()` without a change bumps it). Plan 05 must therefore skip the save when a `PATCH` changes nothing, or its response ETag changes although nothing did. Pinned by `test_save_without_a_change` (Task 3) and `test_changes_when_saved_without_a_change` (Task 2).
 - Tag-only operations (branch, tag, removing a document from a version, deleting a version) must not change `revision`: a client's ETag for a document in `main` stays valid when someone branches `main`. Pinned by `TestTagOnlyChanges` (Task 3).
@@ -33,12 +37,13 @@
 
 | File | Responsibility |
 |------|----------------|
-| `src/bgexplorer/application/documents.py` (new) | `REFERENCED_CLASSES`, `DOCUMENT_CLASSES`, `deferred_fields`, `subclass_named`, `load_document`. |
+| `src/bgexplorer/application/documents.py` (new) | `REFERENCED_CLASSES`, `DOCUMENT_CLASSES`, `subclass_named`, `load_document`. |
 | `src/bgexplorer/application/etag.py` (new) | `document_etag`, `validator_headers`, `add_validators`, `NotModified`, `check_preconditions`. |
 | `src/bgexplorer/application/job_kinds.py` | Imports from `documents` instead of `blueprints`; loses `DOCUMENT_CLASSES` and `_load`. |
-| `src/bgexplorer/application/blueprints.py` | Imports `REFERENCED_CLASSES`, `deferred_fields`, `subclass_named` from `documents`; loses their definitions and `DEFERRED_FIELDS`. |
+| `src/bgexplorer/application/blueprints.py` | Imports `REFERENCED_CLASSES`, `subclass_named` from `documents`; loses their definitions. |
 | `src/bgexplorer/application/api.py` | `APIError.headers`; module-level `error_response`; the blueprint handler uses it. |
 | `tests/test_layering.py` (new) | Import-closure tests. |
+| `tests/test_documents.py` (new) | `load_document`: default query, `whole`, `LookupError`, `subclass_named`. |
 | `tests/test_etag.py` (new) | ETag, validator headers, `check_preconditions`, `error_response`. |
 | `tests/test_modified_tracking.py` (new) | The permanent audit of `revision` / `modified`. |
 
@@ -48,7 +53,7 @@
 
 | Import line today | Verdict |
 |---|---|
-| `from .blueprints import CollectionViews, REFERENCED_CLASSES, subclass_named` | The only line tying `job_kinds` to the views. `CollectionViews` was used only for `CollectionViews.DEFERRED_FIELDS` in `_load`; `REFERENCED_CLASSES` only to build `DOCUMENT_CLASSES`. All three go to `documents.py`. |
+| `from .blueprints import CollectionViews, REFERENCED_CLASSES, subclass_named` | The only line tying `job_kinds` to the views. After plan 02 `CollectionViews` is no longer used in `job_kinds.py` at all (plan 02 removed its one use, in `_load`, and should have dropped the name from this line: if it is still imported, remove it); `REFERENCED_CLASSES` is used only to build `DOCUMENT_CLASSES`. The remaining names go to `documents.py`. |
 | `from .forms import update_object, list_snapshot, edited_rows` | Stays. `forms.py` imports nothing from `application`, so there is no cycle and nothing to move. |
 | `from .api import APIError, update_settings, plan_to_json` | Stays. `api.py` imports only `.jobs` and `.auth`. |
 | `from .jobs import build_url, export_path` | Stays. `application/jobs.py` imports `job_kinds` lazily inside `init_app`, so there is no import-time cycle. |
@@ -69,10 +74,8 @@ After the task, `bgexplorer.application.blueprints` is absent from `sys.modules`
 - Produces (names fixed by the overview):
   - `REFERENCED_CLASSES: tuple[tuple[type, str], ...]` and `DOCUMENT_CLASSES: dict[str, type]`, moved unchanged.
   - `subclass_named(cls, name: str) -> type`, moved unchanged; raises `ValueError` for an unknown name.
-  - `load_document(cls, version: str, objid: str, whole: bool = False)`: the document whose `original_id` is `objid` in `version`; without `whole` the deferred fields are left out; raises `LookupError` with the message the job kinds already used ("No X with id ... in 'v'; it may have been deleted").
-  - `deferred_fields(cls) -> tuple[str, ...]`: the `exclude` arguments for the large fields `cls` has (`'attachments__data'`, `'spectra'`). **Plan 02 replaces the body** so that it derives the tuple from the field roles (`models.roles.fields_with(cls, Role.BULKY)`) and removes `_DEFERRED_FIELDS`; the signature and the return format stay, so callers do not change.
-  - `CollectionViews.deferred_fields` stays an instance attribute (a list) with the same content as before.
-  - Removed: `CollectionViews.DEFERRED_FIELDS`, `job_kinds.DOCUMENT_CLASSES`, `job_kinds._load`, `blueprints.REFERENCED_CLASSES`, `blueprints.subclass_named` (a grep of `src` and `tests` shows nothing else uses them).
+  - `load_document(cls, version: str, objid: str, whole: bool = False)`: the document whose `original_id` is `objid` in `version`; without `whole` it is the class's default query (`cls.select_version(version)`, which already leaves out the heavy fields, plan 02); with `whole=True` the query is `.all_fields()` so the heavy fields are loaded too. It raises `LookupError` with the message the job kinds already used ("No X with id ... in 'v'; it may have been deleted"). Behaviour is the same as plan 02's `job_kinds._load`, which this function replaces.
+  - Removed: `job_kinds.DOCUMENT_CLASSES`, `job_kinds._load`, `blueprints.REFERENCED_CLASSES`, `blueprints.subclass_named` (a grep of `src` and `tests` shows nothing else uses them). Nothing about heavy fields is removed from `blueprints.py` here: plan 02 already did that.
 
 - [ ] **Step 1: Write the failing layering test**
 
@@ -158,18 +161,6 @@ REFERENCED_CLASSES = ((Component, 'component'),
 
 DOCUMENT_CLASSES = {cls.__name__: cls for cls, _ in REFERENCED_CLASSES}
 
-# large fields that are left out of queries unless the caller needs them
-_DEFERRED_FIELDS = ('attachments__data', 'spectra')
-
-
-def deferred_fields(cls) -> tuple:
-    """ The large fields of `cls` that are left out of a query unless the
-    caller asks for them, as `exclude` arguments, e.g. 'attachments__data'
-    """
-    return tuple(f for f in _DEFERRED_FIELDS
-                 if f.split('__')[0] in cls._fields)
-
-
 def subclass_named(cls, name: str):
     """ The subclass of `cls` (or `cls`) with the lowercase class `name`,
     e.g. 'assembly' """
@@ -182,12 +173,13 @@ def subclass_named(cls, name: str):
 
 def load_document(cls, version: str, objid: str, whole: bool = False):
     """ The document `objid` (its `original_id`, as a string) of `cls` in
-    `version`. Like a request that doesn't need them, leave out the large
-    fields unless `whole`. Raises LookupError if there is no such document
+    `version`. The class's default query leaves out the large fields (e.g.
+    attachment data, spectra); with `whole` they are loaded too. Raises
+    LookupError if there is no such document
     """
     queryset = cls.select_version(version)
-    if not whole and (skip := deferred_fields(cls)):
-        queryset = queryset.exclude(*skip)
+    if whole:
+        queryset = queryset.all_fields()
     try:
         return queryset.get(original_id=ObjectId(objid))
     except (cls.DoesNotExist, InvalidId):
@@ -206,10 +198,10 @@ from bson import ObjectId
 from bson.errors import InvalidId
 ```
 
-(b) Replace
+(b) Replace the blueprints import (as plan 02 left it; it may name only `REFERENCED_CLASSES, subclass_named` if plan 02 dropped `CollectionViews`)
 
 ```python
-from .blueprints import CollectionViews, REFERENCED_CLASSES, subclass_named
+from .blueprints import REFERENCED_CLASSES, subclass_named
 ```
 
 with
@@ -218,21 +210,20 @@ with
 from .documents import DOCUMENT_CLASSES, load_document, subclass_named
 ```
 
-(c) Delete this block (between `wrapper`'s end and `def _view_url`):
+(If the line still imports `CollectionViews`, it is unused after plan 02: do not carry it over.)
+
+(c) Delete this block (between `wrapper`'s end and `def _view_url`), which is `_load` as plan 02 left it (default query; `.all_fields()` when `whole`). If plan 02's text differs in wording, delete its `DOCUMENT_CLASSES` and `_load` definitions anyway: `documents.load_document` is the same function.
 
 ```python
 DOCUMENT_CLASSES = {cls.__name__: cls for cls, _ in REFERENCED_CLASSES}
 
 
 def _load(cls, version: str, objid: str, whole: bool = False):
-    """ The document `objid` of `cls` in `version`. Like a request that
-    doesn't need them, leave out the large fields unless `whole` """
+    """ The document `objid` of `cls` in `version`. The default query leaves
+    out the large fields; with `whole` they are loaded too """
     queryset = cls.select_version(version)
-    if not whole:
-        skip = [f for f in CollectionViews.DEFERRED_FIELDS
-                if f.split('__')[0] in cls._fields]
-        if skip:
-            queryset = queryset.exclude(*skip)
+    if whole:
+        queryset = queryset.all_fields()
     try:
         return queryset.get(original_id=ObjectId(objid))
     except (cls.DoesNotExist, InvalidId):
@@ -251,7 +242,7 @@ In `src/bgexplorer/application/blueprints.py`:
 (a) Add the import directly above `from .forms import update_object, list_snapshot, edited_rows`:
 
 ```python
-from .documents import REFERENCED_CLASSES, deferred_fields, subclass_named
+from .documents import REFERENCED_CLASSES, subclass_named
 ```
 
 (b) Delete these definitions (they sit between `get_or_404`'s end and `def form_params`):
@@ -276,31 +267,7 @@ def subclass_named(cls, name: str):
 
 ```
 
-(c) In `class CollectionViews`, delete the class attribute
-
-```python
-    # large fields that are left out of queries unless an endpoint asks for
-    # them with `loads`
-    DEFERRED_FIELDS = ('attachments__data', 'spectra')
-
-```
-
-(d) In `CollectionViews.__init__`, replace
-
-```python
-        self.deferred_fields = [f for f in self.DEFERRED_FIELDS
-                                if f.split('__')[0] in doc_cls._fields]
-```
-
-with
-
-```python
-        # large fields that are left out of queries unless an endpoint asks
-        # for them with `loads`
-        self.deferred_fields = list(deferred_fields(doc_cls))
-```
-
-(e) In the docstring of `loads`, replace "the given DEFERRED_FIELDS." with "the given deferred fields.".
+Nothing else changes in `blueprints.py`: `CollectionViews` no longer has `DEFERRED_FIELDS`, `deferred_fields` or `loads` (plan 02 removed them). Check with `grep -n "DEFERRED_FIELDS\|deferred_fields\|loads(" src/bgexplorer/application/blueprints.py`: no output. If anything is left, plan 02 was not completed; stop and finish it first.
 
 - [ ] **Step 6: Check the imports and the layering test**
 
@@ -310,16 +277,91 @@ Run: `PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_t
 
 Expected: 3 tests pass.
 
-- [ ] **Step 7: Run the tests that cover the moved code**
+- [ ] **Step 7: Pin `load_document`**
+
+Create `tests/test_documents.py`. It checks that the function uses the class's default query and `.all_fields()` for `whole`, without naming any field list of its own:
+
+```python
+import unittest
+from mongoengine import disconnect
+from bgexplorer.application.documents import (DOCUMENT_CLASSES, load_document,
+                                              subclass_named)
+from bgexplorer.models.component import Assembly, Component
+from bgexplorer.models.fields import InlineAttachment
+from bgexplorer.versioning.control import create_version
+from tests.dbutil import connect_test_db
+from tests.test_app import reset_database
+
+
+class TestLoadDocument(unittest.TestCase):
+    def setUp(self):
+        reset_database()
+        connect_test_db()
+        create_version('main')
+        self.doc = Component(name='c1', attachments=[
+            InlineAttachment(filename='a.txt', data=b'hello')]).save()
+        self.objid = str(self.doc.original_id)
+
+    def tearDown(self):
+        disconnect()
+
+    def test_default_query_leaves_out_attachment_data(self):
+        doc = load_document(Component, 'main', self.objid)
+        self.assertEqual(doc.name, 'c1')
+        self.assertEqual(doc.attachments[0].filename, 'a.txt')
+        self.assertFalse(doc.attachments[0].data)
+
+    def test_whole_loads_attachment_data(self):
+        doc = load_document(Component, 'main', self.objid, whole=True)
+        self.assertEqual(doc.attachments[0].data, b'hello')
+
+    def test_subclass_gets_the_same_default_query(self):
+        assembly = Assembly(name='a1', attachments=[
+            InlineAttachment(filename='b.txt', data=b'bye')]).save()
+        objid = str(assembly.original_id)
+        self.assertFalse(
+            load_document(Assembly, 'main', objid).attachments[0].data)
+        self.assertEqual(
+            load_document(Assembly, 'main', objid,
+                          whole=True).attachments[0].data, b'bye')
+
+    def test_unknown_or_malformed_id_raises_lookup_error(self):
+        for objid in ('0' * 24, 'not-an-id'):
+            with self.subTest(objid=objid):
+                with self.assertRaisesRegex(LookupError, "in 'main'"):
+                    load_document(Component, 'main', objid)
+
+    def test_unknown_version_raises_lookup_error(self):
+        with self.assertRaises(LookupError):
+            load_document(Component, 'nope', self.objid)
+
+    def test_registry(self):
+        self.assertEqual(set(DOCUMENT_CLASSES),
+                         {'Component', 'EmissionSpec', 'HitEfficiency',
+                          'ActivatedMaterial'})
+        self.assertIs(subclass_named(Component, 'assembly'), Assembly)
+        with self.assertRaises(ValueError):
+            subclass_named(Component, 'nonsense')
+
+
+if __name__ == '__main__':
+    unittest.main()
+```
+
+Run: `PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_test /home/agent/workspace/.venv/bin/python -m pytest tests/test_documents.py -v`
+
+Expected: 6 tests pass. If `test_default_query_leaves_out_attachment_data` fails because `data` is loaded, plan 02's `HasAttachments` default query does not apply to `select_version`: fix plan 02's class, not this function. (Not run when this plan was written: it needs plan 02's models. Marked unverified.)
+
+- [ ] **Step 8: Run the tests that cover the moved code**
 
 Run: `PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_test /home/agent/workspace/.venv/bin/python -m pytest tests/test_jobs_edits.py tests/test_jobs_api.py tests/test_api_versions.py tests/test_import_document.py tests/test_app_components.py -q`
 
-Expected: all pass (83 tests, about 2 minutes; unchanged from before the refactor).
+Expected: all pass (about 2 minutes; same count as before the refactor).
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 9: Commit**
 
 ```bash
-git add src/bgexplorer/application/documents.py src/bgexplorer/application/job_kinds.py src/bgexplorer/application/blueprints.py tests/test_layering.py
+git add src/bgexplorer/application/documents.py src/bgexplorer/application/job_kinds.py src/bgexplorer/application/blueprints.py tests/test_layering.py tests/test_documents.py
 git commit -m "Move document registry and loading out of the views so jobs do not import blueprints"
 ```
 
@@ -1026,7 +1068,7 @@ git commit -m "Pin that every content mutation bumps revision and modified"
 
 - [ ] **Step 1: No stale references**
 
-Run: `grep -rn "DEFERRED_FIELDS\|_load(\|from .blueprints import" src/bgexplorer/application/job_kinds.py src/bgexplorer/application/documents.py src/bgexplorer/application/etag.py; grep -rn "DEFERRED_FIELDS" src tests`
+Run: `grep -rn "_load(\|from .blueprints import" src/bgexplorer/application/job_kinds.py src/bgexplorer/application/documents.py src/bgexplorer/application/etag.py; grep -rn "DEFERRED_FIELDS\|deferred_fields" src tests`
 
 Expected: no output.
 
@@ -1040,11 +1082,12 @@ Expected: no output.
 
 Run: `PYTHONPATH=src BGEXPLORER_TEST_MONGODB_URI=mongodb://127.0.0.1:27017/bgx_test /home/agent/workspace/.venv/bin/python -m pytest tests -q -p no:cacheprovider`
 
-Expected: everything passes (about 14 minutes). Any failure that mentions `blueprints`, `job_kinds`, `DEFERRED_FIELDS` or `APIError` is a refactor regression: fix it, do not edit the test.
+Expected: everything passes (about 14 minutes). Any failure that mentions `blueprints`, `job_kinds`, `documents`, `load_document` or `APIError` is a refactor regression: fix it, do not edit the test.
 
 - [ ] **Step 4: Hand-offs written down**
 
 These are for the plans that follow, no action here:
-- Plan 02 replaces the body of `documents.deferred_fields` (keeping its signature) and deletes `_DEFERRED_FIELDS`.
+- This plan adds no endpoint. `documents.py` has no field list: which fields a document loads with is its class's default query (plan 02); a caller that needs the heavy fields passes `whole=True` or calls `.all_fields()` itself.
 - Plan 05 uses `check_preconditions(doc, flask.request)` before every read and write of a document and `add_validators(response, doc)` on every document response; its `PATCH` must skip `save()` when nothing changed; it must test 304 and 412 over HTTP (plan 03 tests the pieces with a request context, because no document endpoint exists yet).
 - Plan 04 should call `load_document` from `application/documents.py` for any new job kind that loads a document.
+- Plan 05 builds `COLLECTIONS` on top of `documents.DOCUMENT_CLASSES` / `subclass_named` and loads single documents with `load_document`; its field selection (`fields_query`) switches to `.all_fields().only(...)` itself when a requested field is excluded by default.
