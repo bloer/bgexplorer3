@@ -19,6 +19,10 @@ from pymongo.errors import PyMongoError
 TEST_MONGODB_URI = os.environ.get(
     'BGEXPLORER_TEST_MONGODB_URI',
     'mongodb://127.0.0.1:27017/bgexplorer3_unittest')
+if bool(os.environ.get('BGEXPLORER_TEST_DBURI_APPENDWORKER', False)):
+    WORKER = os.environ.get('PYTEST_XDIST_WORKER', '')
+    if WORKER:
+        TEST_MONGODB_URI = f'{TEST_MONGODB_URI}_{WORKER}'
 REQUIRE_DB = bool(os.environ.get('BGEXPLORER_TEST_REQUIRE_DB'))
 
 # only wait for the server timeout once per test run
