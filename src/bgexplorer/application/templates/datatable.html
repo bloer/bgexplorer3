@@ -94,6 +94,17 @@
     if (_bar) {
         var _csrf = "{{ csrf_token() }}";
         var _base = window.location.pathname.replace(/\/$/, '');
+        async function _bulk(action) {
+            var response = await fetch(_base + '/bulk/' + action, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'X-CSRFToken': _csrf},
+                body: JSON.stringify({ids: [..._selected], next: location.pathname + location.search})
+            });
+            var reply = await response.json().catch(function() { return {}; });
+            if (response.status === 202 && reply.wait) { location.href = reply.wait; return; }
+            if (!response.ok && !reply.error) { alert('The request failed (' + response.status + ')'); }
+            location.reload();   // the outcome, and any failures, are flashed
+        }
         document.addEventListener('change', function(e) {
             if (e.target.classList.contains('select-all') && _table) {
                 var checked = e.target.checked;
@@ -109,13 +120,9 @@
         });
         document.getElementById('bulk-delete-confirm').addEventListener('click', async function() {
             _deleteModal.hide();
-            await fetch(_base + '/bulk/delete', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': _csrf}, body: JSON.stringify({ids: [..._selected]})});
-            location.reload();
+            await _bulk('delete');
         });
-        document.getElementById('bulk-clone').addEventListener('click', async function() {
-            await fetch(_base + '/bulk/clone', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': _csrf}, body: JSON.stringify({ids: [..._selected]})});
-            location.reload();
-        });
+        document.getElementById('bulk-clone').addEventListener('click', function() { return _bulk('clone'); });
         document.getElementById('bulk-export').addEventListener('click', function() {
             var quote = function(text) { return '"' + text.replace(/"/g, '""') + '"'; };
             var headers = Array.from(document.querySelectorAll('table.datatable thead th')).slice(1).map(function(th) { return quote(th.textContent.trim()); }).join(',');

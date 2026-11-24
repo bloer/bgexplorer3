@@ -10,7 +10,9 @@ import functools
 import logging
 import os
 from typing import Optional
+from bson.errors import InvalidId
 from mongoengine import ValidationError
+from pint.errors import PintError
 from werkzeug.datastructures import MultiDict
 from .. import jobs
 from ..models import signals
@@ -218,6 +220,79 @@ def clone_document(params):
             'redirect': build_url(f'{cls.__name__.lower()}.edit',
                                   objid=str(copy.original_id),
                                   active_version=version)}
+
+
+ITEM_ERRORS = (LookupError, InvalidId, ValueError, PermissionError,
+               ValidationError, PintError)
+
+
+def run_items(version: str, ids: list, action, stage: str) -> list:
+    """ Call `action(objid)` for each of `ids` and return the result of each
+    item. `action` returns the item's url or None, and raises for a failure.
+    A version that is locked makes the whole job retry, but only while no
+    item has been done, because a retry starts again from the first """
+    check_writable(version)
+    total = len(ids)
+    jobs.progress(0, total, stage=stage)
+    results = []
+    for n, objid in enumerate(ids, 1):
+        jobs.check_cancelled()
+        try:
+            results.append(item_ok(objid, action(objid)))
+        except VersionLockedError as e:
+            if not any(r['ok'] for r in results):
+                raise
+            results.append(item_failed(objid, error_text(e)))
+        except ITEM_ERRORS as e:
+            results.append(item_failed(objid, error_text(e)))
+        except Exception as e:
+            log.exception("%s failed for %s", stage, objid)
+            results.append(item_failed(objid, f"Unexpected error: {e}"))
+        jobs.progress(n, total)
+    return results
+
+
+def _delete_one(doc) -> None:
+    doc.delete()
+
+
+def _clone_one(doc):
+    copy = doc.clone()
+    if hasattr(copy, 'name'):
+        copy.name = f"{doc.name} (copy)"
+    copy.save()
+    return copy
+
+
+@jobs.job_kind('bulk_delete', label='Deleting documents', **EDIT)
+@reported
+def bulk_delete(params):
+    """ `params`: cls, version, ids (original ids). Removes each from the
+    version, as `delete_document` does for one """
+    version = params['version']
+    cls = DOCUMENT_CLASSES[params['cls']]
+
+    def delete(objid):
+        _delete_one(load_document(cls, version, objid))
+    results = run_items(version, params['ids'], delete, 'deleting')
+    return summarise(results, messages=report_messages(
+        'delete', 'Deleted', results, 'document'))
+
+
+@jobs.job_kind('bulk_clone', label='Copying documents', **EDIT)
+@reported
+def bulk_clone(params):
+    """ `params`: cls, version, ids. Each copy is named like the original
+    with " (copy)" and is in the same version """
+    version = params['version']
+    cls = DOCUMENT_CLASSES[params['cls']]
+
+    def clone(objid):
+        copy = _clone_one(load_document(cls, version, objid, whole=True))
+        return _view_url(cls, version, copy)
+    results = run_items(version, params['ids'], clone, 'copying')
+    return summarise(results, messages=report_messages(
+        'clone', 'Cloned', results, 'document'))
 
 
 @jobs.job_kind('save_settings', label='Saving version settings', **EDIT)

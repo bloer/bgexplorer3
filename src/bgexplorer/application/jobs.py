@@ -230,6 +230,31 @@ def submit_and_redirect(kind: str, params: dict, scope: Optional[str],
     return waiting_page(job, target)
 
 
+def submit_for_json(kind: str, params: dict, scope: Optional[str]
+                    ) -> flask.Response:
+    """ `submit_and_redirect` for the JSON endpoints that the pages call with
+    fetch. If the job ends within the grace period: 200 and its result, and
+    its messages are flashed for the page that the script reloads. If it
+    fails: the error, with the job's status, also flashed. If it is still
+    going: 202 and the status page, which takes the user on to the `next` of
+    the request body """
+    body = flask.request.get_json(silent=True) or {}
+    job = submit_and_wait(kind, params, scope)
+    if job.status == 'succeeded':
+        flash_result(job)
+        return flask.jsonify(job.result)
+    if job.status in models.FINISHED:
+        text = failure_text(job)
+        flask.flash(text, 'danger')
+        status = (job.result or {}).get('status', 500)
+        return flask.jsonify(error=text), (status if job.status == 'failed'
+                                           and 400 <= status < 600 else 409)
+    target = safe_next(body.get('next')) or '/'
+    return flask.jsonify(
+        job=str(job.id),
+        wait=flask.url_for('jobs.status', job_id=job.id, next=target)), 202
+
+
 def waiting_page(job: models.Job, target: str) -> flask.Response:
     """ Send the user to watch `job`, and on to `target` when it is done """
     return flask.redirect(flask.url_for('jobs.status', job_id=job.id,

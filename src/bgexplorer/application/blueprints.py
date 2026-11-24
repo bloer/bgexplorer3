@@ -84,6 +84,14 @@ def get_or_404(queryset, objid):
         flask.abort(404, f"No {queryset._document._class_name} with id {objid}")
 
 
+def request_ids() -> list:
+    """ The `ids` list of a JSON body, or a 400 """
+    ids = (flask.request.get_json(silent=True) or {}).get('ids')
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        flask.abort(400, "ids must be a list of document ids")
+    return ids
+
+
 def form_params(form) -> dict:
     """ A submitted form as JSON, for a job: {field: [values]} """
     return {key: form.getlist(key) for key in form}
@@ -463,29 +471,21 @@ class CollectionViews(flask.Blueprint):
 
         @self.post('/bulk/delete')
         def bulk_delete():
-            check_writable(flask.g.active_version)
-            ids = flask.request.json.get('ids', [])
-            for objid in ids:
-                try:
-                    self.queryset.get_or_404(objid).delete()
-                except Exception:
-                    pass
-            return flask.jsonify(deleted=len(ids))
+            appjobs.reject_read_only(flask.g.active_version)
+            return appjobs.submit_for_json(
+                'bulk_delete',
+                {'cls': self.doc_cls.__name__,
+                 'version': flask.g.active_version, 'ids': request_ids()},
+                flask.g.active_version)
 
         @self.post('/bulk/clone')
         def bulk_clone():
-            check_writable(flask.g.active_version)
-            ids = flask.request.json.get('ids', [])
-            for objid in ids:
-                try:
-                    obj = self.queryset.all_fields().get_or_404(objid)
-                    copy = obj.clone()
-                    if hasattr(copy, 'name'):
-                        copy.name = f"{obj.name} (copy)"
-                    copy.save()
-                except Exception:
-                    pass
-            return flask.jsonify(cloned=len(ids))
+            appjobs.reject_read_only(flask.g.active_version)
+            return appjobs.submit_for_json(
+                'bulk_clone',
+                {'cls': self.doc_cls.__name__,
+                 'version': flask.g.active_version, 'ids': request_ids()},
+                flask.g.active_version)
 
         @self.route('/import', methods=['GET', 'POST'])
         def import_():
