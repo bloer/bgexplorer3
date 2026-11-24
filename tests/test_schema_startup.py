@@ -2,6 +2,7 @@
 data needs a migration or is newer than the code. It never migrates.
 """
 import ast
+import contextlib
 import os
 import pathlib
 import unittest
@@ -12,13 +13,16 @@ import pymongo
 
 from bgexplorer.application.app import create_app
 from bgexplorer.models import schema
-from bgexplorer.models.schema import (
-    SCHEMA_VERSION, MigrationPendingError, SchemaTooNewError)
+from bgexplorer.models.schema import MigrationPendingError, SchemaTooNewError
 from tests.dbutil import TEST_MONGODB_URI, check_test_db
 from tests.test_app import reset_database
 
 
 class TestSchemaAtStart(unittest.TestCase):
+    """ The schema is the one before any migration, with none registered
+    (`self.isolation.close()` restores the real ones), so that these tests
+    don't depend on what the real migrations do
+    """
     config = {'MONGODB_URI': TEST_MONGODB_URI, 'TESTING': True,
               'LOGIN_DISABLED': True, 'WTF_CSRF_ENABLED': False}
 
@@ -32,6 +36,13 @@ class TestSchemaAtStart(unittest.TestCase):
         client = pymongo.MongoClient(TEST_MONGODB_URI)
         self.addCleanup(client.close)
         self.db = client.get_default_database()
+        self.isolation = contextlib.ExitStack()
+        self.addCleanup(self.isolation.close)
+        self.isolation.enter_context(
+            mock.patch.dict(schema._migrations, {}, clear=True))
+        self.isolation.enter_context(
+            mock.patch.object(schema, 'SCHEMA_VERSION',
+                              schema.BASELINE_VERSION))
 
     def make_old_database(self):
         self.db['user'].insert_one({'name': 'someone'})
@@ -45,7 +56,7 @@ class TestSchemaAtStart(unittest.TestCase):
     def test_new_database_is_marked_current_with_indexes(self):
         create_app(config=self.config)
         self.assertEqual(self.db['version_info'].find_one()['version'],
-                         SCHEMA_VERSION)
+                         schema.SCHEMA_VERSION)
         self.assertIn('slot_1', self.db['jobs'].index_information())
 
     def test_old_database_is_taken_as_the_baseline_and_loses_stale_indexes(
@@ -76,10 +87,10 @@ class TestSchemaAtStart(unittest.TestCase):
     def test_refuses_to_start_on_a_newer_database(self):
         self.make_old_database()
         self.db['version_info'].insert_one(
-            {'_id': 'schema', 'version': SCHEMA_VERSION + 1, 'lock': None})
+            {'_id': 'schema', 'version': schema.SCHEMA_VERSION + 1, 'lock': None})
         before = self.collections_and_indexes()
         with self.assertRaisesRegex(SchemaTooNewError,
-                                    f'version {SCHEMA_VERSION + 1}'):
+                                    f'version {schema.SCHEMA_VERSION + 1}'):
             create_app(config=self.config)
         self.assertEqual(self.collections_and_indexes(), before)
 
@@ -99,6 +110,15 @@ class TestSchemaAtStart(unittest.TestCase):
         self.assertEqual(ran, [])
         self.assertEqual(self.collections_and_indexes(), before)
         self.assertNotIn('version_info', self.db.list_collection_names())
+
+    def test_the_real_migrations_are_pending_on_an_unversioned_database(self):
+        self.make_old_database()
+        self.isolation.close()
+        before = self.collections_and_indexes()
+        with self.assertRaisesRegex(MigrationPendingError,
+                                    'bgexplorer-schema upgrade'):
+            create_app(config=self.config)
+        self.assertEqual(self.collections_and_indexes(), before)
 
     def test_starts_after_the_migration_was_run(self):
         self.make_old_database()

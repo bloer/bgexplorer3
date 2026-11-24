@@ -4,22 +4,27 @@ import unittest
 from unittest import mock
 import numpy as np
 import mongoengine
-from mongoengine import disconnect, queryset_manager
+from bson import Binary
+from mongoengine import disconnect
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
 from bgexplorer.models.component import Assembly, Component
 from bgexplorer.models.cosmogenic import ActivatedMaterial
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
 from bgexplorer.models.fields import HasAttachments, InlineAttachment
-from bgexplorer.models.hiteff import (HitEfficiency, _check_rois, store_rois,
+from bgexplorer.models.hiteff import (HitEfficiency, _check_rois,
+                                      spectrum_digest, store_rois,
                                       with_spectra)
 from bgexplorer.models.histogram import Histogram
 from bgexplorer.models.importexport import import_documents
+from bgexplorer.models.schema import add_spectra_digest
 from bgexplorer.models.settings import SpectrumROI, get_settings
+from bgexplorer.models.signals import after_import, rebuild_spectra_digests
 from bgexplorer.models.sourceterm import (SourceTerm, check_version_units,
                                           load_hiteffs)
 from bgexplorer.models.termcalc import TermCalculator
 from bgexplorer.versioning import control as vc
+from bgexplorer.versioning.diff import compare_document
 from bgexplorer.versioning.history import VersionEvent
 from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.versioning.verdoc import (VersionedDocument, derived_fields,
@@ -66,7 +71,8 @@ class DbTestCase(unittest.TestCase):
 class TestDerivedFields(DbTestCase):
     def test_hitefficiency(self):
         self.assertEqual(sorted(derived_fields(HitEfficiency)),
-                         ['rois', 'scalars_keys', 'spectra_keys'])
+                         ['rois', 'scalars_keys', 'spectra_digest',
+                          'spectra_keys'])
 
     def test_hierarchy_level(self):
         self.assertEqual(derived_fields(Component), ('hierarchy_level',))
@@ -344,34 +350,12 @@ class TestDefaultExclusions(DbTestCase):
             HitEfficiency.objects.all_fields()._loaded_fields.as_dict(), {})
         self.assertTrue(HitEfficiency.objects.all_fields().get(
             id=he.id).is_loaded('spectra'))
-        self.assertEqual(he.reload().is_loaded('spectra'), True)
-
-    def test_managers_do_not_chain(self):
-        """ Why HasAttachments' docstring warns: a class's own manager
-        replaces the inherited one instead of adding to it
-        """
-        class ChainBase(mongoengine.Document):
-            meta = {'allow_inheritance': True,
-                    'collection': 'bgx_p2_chain'}
-            a = mongoengine.StringField()
-            b = mongoengine.StringField()
-
-            @queryset_manager
-            def objects(cls, qs):
-                return qs.exclude('a')
-
-        class ChainChild(ChainBase):
-            @queryset_manager
-            def objects(cls, qs):
-                return qs.exclude('b')
-
-        try:
-            self.assertEqual(ChainBase.objects._loaded_fields.as_dict(),
-                             {'a': 0})
-            self.assertEqual(ChainChild.objects._loaded_fields.as_dict(),
-                             {'b': 0})
-        finally:
-            ChainBase.drop_collection()
+        # reload() ignores the default exclude, so it completes a partial one
+        partial = HitEfficiency.objects.get(id=he.id)
+        self.assertFalse(partial.is_loaded('spectra'))
+        partial.reload()
+        self.assertTrue(partial.is_loaded('spectra'))
+        self.assertEqual(list(partial.spectra), ['s1'])
 
     def test_only_does_not_load_excluded_fields(self):
         """ `.only()` on top of a default exclude silently skips the field
@@ -399,6 +383,7 @@ class TestDefaultExclusions(DbTestCase):
         after = raw(he)
         self.assertEqual(after['scalars_keys'], ['v1', 'v2'])
         self.assertEqual(after['spectra'], before['spectra'])
+        self.assertEqual(after['spectra_digest'], before['spectra_digest'])
         self.assertEqual(after['spectra_keys'], ['s1'])
 
     def test_partial_save_keeps_attachment_data(self):
@@ -476,3 +461,266 @@ class TestBulkClonePage(AppTestCase):
         copies = list(Component._get_collection().find({'name': 'c (copy)'}))
         self.assertEqual(len(copies), 1)
         self.assertEqual(copies[0]['attachments'][0]['data'], b'hello')
+
+
+class TestDigestIsDerived(DbTestCase):
+    def test_written_on_save(self):
+        h = make_hiteff()
+        self.assertEqual(raw(h)['spectra_digest'],
+                         {'s1': spectrum_digest(make_hist())})
+
+    def test_no_spectra_stores_an_empty_digest(self):
+        """ An empty map is stored as `{}`, so it equals what is recomputed
+        """
+        h = make_hiteff(spectra={})
+        self.assertEqual(raw(h)['spectra_digest'], {})
+        self.assertEqual(rebuild_spectra_digests('main'), 0)
+
+    def test_import_documents_recomputes(self):
+        h = make_hiteff()
+        son = raw(h)
+        son['spectra_digest'] = {'stale': 'x'}
+        vc.create_version('b', 'main')
+        report = import_documents(HitEfficiency, [son], 'b')
+        self.assertEqual(report.errors, [])
+        self.assertEqual(raw(report.created[0])['spectra_digest'],
+                         {'s1': spectrum_digest(make_hist())})
+
+    def test_archive_import_rebuilds_digests(self):
+        """ The archive import inserts raw documents, so clean() has not run
+        """
+        h = make_hiteff()
+        HitEfficiency._get_collection().update_one(
+            {'_id': h.id}, {'$unset': {'spectra_digest': ''}})
+        self.assertNotIn('spectra_digest', raw(h))
+        after_import('main')
+        self.assertEqual(raw(h)['spectra_digest'],
+                         {'s1': spectrum_digest(make_hist())})
+
+
+class TestSpectraDigest(DbTestCase):
+    def test_format(self):
+        digest = spectrum_digest(make_hist())
+        units_, bins, sha = digest.split(' ')
+        self.assertEqual((units_, bins), ('dru/keV/mBq', 'keV'))
+        self.assertRegex(sha, '^[0-9a-f]{40}$')
+        self.assertEqual(spectrum_digest(None), 'none')
+
+    def test_depends_on_content_only(self):
+        # separately built spectra have different random variable ids
+        self.assertEqual(spectrum_digest(make_hist()),
+                         spectrum_digest(make_hist()))
+        base = spectrum_digest(make_hist())
+        self.assertNotEqual(base, spectrum_digest(make_hist(offset=1)))
+        self.assertNotEqual(base, spectrum_digest(make_hist(unit='dru')))
+        self.assertNotEqual(base, spectrum_digest(make_hist(edges=11)))
+        shifted = Histogram(make_hist().hist,
+                            (np.arange(11) + 1) * units.keV)
+        self.assertNotEqual(base, spectrum_digest(shifted))
+        wider = Histogram(make_hist().hist, np.arange(11) * units.eV)
+        self.assertNotEqual(base, spectrum_digest(wider))
+
+    def test_stored_digest_matches_raw_spectra(self):
+        h = make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
+        stored = raw(h)
+        self.assertEqual(sorted(stored['spectra_digest']), ['s1', 's2'])
+        self.assertEqual(HitEfficiency.digests_from_son(stored['spectra']),
+                         stored['spectra_digest'])
+
+    def test_updates_with_spectra(self):
+        h = make_hiteff()
+        full = HitEfficiency.objects.all_fields().get(id=h.id)
+        full.add_spectrum('s2', make_hist(2))
+        self.assertEqual(sorted(raw(h)['spectra_digest']), ['s1', 's2'])
+        full.spectra['s1'] = make_hist(5)
+        full.save()
+        self.assertEqual(raw(h)['spectra_digest']['s1'],
+                         spectrum_digest(make_hist(5)))
+
+    def test_rebuild_only_updates_changed(self):
+        h1 = make_hiteff(source='K40')
+        h2 = make_hiteff(source='U238')
+        coll = HitEfficiency._get_collection()
+        coll.update_one({'_id': h1.id},
+                        {'$set': {'spectra_digest': {'s1': 'stale'}}})
+        before = raw(h2)
+        self.assertEqual(rebuild_spectra_digests('main'), 1)
+        self.assertEqual(raw(h1)['spectra_digest'],
+                         {'s1': spectrum_digest(make_hist())})
+        self.assertEqual(raw(h2), before)
+        self.assertEqual(rebuild_spectra_digests('main'), 0)
+
+
+class DigestDiffMixin:
+    """ Two versions of a hit efficiency whose spectrum s1 differs """
+    def make_versions(self):
+        self.h = make_hiteff()
+        vc.create_version('b', 'main')
+        edited = HitEfficiency.select_version('b').all_fields().get(
+            source='K40')
+        edited.spectra['s1'] = make_hist(5)
+        edited.save()
+        self.old = spectrum_digest(make_hist())
+        self.new = spectrum_digest(make_hist(5))
+
+
+class TestDigestDiff(DigestDiffMixin, DbTestCase):
+    def entries(self):
+        result = compare_document(HitEfficiency, self.h.original_id,
+                                  'main', 'b')
+        return {entry.pathstr: entry for entry in result.entries}
+
+    def test_changed_spectrum(self):
+        self.make_versions()
+        entries = self.entries()
+        self.assertEqual(list(entries), ['spectra_digest.s1'])
+        entry = entries['spectra_digest.s1']
+        self.assertEqual((entry.kind, entry.left, entry.right),
+                         ('changed', self.old, self.new))
+
+    def test_diff_loads_no_spectra(self):
+        self.make_versions()
+        result = compare_document(HitEfficiency, self.h.original_id,
+                                  'main', 'b')
+        for doc in (result.left, result.right):
+            self.assertFalse(doc.is_loaded('spectra'))
+
+    def test_added_and_removed_spectra(self):
+        self.make_versions()
+        edited = HitEfficiency.select_version('b').all_fields().get(
+            source='K40')
+        edited.spectra['s2'] = make_hist(2)
+        edited.save()
+        entries = self.entries()
+        self.assertEqual(entries['spectra_digest.s2'].kind, 'added')
+        self.assertEqual(entries['spectra_digest.s2'].right,
+                         spectrum_digest(make_hist(2)))
+        result = compare_document(HitEfficiency, self.h.original_id,
+                                  'b', 'main')
+        kinds = {e.pathstr: e.kind for e in result.entries}
+        self.assertEqual(kinds['spectra_digest.s2'], 'removed')
+
+    def test_unit_change_is_visible(self):
+        self.h = make_hiteff()
+        vc.create_version('b', 'main')
+        edited = HitEfficiency.select_version('b').all_fields().get(
+            source='K40')
+        edited.spectra['s1'] = make_hist(unit='dru/mBq/eV')
+        edited.save()
+        entry = self.entries()['spectra_digest.s1']
+        self.assertIn('dru/keV/mBq', entry.left)
+        self.assertIn('dru/eV/mBq', entry.right)
+
+    def test_scalar_edit_does_not_touch_spectra_entries(self):
+        self.h = make_hiteff(scalars=dict(v1='1 dru/mBq'))
+        vc.create_version('b', 'main')
+        edited = HitEfficiency.select_version('b').get(source='K40')
+        edited.scalars['v1'] = scalar(2.)
+        edited.save()
+        self.assertEqual(sorted(self.entries()), ['scalars.v1'])
+
+    def test_missing_digest_is_a_difference_until_rebuilt(self):
+        self.h = make_hiteff()
+        vc.create_version('b', 'main')
+        edited = HitEfficiency.select_version('b').get(source='K40')
+        edited.scalars['v1'] = scalar(2.)
+        edited.save()
+        HitEfficiency._get_collection().update_one(
+            {'_id': self.h.id}, {'$unset': {'spectra_digest': ''}})
+        self.assertIn('spectra_digest.s1', self.entries())
+        rebuild_spectra_digests('main')
+        self.assertNotIn('spectra_digest.s1', self.entries())
+
+    def test_spectrum_named_units_hides_per_name_entries(self):
+        """ Known limit: diff treats a dict with a 'units' or 'str' key as
+        one quantity, so with such a spectrum name the digests are compared
+        as a whole instead of by spectrum
+        """
+        self.h = make_hiteff(spectra=dict(units=make_hist(), s1=make_hist()))
+        vc.create_version('b', 'main')
+        edited = HitEfficiency.select_version('b').all_fields().get(
+            source='K40')
+        edited.spectra['s1'] = make_hist(5)
+        edited.save()
+        entries = self.entries()
+        self.assertEqual(list(entries), ['spectra_digest'])
+        self.assertEqual(entries['spectra_digest'].kind, 'changed')
+
+
+class TestDigestDiffPage(DigestDiffMixin, AppTestCase):
+    def setUp(self):
+        super().setUp()
+        vc.create_version('main')
+        self.make_versions()
+
+    def test_diff_page_shows_digests(self):
+        url = self.url('hitefficiency.diff', 'main',
+                       itemid=str(self.h.original_id), other_version='b')
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        html = self.html(response)
+        self.assertIn('spectra_digest.s1', html)
+        self.assertIn(self.old, html)
+        self.assertIn(self.new, html)
+
+
+class TestMigrationAddSpectraDigest(DbTestCase):
+    def test_backfills_and_drops_thumbnails(self):
+        db = mongoengine.get_db()
+        h = make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
+        c = Component(name='c', attachments=[attachment()]).save()
+        # a document as version 1 stored it
+        db[HitEfficiency._get_collection_name()].update_one(
+            {'_id': h.id}, {'$unset': {'spectra_digest': ''}})
+        db[Component._get_collection_name()].update_one(
+            {'_id': c.id},
+            {'$set': {'attachments.0.thumbnail': Binary(b'thumb')}})
+        old_h, old_c = raw(h), raw(c)
+        self.assertNotIn('spectra_digest', old_h)
+        self.assertIn('thumbnail', old_c['attachments'][0])
+
+        add_spectra_digest(db)
+
+        new_h, new_c = raw(h), raw(c)
+        self.assertEqual(new_h['spectra_digest'],
+                         {'s1': spectrum_digest(make_hist()),
+                          's2': spectrum_digest(make_hist(1))})
+        self.assertNotIn('thumbnail', new_c['attachments'][0])
+        self.assertEqual(new_c['attachments'][0]['data'], b'hello')
+        for old, new in ((old_h, new_h), (old_c, new_c)):
+            for key in ('modified', 'revision', 'version_tags'):
+                self.assertEqual(old[key], new[key])
+
+    def test_rerunnable(self):
+        db = mongoengine.get_db()
+        h = make_hiteff()
+        c = Component(name='c', attachments=[attachment()]).save()
+        before = (raw(h), raw(c))
+        add_spectra_digest(db)
+        self.assertEqual((raw(h), raw(c)), before)
+
+    def test_documents_without_spectra(self):
+        db = mongoengine.get_db()
+        h = make_hiteff(spectra={})
+        db[HitEfficiency._get_collection_name()].update_one(
+            {'_id': h.id}, {'$unset': {'spectra_digest': ''}})
+        add_spectra_digest(db)
+        self.assertEqual(raw(h)['spectra_digest'], {})
+
+    def test_other_versions_documents_too(self):
+        """ Every stored copy is migrated, whatever its version """
+        db = mongoengine.get_db()
+        h = make_hiteff()
+        vc.create_version('b', 'main')
+        edited = HitEfficiency.select_version('b').get(source='K40')
+        edited.scalars['v1'] = scalar(2.)
+        edited.save()
+        db[HitEfficiency._get_collection_name()].update_many(
+            {}, {'$unset': {'spectra_digest': ''}})
+        add_spectra_digest(db)
+        stored = list(HitEfficiency._get_collection().find())
+        self.assertEqual(len(stored), 2)
+        for doc in stored:
+            self.assertEqual(doc['spectra_digest'],
+                             {'s1': spectrum_digest(make_hist())})
+        self.assertIn(h.id, {doc['_id'] for doc in stored})

@@ -6,17 +6,35 @@ from mongoengine import queryset_manager, signals
 from pymongo import UpdateOne
 from .. import jobs
 from ..versioning.verdoc import DynamicVersionedDocument, check_writable
-from .fields import QuantityField, UncertainQuantityField, HistogramField
+from .fields import (QuantityField, UncertainQuantityField, HistogramField,
+                     utostr)
 from .common import units as unitreg
 from .histogram import Histogram
 from . import settings
 from enum import Enum
 import datetime
+import hashlib
 import logging
+import numpy as np
 log = logging.getLogger(__name__)
 
 
 dbalias = "hiteffdb"
+
+
+def spectrum_digest(hist) -> str:
+    """ `"<units> <binsunit> <sha1>"` of a spectrum, or 'none'. The hash
+    covers the values, uncertainties and bin edges (not the random
+    variable ids)
+    """
+    if hist is None:
+        return 'none'
+    sha = hashlib.sha1()
+    for array in (hist.hist.m.mode, hist.hist.m.s0, hist.hist.m.s1,
+                  hist.bin_edges.m):
+        sha.update(np.ascontiguousarray(array, dtype='<f8').tobytes())
+    return (f'{utostr(hist.hist.u)} {utostr(hist.bin_edges.u)} '
+            f'{sha.hexdigest()}')
 
 
 class NormMultiplier(Enum):
@@ -126,6 +144,9 @@ class HitEfficiency(DynamicVersionedDocument):
     # for internal use
     scalars_keys = ListField(StringField(), derived=True)
     spectra_keys = ListField(StringField(), derived=True)
+    # `spectrum_digest` of each spectrum, so versions can be compared
+    # without loading the spectra
+    spectra_digest = MapField(StringField(), derived=True)
 
     meta = {
         'indexes': ['location', 'source', 'version', 'date',
@@ -175,6 +196,16 @@ class HitEfficiency(DynamicVersionedDocument):
             self.scalars_keys = list(self.scalars)
         if self.is_loaded('spectra'):
             self.spectra_keys = list(self.spectra)
+            self.spectra_digest = {key: spectrum_digest(value)
+                                   for key, value in self.spectra.items()}
+
+    @classmethod
+    def digests_from_son(cls, spectra_son: dict) -> dict:
+        """ `spectra_digest` of the stored (raw) `spectra` of a document """
+        field = cls._fields['spectra'].field
+        return {name: spectrum_digest(None if value is None
+                                      else field.to_python(value))
+                for name, value in spectra_son.items()}
 
     def __str__(self):
         return f"{self.source} - {self.location}"

@@ -9,7 +9,7 @@ from mongoengine import Document, StringField
 
 from bgexplorer.models import schema
 from bgexplorer.models.schema import (
-    BASELINE_VERSION, SCHEMA_VERSION, MigrationPendingError, SchemaError,
+    BASELINE_VERSION, MigrationPendingError, SchemaError,
     SchemaTooNewError, check_schema, declared_indexes, ensure_schema,
     owned_classes, require_current_schema, upgrade_schema)
 from tests.dbutil import check_test_db, connect_test_db
@@ -27,8 +27,14 @@ def _info(db):
 
 class SchemaTestCase(unittest.TestCase):
     """ An empty database, connected to mongoengine, with `self.db` for
-    changing it behind the models' backs
+    changing it behind the models' backs.
+
+    The schema is the one before any migration, with none registered, so that
+    the tests of the machinery don't depend on what the real migrations do.
+    `TestRealMigrations` sets `isolate_registry` to False.
     """
+    isolate_registry = True
+
     @classmethod
     def setUpClass(cls):
         check_test_db()
@@ -39,6 +45,13 @@ class SchemaTestCase(unittest.TestCase):
         self.db = mongoengine.get_db()
         self.db.client.drop_database(self.db.name)
         self.calls = []
+        if self.isolate_registry:
+            for patch in (
+                    mock.patch.dict(schema._migrations, {}, clear=True),
+                    mock.patch.object(schema, 'SCHEMA_VERSION',
+                                      BASELINE_VERSION)):
+                patch.start()
+                self.addCleanup(patch.stop)
 
     def make_old_database(self):
         """ What a database from before `version_info` looks like: data, and
@@ -193,9 +206,9 @@ class TestSchemaVersion(SchemaTestCase):
         report = ensure_schema()
         self.assertTrue(report.fresh)
         self.assertIsNone(report.found)
-        self.assertEqual(report.version, SCHEMA_VERSION)
+        self.assertEqual(report.version, schema.SCHEMA_VERSION)
         self.assertEqual(report.migrations, [])
-        self.assertEqual(_info(self.db)['version'], SCHEMA_VERSION)
+        self.assertEqual(_info(self.db)['version'], schema.SCHEMA_VERSION)
         self.assertIsNone(_info(self.db)['lock'])
 
     def test_database_with_data_and_no_version_is_taken_as_the_baseline(self):
@@ -214,10 +227,10 @@ class TestSchemaVersion(SchemaTestCase):
         before = _info(self.db)
         report = ensure_schema()
         self.assertFalse(report.changed)
-        self.assertEqual(report.found, SCHEMA_VERSION)
+        self.assertEqual(report.found, schema.SCHEMA_VERSION)
         self.assertEqual(report.lines(), [
-            f"Database schema version: {SCHEMA_VERSION}; "
-            f"this bgexplorer: {SCHEMA_VERSION}"])
+            f"Database schema version: {schema.SCHEMA_VERSION}; "
+            f"this bgexplorer: {schema.SCHEMA_VERSION}"])
         self.assertEqual(_info(self.db), before)
 
     def test_servers_starting_together_on_an_old_database(self):
@@ -244,7 +257,7 @@ class TestNewerDatabase(SchemaTestCase):
     def setUp(self):
         super().setUp()
         self.make_old_database()
-        self.newer = {'_id': 'schema', 'version': SCHEMA_VERSION + 1,
+        self.newer = {'_id': 'schema', 'version': schema.SCHEMA_VERSION + 1,
                       'lock': None}
         self.db['version_info'].insert_one(dict(self.newer))
 
@@ -253,9 +266,9 @@ class TestNewerDatabase(SchemaTestCase):
         with self.assertRaises(SchemaTooNewError) as caught:
             ensure_schema()
         message = str(caught.exception)
-        self.assertIn(str(SCHEMA_VERSION + 1), message)
-        self.assertIn(str(SCHEMA_VERSION), message)
-        self.assertEqual(caught.exception.found, SCHEMA_VERSION + 1)
+        self.assertIn(str(schema.SCHEMA_VERSION + 1), message)
+        self.assertIn(str(schema.SCHEMA_VERSION), message)
+        self.assertEqual(caught.exception.found, schema.SCHEMA_VERSION + 1)
         self.assertEqual(_info(self.db), self.newer)
         self.assertEqual(self.all_indexes(), before)
 
@@ -358,7 +371,7 @@ class TestRequireCurrentSchema(SchemaTestCase):
         self.assert_unchanged(before)
 
     def test_newer_database_is_refused(self):
-        self.at_version(SCHEMA_VERSION + 1)
+        self.at_version(schema.SCHEMA_VERSION + 1)
         before = self.snapshot()
         with self.assertRaises(SchemaTooNewError):
             require_current_schema()
@@ -511,6 +524,26 @@ class TestCheckSchema(SchemaTestCase):
 
     def test_newer_database_is_refused(self):
         self.db['version_info'].insert_one(
-            {'_id': 'schema', 'version': SCHEMA_VERSION + 1, 'lock': None})
+            {'_id': 'schema', 'version': schema.SCHEMA_VERSION + 1, 'lock': None})
         with self.assertRaises(SchemaTooNewError):
             check_schema()
+
+
+class TestRealMigrations(SchemaTestCase):
+    """ The migrations the application registers """
+    isolate_registry = False
+
+    def test_every_version_has_a_migration(self):
+        schema._check_registry()
+        self.assertEqual(sorted(schema._migrations),
+                         list(range(BASELINE_VERSION, schema.SCHEMA_VERSION)))
+
+    def test_upgrade_from_the_baseline_runs_them_all(self):
+        self.at_version(BASELINE_VERSION)
+        report = upgrade_schema()
+        self.assertEqual(
+            report.migrations,
+            list(range(BASELINE_VERSION, schema.SCHEMA_VERSION)))
+        self.assertEqual(_info(self.db)['version'], schema.SCHEMA_VERSION)
+        self.assertIsNone(_info(self.db)['lock'])
+        require_current_schema()

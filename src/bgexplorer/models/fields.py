@@ -33,14 +33,12 @@ class InlineAttachment(EmbeddedDocument):
     metadata = DictField()
     data = BinaryField()
     etag = StringField()
-    thumbnail = BinaryField()
 
     def clean(self):
         super().clean()
         if self.data:
             self.size = len(self.data)
             self.etag = hashlib.sha1(self.data).hexdigest()
-            # generate thumbnail now or on demand?
 
 def AttachmentsField(**kwargs):
     return EmbeddedDocumentListField(InlineAttachment, **kwargs)

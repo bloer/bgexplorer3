@@ -243,8 +243,11 @@ class TestAdminSchema(AppTestCase):
         self.assertNotIn('id="syncschema"', page)
 
     def test_pending_migration_is_shown_without_a_button(self):
-        with mock.patch.dict(schema._migrations, {1: lambda db: None}), \
-                mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+        # the app has stamped the database as current, so make the code newer
+        current = schema.SCHEMA_VERSION
+        with mock.patch.dict(schema._migrations,
+                             {current: lambda db: None}), \
+                mock.patch.object(schema, 'SCHEMA_VERSION', current + 1):
             page = self.maintenance()
             self.assertIn('id="schemamigrate"', page)
             self.assertIn('bgexplorer-schema upgrade', page)
@@ -253,4 +256,4 @@ class TestAdminSchema(AppTestCase):
                                         follow_redirects=True)
             self.assertIn('bgexplorer-schema upgrade', self.html(response))
         info = SourceTerm._get_collection().database['version_info']
-        self.assertEqual(info.find_one()['version'], 1)
+        self.assertEqual(info.find_one()['version'], current)

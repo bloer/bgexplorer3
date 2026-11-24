@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 
 # Increase when a change needs a migration, and add the `@migration` for it.
 # Index changes don't: they are synchronised from the models' `meta`.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 # The version of a database that has data but no recorded version. It is the
 # data layout of the last release before versions were recorded, so a
 # migration from it is a migration from that layout.
@@ -484,3 +484,31 @@ def check_schema() -> SchemaReport:
                           applied=False)
     _record(_plan_indexes(db, owned), report, drop_stale=True)
     return report
+
+
+# ------------------------------------------------- the migrations themselves
+
+@migration(1)
+def add_spectra_digest(db):
+    """ 1 -> 2: store `spectra_digest` on hit efficiencies and drop the
+    stored attachment thumbnails. Re-runnable; leaves `modified` and
+    `revision` alone, and migrates every stored copy in every version.
+
+    Works on the raw collections, not on the document classes, so that later
+    changes to the models can't change what it does. The one thing it takes
+    from the application is how a stored spectrum is decoded and hashed.
+    """
+    from .fields import HistogramField
+    from .hiteff import spectrum_digest
+    spectrum = HistogramField(allownone=True)
+    coll = db['hit_efficiency']
+    for doc in coll.find({'spectra_digest': {'$exists': False}},
+                         {'spectra': 1}):
+        digest = {name: spectrum_digest(None if value is None
+                                        else spectrum.to_python(value))
+                  for name, value in (doc.get('spectra') or {}).items()}
+        coll.update_one({'_id': doc['_id']},
+                        {'$set': {'spectra_digest': digest}})
+    for name in ('component', 'emission_spec', 'activated_material'):
+        db[name].update_many({'attachments.thumbnail': {'$exists': True}},
+                             {'$unset': {'attachments.$[].thumbnail': ''}})

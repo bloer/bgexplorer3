@@ -239,7 +239,8 @@ class TestBom(AppTestCase):
 
     def test_rois(self):
         # a flat 1 dru/mBq/keV spectrum, so the 0-5 keV ROI is 5 dru/mBq
-        for hiteff in HitEfficiency.select_version('main'):
+        # all fields, so that the stored spectra keys and digest follow
+        for hiteff in HitEfficiency.select_version('main').all_fields():
             hiteff.spectra['s1'] = Histogram(
                 AsymmetricUncertainty(np.ones(10), np.zeros(10))
                 * unitreg('dru/mBq/keV'), np.arange(11) * unitreg.keV)
