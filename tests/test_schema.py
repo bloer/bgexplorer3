@@ -10,8 +10,8 @@ from mongoengine import Document, StringField
 from bgexplorer.models import schema
 from bgexplorer.models.schema import (
     BASELINE_VERSION, SCHEMA_VERSION, MigrationPendingError, SchemaError,
-    SchemaTooNewError, declared_indexes, ensure_schema, owned_classes,
-    require_current_schema)
+    SchemaTooNewError, check_schema, declared_indexes, ensure_schema,
+    owned_classes, require_current_schema, upgrade_schema)
 from tests.dbutil import check_test_db, connect_test_db
 
 
@@ -363,3 +363,154 @@ class TestRequireCurrentSchema(SchemaTestCase):
         with self.assertRaises(SchemaTooNewError):
             require_current_schema()
         self.assert_unchanged(before)
+
+
+class TestMigrations(SchemaTestCase):
+    def setUp(self):
+        super().setUp()
+        self.at_version(1)
+
+    def test_pending_migrations_run_in_order_once(self):
+        self.with_migrations(1, 2)
+        report = upgrade_schema()
+        self.assertEqual(self.calls, [1, 2])
+        self.assertEqual(report.found, 1)
+        self.assertEqual(report.migrations, [1, 2])
+        self.assertEqual(_info(self.db)['version'], 3)
+        self.assertIsNone(_info(self.db)['lock'])
+        report = upgrade_schema()
+        self.assertEqual(self.calls, [1, 2])
+        self.assertEqual(report.migrations, [])
+        self.assertFalse(report.changed)
+
+    def test_upgrade_makes_the_server_start(self):
+        self.with_migrations(1)
+        with self.assertRaises(MigrationPendingError):
+            ensure_schema()
+        upgrade_schema()
+        report = ensure_schema()
+        self.assertFalse(report.changed)
+
+    def test_database_with_no_version_migrates_from_the_baseline(self):
+        self.db['version_info'].drop()
+        stale = self.make_old_database()
+        self.with_migrations(BASELINE_VERSION)
+        report = upgrade_schema()
+        self.assertIsNone(report.found)
+        self.assertEqual(report.migrations, [BASELINE_VERSION])
+        self.assertEqual(self.calls, [BASELINE_VERSION])
+        self.assertEqual(_info(self.db)['version'], BASELINE_VERSION + 1)
+        self.assertFalse(set(stale) & self.index_names('source_term'))
+
+    def test_new_database_runs_no_migration(self):
+        self.db['version_info'].drop()
+        self.with_migrations(1)
+        report = upgrade_schema()
+        self.assertTrue(report.fresh)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(_info(self.db)['version'], 2)
+
+    def test_failed_migration_keeps_version_and_releases_lock(self):
+        self.with_migrations(1)
+        failing = mock.Mock(side_effect=ValueError('boom'))
+        with mock.patch.dict(schema._migrations, {1: failing}):
+            with self.assertRaisesRegex(SchemaError, 'version 1.*boom'):
+                upgrade_schema()
+        info = _info(self.db)
+        self.assertEqual(info['version'], 1)
+        self.assertIsNone(info['lock'])
+        upgrade_schema()
+        self.assertEqual(_info(self.db)['version'], 2)
+
+    def test_refuses_while_another_process_migrates(self):
+        self.with_migrations(1)
+        started = schema._now()
+        self.at_version(1, lock={'owner': 'other', 'at': started})
+        with self.assertRaisesRegex(SchemaError, 'Another process'):
+            upgrade_schema()
+        self.assertEqual(self.calls, [])
+        info = _info(self.db)
+        self.assertEqual((info['version'], info['lock']['owner']),
+                         (1, 'other'))
+
+    def test_takes_over_an_expired_lock(self):
+        self.with_migrations(1)
+        long_ago = schema._now() - datetime.timedelta(
+            seconds=schema.LOCK_TIMEOUT + 60)
+        self.at_version(1, lock={'owner': 'dead', 'at': long_ago})
+        report = upgrade_schema()
+        self.assertEqual(self.calls, [1])
+        self.assertEqual(report.migrations, [1])
+        self.assertIsNone(_info(self.db)['lock'])
+
+    def test_a_version_without_a_migration_is_a_registry_error(self):
+        with mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+            with self.assertRaisesRegex(SchemaError, 'No migration'):
+                check_schema()
+            with self.assertRaisesRegex(SchemaError, 'No migration'):
+                upgrade_schema()
+        self.assertEqual(_info(self.db)['version'], 1)
+
+    def test_concurrent_upgrades_migrate_once(self):
+        self.with_migrations(1)
+        original = schema._migrations[1]
+
+        def migrate(db):
+            threading.Event().wait(0.3)
+            original(db)
+        errors, reports = [], []
+
+        def run():
+            try:
+                reports.append(upgrade_schema())
+            except Exception as e:  # checked by the assertions below
+                errors.append(e)
+        with mock.patch.dict(schema._migrations, {1: migrate}):
+            threads = [threading.Thread(target=run) for _ in range(3)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+        self.assertEqual(self.calls, [1])
+        self.assertEqual(sum(bool(r.migrations) for r in reports), 1)
+        for error in errors:
+            self.assertRegex(str(error), 'Another process')
+        self.assertEqual(len(errors) + len(reports), 3)
+        self.assertEqual(_info(self.db)['version'], 2)
+
+
+class TestCheckSchema(SchemaTestCase):
+    def test_reports_without_changing_anything(self):
+        stale = self.make_old_database()
+        before = self.all_indexes()
+        report = check_schema()
+        self.assertFalse(report.applied)
+        self.assertEqual(report.migrations, [])
+        self.assertCountEqual(
+            report.dropped, [f'source_term.{name}' for name in stale])
+        self.assertTrue(any('Would drop' in line for line in report.lines()))
+        self.assertIsNone(_info(self.db))
+        self.assertEqual(self.all_indexes(), before)
+
+    def test_reports_the_migrations_that_upgrade_would_run(self):
+        self.make_old_database()
+        self.with_migrations(1, 2)
+        report = check_schema()
+        self.assertEqual(report.migrations, [1, 2])
+        self.assertIn('Would run migration 1 -> 2', report.lines())
+        self.assertIn('Would run migration 2 -> 3', report.lines())
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(_info(self.db))
+
+    def test_new_database_needs_no_migration(self):
+        self.with_migrations(1)
+        report = check_schema()
+        self.assertTrue(report.fresh)
+        self.assertEqual(report.migrations, [])
+        self.assertEqual(self.db.list_collection_names(), [])
+
+    def test_newer_database_is_refused(self):
+        self.db['version_info'].insert_one(
+            {'_id': 'schema', 'version': SCHEMA_VERSION + 1, 'lock': None})
+        with self.assertRaises(SchemaTooNewError):
+            check_schema()

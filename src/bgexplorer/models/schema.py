@@ -394,3 +394,92 @@ def require_current_schema() -> None:
     db = mongoengine.get_db()
     _, version, _ = _read_state(db, owned_classes())
     _require_current(db, version)
+
+
+# -------------------------------------------------------------- migrations
+
+def _migrate(db, found: Optional[int], version: int) -> List[int]:
+    """ Run the migrations from `version` to `SCHEMA_VERSION` in this process
+    only: the process that wins the lock runs a migration, and any other
+    that finds the lock held stops with an error. Returns the versions that
+    were migrated from.
+    """
+    info = db[INFO_COLLECTION]
+    if found is None:
+        _stamp(db, version)
+    owner = uuid.uuid4().hex
+    ran: List[int] = []
+    while True:
+        current = info.find_one({'_id': SCHEMA_ID})['version']
+        if current > SCHEMA_VERSION:
+            raise SchemaTooNewError(current, SCHEMA_VERSION)
+        if current == SCHEMA_VERSION:
+            return ran
+        now = _now()
+        expired = now - datetime.timedelta(seconds=LOCK_TIMEOUT)
+        claimed = info.update_one(
+            {'_id': SCHEMA_ID, 'version': current,
+             '$or': [{'lock': None}, {'lock.at': {'$lt': expired}}]},
+            {'$set': {'lock': {'owner': owner, 'at': now}}}).matched_count
+        if not claimed:
+            latest = info.find_one({'_id': SCHEMA_ID})
+            if latest['version'] != current or not latest['lock']:
+                continue  # another process moved it on, or let go; look again
+            raise SchemaError(
+                f"Another process has been migrating the database since "
+                f"{latest['lock']['at']:%Y-%m-%d %H:%M:%S} UTC. If it died, "
+                f"its lock expires {LOCK_TIMEOUT:.0f} s after that.")
+        log.info("Migrating the database from schema version %d", current)
+        try:
+            _migrations[current](db)
+        except BaseException as e:
+            info.update_one({'_id': SCHEMA_ID, 'lock.owner': owner},
+                            {'$set': {'lock': None}})
+            if isinstance(e, Exception):
+                raise SchemaError(f"The migration from schema version "
+                                  f"{current} failed: {e}. The database is "
+                                  f"still at version {current}.") from e
+            raise
+        info.update_one({'_id': SCHEMA_ID, 'lock.owner': owner},
+                        {'$set': {'version': current + 1, 'lock': None,
+                                  'updated': _now()}})
+        ran.append(current)
+
+
+def upgrade_schema(*, drop_stale_indexes: bool = True) -> SchemaReport:
+    """ Run the migrations the database still needs, then `ensure_schema`.
+    This is the only function that migrates data, and only
+    `bgexplorer-schema upgrade` calls it. The servers should be stopped.
+
+    Raises SchemaTooNewError, before changing anything, if the database is
+    newer than this code, and SchemaError if another process is migrating or
+    a migration fails (it is then safe to run again once the cause is fixed).
+    """
+    _check_registry()
+    db = mongoengine.get_db()
+    found, version, _ = _read_state(db, owned_classes())
+    if version > SCHEMA_VERSION:
+        raise SchemaTooNewError(version, SCHEMA_VERSION)
+    ran = _migrate(db, found, version) if version < SCHEMA_VERSION else []
+    report = ensure_schema(drop_stale_indexes=drop_stale_indexes)
+    report.found = found
+    report.migrations = ran
+    return report
+
+
+def check_schema() -> SchemaReport:
+    """ What `upgrade_schema()` would do to the connected database, without
+    changing anything. Raises SchemaTooNewError like `ensure_schema`, but
+    reports pending migrations instead of raising.
+    """
+    _check_registry()
+    db = mongoengine.get_db()
+    owned = owned_classes()
+    found, version, fresh = _read_state(db, owned)
+    if version > SCHEMA_VERSION:
+        raise SchemaTooNewError(version, SCHEMA_VERSION)
+    report = SchemaReport(found=found, version=SCHEMA_VERSION, fresh=fresh,
+                          migrations=list(range(version, SCHEMA_VERSION)),
+                          applied=False)
+    _record(_plan_indexes(db, owned), report, drop_stale=True)
+    return report
