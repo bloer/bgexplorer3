@@ -15,7 +15,6 @@ from ..models.component import (Component, Assembly, ComponentSpec,
 from ..models.emissionspec import EmissionSpec
 from ..models.hiteff import HitEfficiency
 from ..models.cosmogenic import ActivatedMaterial, CosmogenicActivation
-from ..models.fields import InlineAttachment
 from ..models.importexport import iter_json_documents, import_documents
 from ..versioning.verdoc import check_writable
 from ..versioning.diff import compare_document, find_refs
@@ -541,31 +540,40 @@ class CollectionViews(flask.Blueprint):
 
             @self.post('<objid>/attachments/add')
             def add_attachments():
-                check_writable(flask.g.active_version)
-                _file = flask.request.files['fupload']
+                appjobs.reject_read_only(flask.g.active_version)
+                upload = flask.request.files['fupload']
                 description = flask.request.form['description']
-                attachment = InlineAttachment(data=_file.read(),
-                                              filename=_file.filename,
-                                              mimetype=_file.mimetype,
-                                              description=description,
-                                              )
-                attachment.clean()
-                flask.g.object.modify(push__attachments=attachment)
-                return flask.redirect(flask.url_for('.attachments',
-                                                    object=flask.g.object))
+                path = appjobs.save_upload(upload)
+                try:
+                    return appjobs.submit_and_redirect(
+                        'add_attachment',
+                        {'cls': self.doc_cls.__name__,
+                         'version': flask.g.active_version,
+                         'objid': str(flask.g.object.original_id),
+                         'path': path, 'filename': upload.filename,
+                         'mimetype': upload.mimetype,
+                         'description': description},
+                        flask.g.active_version,
+                        flask.url_for('.attachments', object=flask.g.object))
+                except BaseException:
+                    # only if submitting failed: after that the job owns it
+                    appjobs.remove_upload(path)
+                    raise
 
             @self.post('<objid>/attachments/<attachmentid>/delete')
             def delete_attachment(attachmentid):
-                check_writable(flask.g.active_version)
+                appjobs.reject_read_only(flask.g.active_version)
                 obj = flask.g.object
-                attachment = next(a for a in obj.attachments
-                                  if a.id == attachment_id(attachmentid))
-                # a versioned modify, so other versions keep it
-                obj.modify(pull__attachments__id=attachment.id)
-                flask.flash(f"Removed attachment {attachment.filename}",
-                            'success')
-                return flask.redirect(flask.url_for('.attachments',
-                                                    object=obj))
+                # an unknown id is a 404 before any job exists
+                attachment = attachment_id(attachmentid)
+                return appjobs.submit_and_redirect(
+                    'delete_attachment',
+                    {'cls': self.doc_cls.__name__,
+                     'version': flask.g.active_version,
+                     'objid': str(obj.original_id),
+                     'attachment_id': str(attachment)},
+                    flask.g.active_version,
+                    flask.url_for('.attachments', object=obj))
 
 
 

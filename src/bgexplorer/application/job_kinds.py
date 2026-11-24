@@ -18,6 +18,7 @@ from werkzeug.datastructures import MultiDict
 from .. import jobs
 from ..models import signals
 from ..models.component import Component, LocationMode
+from ..models.fields import InlineAttachment
 from ..models.settings import get_settings
 from ..models.sourceterm import SourceTerm
 from ..versioning import archive
@@ -331,6 +332,44 @@ def sourceterms_bulk_clone(params):
     results = run_items(version, params['ids'], clone, 'copying')
     return summarise(results, messages=report_messages(
         'clone', 'Cloned', results, 'source term'))
+
+
+@jobs.job_kind('add_attachment', label='Adding an attachment', **EDIT)
+@reported
+def add_attachment(params):
+    """ `params`: cls, version, objid, path (of the uploaded file, which is
+    removed), filename, mimetype, description """
+    version = params['version']
+    cls = DOCUMENT_CLASSES[params['cls']]
+    check_writable(version)
+    with consumed_upload(params['path']):
+        doc = load_document(cls, version, params['objid'])
+        with open(params['path'], 'rb') as fileobj:
+            data = fileobj.read()
+        attachment = InlineAttachment(
+            data=data, filename=params['filename'],
+            mimetype=params['mimetype'], description=params['description'])
+        attachment.clean()
+        doc.modify(push__attachments=attachment)
+    return summarise([item_ok(params['filename'])])
+
+
+@jobs.job_kind('delete_attachment', label='Removing an attachment', **EDIT)
+@reported
+def delete_attachment(params):
+    """ `params`: cls, version, objid, attachment_id """
+    version = params['version']
+    cls = DOCUMENT_CLASSES[params['cls']]
+    check_writable(version)
+    doc = load_document(cls, version, params['objid'])
+    attachment = next((a for a in doc.attachments
+                       if str(a.id) == params['attachment_id']), None)
+    if attachment is None:
+        raise Reported("No such attachment", 404)
+    # a versioned modify, so other versions keep it
+    doc.modify(pull__attachments__id=attachment.id)
+    return summarise([item_ok(params['attachment_id'])], messages=[
+        [f"Removed attachment {attachment.filename}", 'success']])
 
 
 @jobs.job_kind('save_settings', label='Saving version settings', **EDIT)
