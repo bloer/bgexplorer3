@@ -2,7 +2,12 @@
 from the models (no blueprints), and the helpers they share """
 import flask
 import numpy as np
+import pint
+from mongoengine import fields as mf
+from mongoengine.base import BaseField
+from mongoengine.errors import LookUpError
 from ..models.budget import bom, table as budget_table
+from ..models.fields import RawDictField
 from . import table_data as td
 from .documents_api import COLLECTIONS
 from .plotting import unit_str
@@ -30,6 +35,81 @@ def view_url(collection, doc, **query):
     """ The UI page of ``doc``; ``collection`` is ``collection_of(doc)`` """
     return flask.url_for(f'{VIEW_ENDPOINTS[collection]}.view',
                          objid=str(doc.original_id), **query)
+
+
+# values a table cannot show: maps and binary data
+UNSUPPORTED = (mf.DictField, mf.MapField, mf.BinaryField, RawDictField)
+
+
+def resolve_path(cls, path):
+    """ The chain of fields a dotted ``path`` leads through in ``cls`` (for
+    ``sources.rate``: the list of sources, then its rate). A ValueError if the
+    path leads nowhere a table can show a value. Fields that only a subclass
+    has (``sample`` of an Assay) resolve on the base class; a document that
+    lacks them has an empty cell. """
+    names = path.split('.')
+    if not all(names) or any(name.startswith('_') for name in names):
+        raise ValueError(f'Bad field name {path!r}')
+    try:
+        chain = cls._lookup_field(names)
+    except (LookUpError, KeyError, AttributeError) as error:
+        raise ValueError(f'{cls.__name__} has no field {path!r}') from error
+    # a dynamic embedded document (a source) answers any name with a string
+    if not all(isinstance(field, BaseField) for field in chain):
+        raise ValueError(f'{cls.__name__} has no field {path!r}')
+    if any(isinstance(field, UNSUPPORTED) for field in chain):
+        raise ValueError(f'{path!r} is a map or binary value; tables show '
+                         'scalars, quantities and lists of them')
+    last = chain[-1]
+    if (isinstance(last, mf.EmbeddedDocumentField)
+            or isinstance(getattr(last, 'field', None),
+                          mf.EmbeddedDocumentField)):
+        raise ValueError(f'{path!r} is an embedded document; ask for its '
+                         f'fields ({path}.<name>)')
+    return chain
+
+
+def _path_value(value, names):
+    """ What ``names`` lead to below ``value``; lists are mapped over, a
+    missing value is None, so lists of paths stay parallel """
+    if isinstance(value, list):
+        return [_path_value(item, names) for item in value]
+    if not names or value is None:
+        return value
+    return _path_value(getattr(value, names[0], None), names[1:])
+
+
+def _value_cell(value, fmt):
+    if isinstance(value, list):
+        items = [_value_cell(item, fmt) for item in value]
+        text = ', '.join(item['text'] for item in items if item['text'])
+        return td.cell(text, text, sort=text.lower(), items=items)
+    if hasattr(value, 'original_id'):          # a referenced document
+        text = getattr(value, 'name', None) or str(value.original_id)
+        try:
+            href = view_url(collection_of(value), value)
+        except ValueError:                     # a class without pages
+            href = None
+        return td.link_cell(text, href)
+    result = td.format_cell(value, fmt)
+    if hasattr(value, 'm') and hasattr(value, 'units'):
+        # sort keys in base units, so 10 mBq/kg and 1 Bq/kg compare
+        try:
+            result['sort'] = td.sort_value(value.to_base_units())
+        except (AttributeError, ValueError, pint.errors.PintError):
+            pass
+    return result
+
+
+def field_cell(doc, path, fmt):
+    """ The typed cell of the value at the dotted ``path`` of ``doc`` """
+    return _value_cell(_path_value(doc, path.split('.')), fmt)
+
+
+def field_row(collection, doc, paths, fmt):
+    return {'id': str(doc.original_id), 'url': view_url(collection, doc),
+            'class': type(doc).__name__.lower(),
+            'cells': {path: field_cell(doc, path, fmt) for path in paths}}
 
 
 def contribution_columns(columns):

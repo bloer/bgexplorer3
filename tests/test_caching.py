@@ -39,7 +39,7 @@ class TestPageCaching(AppTestCase):
         self.assertEqual(self.get(url, etag).status_code, 304)
 
     def test_table_data(self):
-        for url in (self.url('component.overview_data'),
+        for url in ('/api/v1/versions/main/component/tabledata?fields=name',
                     self.url('component.sourceterm_data', object=self.c1)
                     + '?draw=1&start=0&length=10'):
             with self.subTest(url=url):

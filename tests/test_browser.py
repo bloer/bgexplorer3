@@ -551,6 +551,36 @@ class TestTablesInBrowser(BrowserTestCase):
         self.assertEqual(page.locator('#bom script').count(), 0)
         self.assertIsNone(page.evaluate('window.injected'))
 
+    def test_overview(self):
+        """ the overview table is built from its headers and the data
+        endpoint, with server text shown as text """
+        self.c1.description = '<img src=x onerror="window.injected=1">'
+        self.c1.save()
+        page = self.open(self.url('component.overview'))
+        page.wait_for_selector('#dtable tbody td:nth-child(2) a')
+        names = page.locator('#dtable tbody td:nth-child(2) a'
+                             ).all_inner_texts()
+        self.assertIn('c1', names)
+        self.assertEqual(page.locator('#dtable tbody img').count(), 0)
+        self.assertIsNone(page.evaluate('window.injected'))
+        # sorting by mass is by value, in kg
+        # (DataTables keeps an invisible copy of the headings for sizing)
+        page.locator('th:visible', has_text='Mass').first.click()
+        page.wait_for_function(
+            """() => { const rows = document.querySelectorAll(
+                '#dtable tbody tr'); return rows.length > 0; }""")
+        masses = [units(text).to('kg').m for text in page.locator(
+            '#dtable tbody td:nth-child(6)').all_inner_texts()]
+        self.assertEqual(masses, sorted(masses))
+        page.locator('#dtable_filter input').fill('img')
+        # (the description is searchable as the text it is, not as markup)
+        page.wait_for_function(
+            "() => document.querySelectorAll('#dtable tbody tr').length === 1"
+            " && document.querySelector('#dtable tbody td a')")
+        page.locator('#dtable tbody td.select-checkbox').first.click()
+        self.assertEqual(page.locator('#bulk-count').inner_text().strip(),
+                         '1 selected')
+
 
 class TestEmissionSpecEditor(BrowserTestCase):
     def setUp(self):

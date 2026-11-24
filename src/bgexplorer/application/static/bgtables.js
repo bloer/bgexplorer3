@@ -42,7 +42,7 @@ var bgtables = window.bgtables || (function(){
 
     // the server only sends these; a second check in case it ever sends more
     function isSafeHref(href){
-        return /^(https?:\/\/|\/|#|\?)/i.test(href);
+        return /^(https?:\/\/|\/(?!\/)|#|\?)/i.test(href);
     }
 
     function partNode(part){
@@ -173,8 +173,273 @@ var bgtables = window.bgtables || (function(){
         div.prepend(node('p', 'results-table-error text-danger', message));
     }
 
+    /* ---- columns declared by the headings ----
+     * A heading says which fields of the endpoint it shows and how:
+     *   data-field / data-fields  the field paths (comma-separated)
+     *   data-render               a renderer of `renderers` (default: text)
+     *   data-href, data-note, data-badge   a field for the link / a small note
+     *                             / a badge of the name (renderer `link`)
+     *   data-sort="yes"           the column can be ordered
+     *   data-sort-field           the field a server-side order uses
+     *                             (default: the heading's only field)
+     * The cells of a row are by field path; a renderer turns the cells of its
+     * fields into one cell of the same shape as a server cell, which cellNode
+     * draws (so everything is escaped the same way). */
+    const NO_CELL = {v: null, text: '', sort: null, href: null};
+
+    function cellOf(row, path){
+        return (row.cells && row.cells[path]) || NO_CELL;
+    }
+
+    function itemsOf(row, path){
+        return cellOf(row, path).items || [];
+    }
+
+    function headerSpec(th){
+        const data = th.dataset;
+        const fields = (data.fields || data.field || '').split(',')
+            .map(path => path.trim()).filter(Boolean);
+        const spec = {
+            fields: fields, render: data.render || 'text',
+            href: data.href || null, note: data.note || null,
+            badge: data.badge || null, badgeTitle: data.badgeTitle || '',
+            sourceName: data.sourceName || null, sortable: data.sort === 'yes',
+            sortField: data.sortField
+                || (fields.length === 1 ? fields[0] : null)};
+        spec.paths = Array.from(new Set(fields.concat(
+            [spec.href, spec.note, spec.badge].filter(Boolean))));
+        return spec;
+    }
+
+    /* One spec per heading of `table`; null for the select-all column */
+    function headerSpecs(table){
+        return Array.from(table.tHead.rows[0].cells).map(th =>
+            th.querySelector('.select-all') ? null : headerSpec(th));
+    }
+
+    /* The `fields` a table asks the endpoint for: the union of its headings */
+    function tableFields(specs){
+        const paths = new Set();
+        specs.filter(Boolean).forEach(spec =>
+            spec.paths.forEach(path => paths.add(path)));
+        return Array.from(paths);
+    }
+
+    /* A page can register more: bgtables.renderers.mine = (row, spec) => cell */
+    const renderers = {
+        /* the texts of the fields joined by a space; one field keeps its own
+         * cell (quantity sort keys, links); data-href gives the link */
+        text: function(row, spec){
+            const cells = spec.fields.map(path => cellOf(row, path));
+            const href = spec.href ? cellOf(row, spec.href).text || null : null;
+            if(cells.length === 1)
+                return Object.assign({}, cells[0],
+                                     {href: href || cells[0].href});
+            const text = cells.map(cell => cell.text).filter(Boolean).join(' ');
+            return {v: text, text: text, sort: text.toLowerCase(), href: href};
+        },
+        /* the name of a document: linked to its page, with a note and a badge */
+        link: function(row, spec){
+            const cell = renderers.text(row, spec);
+            if(!spec.href)
+                cell.href = row.url;
+            if(spec.note)
+                cell.note = cellOf(row, spec.note).text;
+            const badge = spec.badge ? cellOf(row, spec.badge).text : '';
+            if(badge){
+                cell.badge = badge;
+                cell.badge_title = spec.badgeTitle + badge;
+            }
+            return cell;
+        },
+        quantity: function(row, spec){ return renderers.text(row, spec); },
+        number: function(row, spec){ return renderers.text(row, spec); },
+        /* the day of a timestamp, the full time as the tooltip */
+        date: function(row, spec){
+            const cell = renderers.text(row, spec);
+            return Object.assign({}, cell,
+                                 {text: cell.text.slice(0, 10), title: cell.text});
+        },
+        /* the elements of one list field, comma-separated */
+        list: function(row, spec){
+            const text = itemsOf(row, spec.fields[0])
+                .map(item => item.text).filter(Boolean).join(', ');
+            return {v: text, text: text, sort: text.toLowerCase(), href: null};
+        },
+        /* the rate of the source `data-source-name` out of the parallel lists
+         * sources.name, sources.rate, sources.generated_from */
+        sourcerate: function(row, spec){
+            const [namePath, ratePath, generatedPath] = spec.fields;
+            const index = itemsOf(row, namePath)
+                .findIndex(item => item.text === spec.sourceName);
+            if(index < 0)
+                return NO_CELL;
+            const generated = (itemsOf(row, generatedPath)[index] || NO_CELL).text;
+            return Object.assign({}, itemsOf(row, ratePath)[index] || NO_CELL,
+                {class: generated ? 'emissionrate autosource' : 'emissionrate'});
+        },
+        /* a publication: its organisation, its label linked to its url, its
+         * details; the full reference as the tooltip. Fields, in this order:
+         * org, shortlabel, url, details, reference */
+        reference: function(row, spec){
+            const [org, label, url, details, full] =
+                spec.fields.map(path => cellOf(row, path).text);
+            const parts = [];
+            if(org)
+                parts.push({text: org});
+            if(label || url)
+                parts.push({text: label || url, href: url || null,
+                            external: /^https?:/i.test(url || '')});
+            if(details)
+                parts.push({text: '(' + details + ')'});
+            const text = parts.map(part => part.text).join(' ');
+            return {v: text, text: text, sort: text.toLowerCase(), href: null,
+                    parts: parts, layout: 'inline', title: full || null};
+        }
+    };
+
+    /* What the bulk bar of datatable.html works on: the table, the ids of the
+     * selected rows and their cell text (for the CSV export), however far the
+     * table is scrolled */
+    const state = {table: null, selected: new Set(), rowTexts: new Map()};
+
+    function updateBar(){
+        const bar = document.getElementById('bulk-bar');
+        if(!bar)
+            return;
+        bar.style.visibility = state.selected.size ? 'visible' : 'hidden';
+        document.getElementById('bulk-count').textContent =
+            state.selected.size + ' selected';
+    }
+
+    function tableError(table, xhr, status, error){
+        const body = xhr.responseJSON;
+        const message = (body && body.error && body.error.message)
+            || (xhr.status + ' ' + (error || status));
+        const alert = node('div', 'alert alert-danger',
+                           'Could not load the table: ' + message);
+        table.before(alert);
+    }
+
+    /* The request of a table: the fields its headings show, the format of its
+     * `data-format` (plain unless it is latex) and, server-side, the paging,
+     * search and order (by field, as the endpoint wants; only the first order
+     * is sent) */
+    function requestParams(table, specs, serverSide){
+        const fields = tableFields(specs).join(',');
+        const format = table.dataset.format || 'plain';
+        return function(params){
+            const request = {fields: fields, format: format};
+            if(!serverSide)
+                return request;
+            request.draw = params.draw;
+            request.start = params.start;
+            request.length = params.length;
+            request['search[value]'] = params.search.value;
+            const order = (params.order || [])[0];
+            if(order){
+                request['order[0][field]'] = specs[order.column].sortField;
+                request['order[0][dir]'] = order.dir;
+            }
+            return request;
+        };
+    }
+
+    /* The DataTables columns of `table`: the selection checkbox, then one
+     * column per heading, drawn from the cells of its fields */
+    function dataColumns(specs, serverSide){
+        return specs.map(spec => {
+            if(!spec)
+                return {data: null, defaultContent: '', orderable: false,
+                        searchable: false, className: 'select-checkbox'};
+            const renderer = renderers[spec.render];
+            if(!renderer)
+                throw new Error(`Unknown renderer "${spec.render}"`);
+            if(serverSide && spec.sortable && !spec.sortField)
+                throw new Error('A server-side column with several fields '
+                                + 'needs data-sort-field');
+            return {
+                data: null, orderable: spec.sortable,
+                render: function(data, type, row){
+                    const cell = renderer(row, spec);
+                    if(type === 'sort' || type === 'type')
+                        return cell.sort === null || cell.sort === undefined
+                            ? '' : cell.sort;
+                    // escaped, or DataTables strips what looks like a tag
+                    // from the text it searches (and decodes it afterwards)
+                    if(type === 'filter')
+                        return esc(cellText(cell));
+                    return esc(cell.text);
+                },
+                createdCell: function(td, data, row){
+                    const cell = renderer(row, spec);
+                    styleCell(td, cell);
+                    td.replaceChildren(cellNode(cell));
+                }
+            };
+        });
+    }
+
+    /* Turn `table` (headings only, the first one the select-all checkbox)
+     * into a DataTable that gets its rows from the table endpoint `url`.
+     * Client-side, all rows are fetched and ordered and searched by their
+     * typed `sort` and `text`; server-side the endpoint pages, orders and
+     * searches. Rows are selected with Select. */
+    function dataTable(table, url, serverSide){
+        const specs = headerSpecs(table);
+        const rowTexts = row => specs.filter(Boolean).map(spec =>
+            cellText(renderers[spec.render](row, spec)));
+        const dt = state.table = new DataTable(table, {
+            ajax: {url: url, dataSrc: 'data',
+                   data: requestParams(table, specs, serverSide),
+                   error: (xhr, status, error) =>
+                       tableError(table, xhr, status, error)},
+            serverSide: serverSide, processing: true,
+            columns: dataColumns(specs, serverSide), rowId: 'id',
+            createdRow: function(tr, row){
+                if(row.class)
+                    tr.classList.add(...row.class.split(' '));
+                tr.dataset.original_id = row.id;
+            },
+            scroller: true, deferRender: true, scrollCollapse: false,
+            paging: true, scrollY: 'calc(100vh - 245px)',
+            select: {style: 'multi', selector: 'td:first-child', info: false}
+        });
+        // Select only restores the selection of rows still drawn
+        dt.on('draw', function(){
+            document.querySelectorAll('.select-all')
+                .forEach(box => { box.checked = false; });
+            dt.rows().every(function(){
+                if(state.selected.has(this.id()))
+                    this.select();
+            });
+            if(table.dataset.format === 'latex')
+                typeset(table);
+        });
+        dt.on('select', function(e, api, type, indexes){
+            if(type !== 'row')
+                return;
+            api.rows(indexes).every(function(){
+                state.selected.add(this.id());
+                state.rowTexts.set(this.id(), rowTexts(this.data()));
+            });
+            updateBar();
+        });
+        dt.on('deselect', function(e, api, type, indexes){
+            if(type !== 'row')
+                return;
+            api.rows(indexes).ids().each(function(id){
+                state.selected.delete(id);
+                state.rowTexts.delete(id);
+            });
+            updateBar();
+        });
+        return dt;
+    }
+
     return {esc: esc, fetchJson: fetchJson, cellNode: cellNode,
             cellText: cellText, styleCell: styleCell, fill: fill,
             typeset: typeset, showContributions: showContributions,
-            contributionsError: contributionsError};
+            contributionsError: contributionsError,
+            dataTable: dataTable, state: state, renderers: renderers};
 })();

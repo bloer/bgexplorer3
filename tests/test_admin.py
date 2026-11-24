@@ -216,8 +216,10 @@ class TestAdmin(AppTestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertIn('/explore/admin/', self.html(response))
-        data = self.client.get(self.url('component.overview_data', version='admin'))
-        self.assertIn('>c1</a>', data.get_data(as_text=True))
+        data = self.client.get('/api/v1/versions/admin/component/tabledata',
+                               query_string={'fields': 'name'})
+        self.assertIn('c1', [row['cells']['name']['text']
+                             for row in data.get_json()['data']])
         self.assertEqual(self.client.get('/admin/').status_code, 200)
         self.assertIn('Site administration',
                       self.html(self.client.get('/admin/')))

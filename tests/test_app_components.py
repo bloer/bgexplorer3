@@ -6,6 +6,7 @@ import unittest
 import flask
 import mongoengine
 from html import unescape
+from bgexplorer.application import tables
 from bgexplorer.application.app import create_app
 from bgexplorer.models.component import Component, Assembly, Placement
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
@@ -207,6 +208,8 @@ class TestComponentPages(AppTestCase):
         """ the overview tables load their rows as json, except in the
         reference picker
         """
+        # imported here: tests.test_table_data imports this module
+        from tests.test_table_data import header_fields
         HitEfficiency(source='K40', location='c1',
                       scalars=dict(v1='0.1 dru/mBq')).save()
         ActivatedMaterial(name='m1').save()
@@ -214,27 +217,37 @@ class TestComponentPages(AppTestCase):
                               ('hitefficiency', 'K40'),
                               ('activatedmaterial', 'm1')):
             with self.subTest(clsname=clsname):
+                collection = {v: k for k, v in
+                              tables.VIEW_ENDPOINTS.items()}[clsname]
                 url = self.url(f'{clsname}.overview')
                 html = self.html(self.client.get(url))
-                self.assertIn(f'data-ajax-url="{url}data"', html)
+                self.assertIn(f'/api/v1/versions/main/{collection}/tabledata',
+                              html)
                 self.assertNotIn('<tr class=', html)
-                response = self.client.get(f'{url}data')
+                response = self.client.get(
+                    f'/api/v1/versions/main/{collection}/tabledata',
+                    query_string={'fields': ','.join(header_fields(html))})
                 self.assertEqual(response.status_code, 200)
-                rows = json.loads(response.get_data())['data']
-                self.assertTrue(rows[0]['DT_RowId'])
-                self.assertTrue(any(f'>{name}</a>' in row['c'][0][0]
-                                    for row in rows))
+                rows = response.get_json()['data']
+                self.assertTrue(rows[0]['id'])
+                self.assertTrue(any(
+                    name in [cell['text'] for cell in row['cells'].values()]
+                    for row in rows))
                 picker = self.html(self.client.get(url + '?embedded=1'))
                 self.assertIn('<tr class=', picker)
                 self.assertNotIn('data-ajax-url="', picker)
-        # the sort value of a mass is in kg, a spec has a column per source
-        mass = self.client.get(self.url('component.overview_data'))
-        c1 = [row for row in json.loads(mass.get_data())['data']
-              if row['c'][0][1] == 'c1'][0]
-        self.assertEqual(c1['c'][4][1], 1.0)
-        spec = json.loads(self.client.get(self.url(
-            'emissionspec.overview_data')).get_data())['data'][0]
-        self.assertEqual(spec['c'][2][1], 0.001)
+        # the sort value of a mass is in kg, of a rate in base units
+        mass = self.client.get('/api/v1/versions/main/component/tabledata',
+                               query_string={'fields': 'name,mass'})
+        c1 = [row for row in mass.get_json()['data']
+              if row['cells']['name']['text'] == 'c1'][0]
+        self.assertEqual(c1['cells']['mass']['sort'], 1.0)
+        specs = self.client.get(
+            '/api/v1/versions/main/emission/tabledata',
+            query_string={'fields': 'name,sources.rate'}).get_json()['data']
+        e1 = [row for row in specs if row['cells']['name']['text'] == 'e1'][0]
+        self.assertEqual(e1['cells']['sources.rate']['items'][0]['sort'],
+                         0.001)
 
     def test_sourceterm_bulk(self):
         """ the ids the table selects (the row ids) are what the bulk
@@ -368,13 +381,16 @@ class TestComponentPages(AppTestCase):
         self.assertEqual(own.version_tags, ['b'])
 
         # owned specs are only listed on request, and not in the picker
-        overview = self.url('emissionspec.overview_data', 'b')
-        link = '>c1 own</a>'
-        self.assertNotIn(link, self.client.get(overview).get_data(as_text=True))
-        self.assertNotIn(link, self.html(self.client.get(
+        overview = '/api/v1/versions/b/emission/tabledata'
+
+        def listed(**query):
+            data = self.client.get(overview, query_string={
+                'fields': 'name', **query}).get_json()
+            return [row['cells']['name']['text'] for row in data['data']]
+        self.assertNotIn('c1 own', listed())
+        self.assertNotIn('>c1 own</a>', self.html(self.client.get(
             self.url('emissionspec.overview', 'b', embedded=1))))
-        self.assertIn(link, self.client.get(
-            overview, query_string={'owned': 1}).get_data(as_text=True))
+        self.assertIn('c1 own', listed(owned=1))
 
         # editing the component keeps them, and marks them
         html = self.html(self.client.get(self.url('component.edit', 'b',

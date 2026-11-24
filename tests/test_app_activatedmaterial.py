@@ -23,14 +23,20 @@ class TestActivatedMaterialPages(AppTestCase):
         return ActivatedMaterial.select_version(version).get(name=name)
 
     def test_overview_and_view(self):
+        # imported here: tests.test_table_data imports tests.test_app_components
+        from tests.test_table_data import header_fields
         html = self.html(self.client.get(
             self.url('activatedmaterial.overview', 'b')))
         self.assertIn('id="newactivatedmaterial"', html)
         self.assertIn('data-ajax-url="', html)
-        data = self.html(self.client.get(
-            self.url('activatedmaterial.overview_data', 'b')))
-        self.assertIn('Co60, Mn54', data)
-        self.assertIn('Cu ref', data)
+        self.assertIn('/activation/tabledata', html)
+        rows = self.client.get(
+            '/api/v1/versions/b/activation/tabledata',
+            query_string={'fields': ','.join(header_fields(html))}
+        ).get_json()['data']
+        texts = [cell['text'] for row in rows for cell in row['cells'].values()]
+        self.assertIn('Co60, Mn54', texts)
+        self.assertIn('Cu ref', texts)
         self.assertIn(self.url('activatedmaterial.overview', 'b'),
                       self.html(self.client.get(self.url('overview', 'b'))))
         response = self.client.get(self.url('activatedmaterial.view', 'b',

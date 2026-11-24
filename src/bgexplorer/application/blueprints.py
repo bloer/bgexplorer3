@@ -260,22 +260,12 @@ class CollectionViews(flask.Blueprint):
 
         @self.get('/')
         def overview():
-            # the table loads its rows from `overview_data`, unless it is
-            # embedded in a form's reference picker
+            # the table loads its rows from the collection's `tabledata`
+            # endpoint, unless it is embedded in a form's reference picker
             return flask.render_template(
                 f'overview_{self.clsname}.html', cls=self.doc_cls,
                 data=overview_queryset()
                 if flask.request.args.get('embedded') else ())
-
-        @self.get('/data')
-        def overview_data():
-            """ All the rows of the `overview` table """
-            context = {}
-            flask.current_app.update_template_context(context)
-            rows = flask.current_app.jinja_env.get_template(
-                'overview_rows.html').make_module(context)
-            html = getattr(rows, self.clsname)(overview_queryset())
-            return flask.jsonify(data=table_rows(html))
 
         @self.get('/api/<objid>')
         def get_json():

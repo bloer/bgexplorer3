@@ -1,6 +1,7 @@
 """ Typed table cells and the table data endpoints """
 import datetime
 import json
+import re
 import unittest
 from unittest import mock
 import numpy as np
@@ -393,3 +394,273 @@ class TestBomTable(TableFixture):
         # the assay is an emission spec: the table is 404 under its collection
         self.assertEqual(self.table(self.assay, 'billofmaterials').status_code,
                          404)
+
+
+HEAD = re.compile(r'<th\b[^>]*>')
+HEAD_FIELDS = re.compile(r'data-(field|fields|href|note|badge)="([^"]*)"')
+
+
+def header_fields(html):
+    """ The field paths the ``<th>`` of a page ask for, as the browser sends them """
+    paths = []
+    for head in HEAD.findall(html):
+        for key, value in HEAD_FIELDS.findall(head):
+            paths += value.split(',') if key == 'fields' else [value]
+    return list(dict.fromkeys(paths))
+
+
+class TestCollectionTabledata(TableFixture):
+    def tabledata(self, collection, fields, **query):
+        response = self.get(f'/{collection}/tabledata', fields=fields, **query)
+        self.assertEqual(response.status_code, 200,
+                         response.get_data(as_text=True))
+        return response.get_json()
+
+    def row(self, data, name, field='name'):
+        return [r for r in data['data']
+                if r['cells'][field]['text'] == name][0]
+
+    def names(self, collection, **query):
+        data = self.tabledata(collection, 'name', **query)
+        return [r['cells']['name']['text'] for r in data['data']]
+
+    def test_component(self):
+        paths = ['name', 'description', 'material', 'mass',
+                 'purchaseinfo.vendor', 'purchaseinfo.partnum',
+                 'hierarchy_level']
+        data = self.tabledata('component', ','.join(paths))
+        self.assertEqual(data['format'], 'plain')
+        self.assertNotIn('columns', data)
+        self.assertEqual(len(data['data']), 5)
+        row = self.row(data, 'c1')
+        self.assertEqual(row['id'], str(self.c1.original_id))
+        self.assertEqual(row['class'], 'component')
+        self.assertEqual(row['url'], self.url(
+            'component.view', objid=str(self.c1.original_id)))
+        cells = row['cells']
+        self.assertEqual(set(cells), set(paths))
+        self.assertEqual(cells['description']['text'], 'a copper part')
+        self.assertEqual(cells['material']['text'], 'copper')
+        self.assertEqual(cells['mass']['text'], '2 kg')
+        self.assertEqual(cells['mass']['sort'], 2.0)
+        self.assertEqual(cells['purchaseinfo.vendor']['text'], 'Acme')
+        self.assertEqual(cells['purchaseinfo.partnum']['text'], 'X-1')
+        # a component without purchase info has empty cells, not a missing key
+        self.assertEqual(self.row(data, 'c2')['cells']['purchaseinfo.vendor']
+                         ['text'], '')
+        a2 = self.row(data, 'a2')
+        self.assertEqual(a2['class'], 'assembly')
+        self.assertGreater(a2['cells']['hierarchy_level']['v'], 1)
+
+    def test_mass_sort_is_in_kg(self):
+        self.c2.mass = '500 g'
+        self.c2.save()
+        cell = self.row(self.tabledata('component', 'name,mass'),
+                        'c2')['cells']['mass']
+        self.assertEqual(cell['text'], '500 g')
+        self.assertAlmostEqual(cell['sort'], 0.5)
+
+    def test_modified_is_a_timestamp(self):
+        cell = self.row(self.tabledata('component', 'name,modified'),
+                        'c1')['cells']['modified']
+        self.assertIsInstance(cell['sort'], float)
+        self.assertRegex(cell['text'], r'^\d{4}-\d\d-\d\d \d\d:\d\d$')
+
+    def test_list_fields_are_parallel_items(self):
+        data = self.tabledata(
+            'emission', 'name,sources.name,sources.rate,sources.generated_from')
+        cells = self.row(data, 'copper assay')['cells']
+        self.assertEqual([i['text'] for i in cells['sources.name']['items']],
+                         ['Th232', 'K40', 'Co60'])
+        rates = cells['sources.rate']['items']
+        self.assertEqual(len(rates), 3)
+        self.assertEqual(len(cells['sources.generated_from']['items']), 3)
+        self.assertIn('10', rates[0]['text'])
+        self.assertAlmostEqual(rates[0]['sort'], 0.01)   # base units: 1/(s kg)
+        self.assertIn('25', rates[1]['text'])
+        e2 = self.row(data, 'e2')['cells']
+        self.assertEqual([i['text'] for i in e2['sources.name']['items']],
+                         ['Th232'])
+        json.dumps(data, allow_nan=False)
+
+    def test_reference_field_is_a_link_cell(self):
+        self.c1.add_owned_spec(EmissionSpec(name='c1 own', sources=[
+            EmissionSource(name='Th232', rate='1 mBq/kg')]))
+        data = self.tabledata('emission', 'name,owner', owned=1)
+        cell = self.row(data, 'c1 own')['cells']['owner']
+        self.assertEqual(cell['text'], 'c1')
+        self.assertEqual(cell['href'], self.url(
+            'component.view', objid=str(self.c1.original_id)))
+        self.assertEqual(self.row(data, 'copper assay')['cells']['owner']
+                         ['text'], '')
+
+    def test_assay_only_fields_on_the_base_collection(self):
+        data = self.tabledata('emission', 'name,sample.vendor,publication.shortlabel')
+        assay = self.row(data, 'copper assay')['cells']
+        self.assertEqual(assay['publication.shortlabel']['text'], 'Smith 2020')
+        self.assertEqual(assay['sample.vendor']['text'], '')
+        self.assertEqual(self.row(data, 'e2')['cells']['sample.vendor']['text'],
+                         '')
+
+    def test_owned_and_type(self):
+        self.c1.add_owned_spec(EmissionSpec(name='c1 own', sources=[
+            EmissionSource(name='Th232', rate='1 mBq/kg')]))
+        self.assertNotIn('c1 own', self.names('emission'))
+        self.assertIn('c1 own', self.names('emission', owned=1))
+        self.assertEqual(self.names('emission', type='Assay'),
+                         ['copper assay'])
+        self.assertEqual(sorted(self.names('component', type='Assembly')),
+                         ['a1', 'a2'])
+        response = self.get('/component/tabledata', fields='name',
+                            type='Nonsense')
+        self.assertEqual(response.status_code, 400)
+
+    def test_hitefficiency(self):
+        data = self.tabledata(
+            'hiteff', 'source,location,nprimaries,primary_particle,norm')
+        self.assertEqual(len(data['data']), 6)
+        row = self.row(data, 'K40', 'source')
+        self.assertEqual(row['cells']['location']['text'], 'c1')
+        self.assertEqual(row['class'], 'hitefficiency')
+        self.assertEqual(row['url'], self.url('hitefficiency.view',
+                                               objid=row['id']))
+
+    def test_hitefficiency_extra_columns(self):
+        HitEfficiency(source='U238', location='c1', geometry='v2',
+                      scalars=dict(v1='0.1 +- 0.01 dru/mBq')).save()
+        data = self.tabledata('hiteff', 'source,location,geometry')
+        geometry = {(r['cells']['source']['text'], r['cells']['location']['text']):
+                    r['cells']['geometry']['text'] for r in data['data']}
+        self.assertEqual(geometry[('U238', 'c1')], 'v2')
+        self.assertEqual(geometry[('Th232', 'c1')], '')
+
+    def test_activation(self):
+        data = self.tabledata('activation', 'name,material,isotopes.isotope')
+        row = self.row(data, 'Cu')
+        self.assertEqual(row['class'], 'activatedmaterial')
+        self.assertEqual(row['cells']['material']['text'], 'copper')
+        self.assertEqual([i['text'] for i in
+                          row['cells']['isotopes.isotope']['items']], ['Co60'])
+
+    def test_text_is_data(self):
+        self.c1.description = '<b>x</b> & "y"'
+        self.c1.save()
+        text = self.row(self.tabledata('component', 'name,description'),
+                        'c1')['cells']['description']['text']
+        self.assertEqual(text, '<b>x</b> & "y"')
+
+    def test_overview_pages_ask_for_valid_fields(self):
+        """ every header of every overview page names fields the endpoint accepts """
+        settings = get_settings('main')
+        settings.hiteffdbconfig.extra_columns = ['geometry']
+        settings.save()
+        for collection, endpoint in tables.VIEW_ENDPOINTS.items():
+            with self.subTest(collection):
+                html = self.html(self.client.get(self.url(f'{endpoint}.overview')))
+                paths = header_fields(html)
+                self.assertTrue(paths, 'the page declares no fields')
+                self.assertIn(f'/{collection}/tabledata', html)
+                self.assertEqual(self.get(f'/{collection}/tabledata',
+                                          fields=','.join(paths)).status_code, 200)
+        self.assertIn('geometry', header_fields(self.html(self.client.get(
+            self.url('hitefficiency.overview')))))
+
+    def test_format_and_errors(self):
+        self.assertEqual(self.tabledata('component', 'name',
+                                        format='latex')['format'], 'latex')
+        self.assertEqual(self.get('/component/tabledata', fields='name',
+                                  format='html').status_code, 400)
+        self.assertEqual(self.get('/nonsense/tabledata', fields='name')
+                         .status_code, 404)
+        self.assertEqual(self.get('/sourceterm/tabledata', fields='name')
+                         .status_code, 404)
+        self.assertEqual(self.get('/component/tabledata', fields='name',
+                                  version='nope').status_code, 404)
+
+    def test_bad_fields(self):
+        too_many = ','.join(f'name{i}' for i in range(table_api.MAX_FIELDS + 1))
+        for fields in ('', ',', 'name,nonsense', 'name,_cls', 'name,_id',
+                       'name,purchaseinfo', 'name,purchaseinfo.nonsense',
+                       'name,.name', too_many):
+            with self.subTest(fields=fields):
+                response = self.get('/component/tabledata', fields=fields)
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(response.get_json()['error']['message'])
+        self.assertEqual(self.get('/component/tabledata').status_code, 400)
+        self.assertIn(str(table_api.MAX_FIELDS), self.get(
+            '/component/tabledata', fields=too_many).get_json()['error']['message'])
+        for fields in ('name,sources', 'name,sources.nonsense'):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.get('/emission/tabledata', fields=fields)
+                                 .status_code, 400)
+        # maps (spectra, extra_metadata) are not table values
+        for fields in ('source,spectra', 'source,extra_metadata'):
+            with self.subTest(fields=fields):
+                self.assertEqual(self.get('/hiteff/tabledata', fields=fields)
+                                 .status_code, 400)
+
+    def test_paging_and_order(self):
+        order = {'order[0][field]': 'name', 'order[0][dir]': 'asc'}
+        data = self.tabledata('component', 'name', draw=3, start=1, length=2,
+                              **order)
+        self.assertEqual(data['draw'], 3)
+        self.assertEqual((data['recordsTotal'], data['recordsFiltered']), (5, 5))
+        self.assertEqual([r['cells']['name']['text'] for r in data['data']],
+                         ['a2', 'c1'])
+        order['order[0][dir]'] = 'desc'
+        data = self.tabledata('component', 'name', length=2, **order)
+        self.assertEqual([r['cells']['name']['text'] for r in data['data']],
+                         ['c3', 'c2'])
+        # without paging parameters all rows come back
+        self.assertEqual(len(self.tabledata('component', 'name')['data']), 5)
+
+    def test_search(self):
+        data = self.tabledata('component', 'name,description,material',
+                              **{'search[value]': 'copper'})
+        self.assertEqual([r['cells']['name']['text'] for r in data['data']],
+                         ['c1'])
+        self.assertEqual((data['recordsTotal'], data['recordsFiltered']), (5, 1))
+        # regex characters are text
+        data = self.tabledata('component', 'name', **{'search[value]': '.*'})
+        self.assertEqual(data['data'], [])
+        response = self.get('/component/tabledata', fields='mass',
+                            **{'search[value]': 'x'})
+        self.assertEqual(response.status_code, 400)
+
+    def test_bad_paging_and_order(self):
+        bad = [{'length': 'abc'}, {'length': 0},
+               {'length': table_api.MAX_TABLE_PAGE + 1},
+               {'start': -1}, {'draw': 'x'},
+               {'order[0][field]': 'mass'},           # not a stored scalar
+               {'order[0][field]': 'description'},    # not in `fields`
+               {'order[0][field]': 'name', 'order[0][dir]': 'sideways'}]
+        for query in bad:
+            with self.subTest(query=query):
+                response = self.get('/component/tabledata',
+                                    fields='name,mass', **query)
+                self.assertEqual(response.status_code, 400)
+                self.assertTrue(response.get_json()['error']['message'])
+        response = self.get('/emission/tabledata', fields='name,sources.name',
+                            **{'order[0][field]': 'sources.name'})
+        self.assertEqual(response.status_code, 400)
+
+    def test_tabledata_is_not_an_object_id(self):
+        """ the static segment wins over plan 05's ``/<collection>/<objid>`` """
+        self.assertEqual(self.get('/component/tabledata', fields='name')
+                         .status_code, 200)
+        self.assertEqual(self.get(f'/component/{self.c1.original_id}')
+                         .status_code, 200)
+        self.assertEqual(self.get('/component/tabledata').status_code, 400)
+
+    def test_etag(self):
+        response = self.get('/component/tabledata', fields='name')
+        etag = response.headers['ETag']
+        again = self.client.get(f'{API}/versions/main/component/tabledata',
+                                query_string={'fields': 'name'},
+                                headers={'If-None-Match': etag})
+        self.assertEqual(again.status_code, 304)
+        self.c1.description = 'changed'
+        self.c1.save()
+        changed = self.get('/component/tabledata', fields='name')
+        self.assertEqual(changed.status_code, 200)
+        self.assertNotEqual(changed.headers['ETag'], etag)

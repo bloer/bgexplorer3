@@ -1,0 +1,44 @@
+{#- The `<th>` of the overview tables, one macro per collection. A `<th>`
+    says which fields of `.../<collection>/tabledata` its column shows
+    (`data-field`/`data-fields`), how (`data-render`, a renderer of
+    bgtables.js) and whether it can be ordered (`data-sort="yes"`) -#}
+{% macro component() -%}
+<th data-field="name" data-render="link" data-sort="yes">Name</th>
+<th data-field="hierarchy_level" data-sort="yes">Hierarchy</th>
+<th data-field="description" data-sort="yes">Description</th>
+<th data-field="material" data-sort="yes">Material</th>
+<th data-field="mass" data-render="quantity" data-sort="yes">Mass</th>
+<th data-field="confidence_rating" data-sort="yes">Confidence</th>
+<th data-fields="purchaseinfo.vendor,purchaseinfo.partnum,purchaseinfo.batch" data-href="purchaseinfo.link" data-sort="yes">Part</th>
+<th data-field="modified" data-render="date" data-sort="yes">Modified</th>
+{%- endmacro %}
+
+{% macro emission() -%}
+<th data-field="name" data-render="link" data-note="description" data-badge="owner" data-badge-title="Belongs to " data-sort="yes">Name</th>
+<th data-fields="sample.material,sample.vendor,sample.partnum,sample.batch" data-sort="yes">Sample</th>
+{%- for name in all_source_names() %}
+<th data-fields="sources.name,sources.rate,sources.generated_from" data-render="sourcerate" data-source-name="{{ name }}" data-sort="yes">{{ name }}</th>
+{%- endfor %}
+<th data-fields="measurement.institution,measurement.technique" data-sort="yes">Measurement</th>
+<th data-fields="publication.org,publication.shortlabel,publication.url,publication.details,publication.reference" data-render="reference" data-sort="yes">Reference</th>
+<th data-field="modified" data-render="date" data-sort="yes">Modified</th>
+{%- endmacro %}
+
+{% macro hiteff() -%}
+<th data-field="source" data-render="link" data-sort="yes">Source</th>
+<th data-field="location" data-sort="yes">Location</th>
+<th data-field="nprimaries" data-sort="yes">Nprimaries</th>
+<th data-fields="primary_particle,primary_spectrum" data-sort="yes">Primary</th>
+<th data-field="norm" data-sort="yes">Multiplier</th>
+{%- for name in settings.hiteffdbconfig.extra_columns %}
+<th data-field="{{ name }}" data-sort="yes">{{ name }}</th>
+{%- endfor %}
+{%- endmacro %}
+
+{% macro activation() -%}
+<th data-field="name" data-render="link" data-sort="yes">Name</th>
+<th data-field="material" data-sort="yes">Material</th>
+<th data-field="isotopes.isotope" data-render="list" data-sort="yes">Isotopes</th>
+<th data-fields="publication.org,publication.shortlabel,publication.url,publication.details,publication.reference" data-render="reference" data-sort="yes">Reference</th>
+<th data-field="modified" data-render="date" data-sort="yes">Modified</th>
+{%- endmacro %}
