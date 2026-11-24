@@ -10,7 +10,6 @@ import functools
 import logging
 import os
 from typing import Optional
-from bson import ObjectId
 from bson.errors import InvalidId
 from mongoengine import ValidationError
 from pint.errors import PintError
@@ -76,7 +75,9 @@ def reported(func):
             raise Reported(str(e), 409, problems=e.problems) from e
         except PermissionError as e:
             raise Reported(str(e), 403) from e
-        except KeyError as e:
+        except IndexError:              # a LookupError too, but a bug
+            raise
+        except LookupError as e:        # a KeyError, or a deleted document
             raise Reported(str(e.args[0]) if e.args else "Not found",
                            404) from e
         except ValueError as e:
@@ -228,10 +229,7 @@ def clone_document(params):
     cls = DOCUMENT_CLASSES[params['cls']]
     check_writable(version)
     original = fetch_document(cls, version, params['objid'], whole=True)
-    copy = original.clone()
-    if hasattr(copy, 'name'):
-        copy.name = f"{original.name} (copy)"
-    copy.save()
+    copy = _clone_one(original)
     return {'id': str(copy.original_id),
             'messages': [[f"Created {copy} as a copy of {original}",
                           'success']],
@@ -317,14 +315,6 @@ def bulk_clone(params):
         'clone', 'Cloned', results, 'document'))
 
 
-def _load_sourceterm(version: str, stid: str):
-    try:
-        return SourceTerm.select_version(version).get(
-            original_id=ObjectId(stid))
-    except SourceTerm.DoesNotExist:
-        raise LookupError(f"No SourceTerm with id {stid}") from None
-
-
 @jobs.job_kind('sourceterms_bulk_delete', label='Deleting source terms',
                **EDIT)
 @reported
@@ -333,7 +323,7 @@ def sourceterms_bulk_delete(params):
     version = params['version']
 
     def delete(stid):
-        _delete_one(_load_sourceterm(version, stid))
+        _delete_one(load_document(SourceTerm, version, stid))
     results = run_items(version, params['ids'], delete, 'deleting')
     return summarise(results, messages=report_messages(
         'delete', 'Deleted', results, 'source term'))
@@ -347,7 +337,7 @@ def sourceterms_bulk_clone(params):
     version = params['version']
 
     def clone(stid):
-        copy = _load_sourceterm(version, stid).clone().save()
+        copy = load_document(SourceTerm, version, stid).clone().save()
         return None, str(copy.original_id)
     results = run_items(version, params['ids'], clone, 'copying')
     return summarise(results, messages=report_messages(

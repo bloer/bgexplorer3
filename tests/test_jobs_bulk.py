@@ -286,6 +286,13 @@ class TestSourceTermBulk(AppTestCase):
         self.assertTrue(body['results'][1]['error'])
         self.assertEqual(self.count(), before - 2)
 
+    def test_a_missing_or_malformed_id_reads_like_other_collections(self):
+        body = self.post('delete', ['x', str(ObjectId())]).get_json()
+        for result in body['results']:
+            self.assertFalse(result['ok'])
+            self.assertIn('No SourceTerm with id', result['error'])
+            self.assertIn('may have been deleted', result['error'])
+
     def test_a_read_only_version_is_refused(self):
         vc.create_tag('t', 'main')
         response = self.post('delete', self.ids, version='t')

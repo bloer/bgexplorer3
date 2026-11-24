@@ -131,6 +131,19 @@ class TestAttachments(MutationCase):
         self.assertIn('read-only', str(raised.exception))
         self.assertEqual(self.uploads_left(), set())
 
+    def test_a_document_deleted_meanwhile_is_a_404_not_a_fault(self):
+        path = appjobs.save_upload(
+            mock.Mock(save=lambda path: open(path, 'wb').close()))
+        with self.assertRaises(job_kinds.Reported) as raised:
+            job_kinds.add_attachment({
+                'cls': 'EmissionSpec', 'version': 'b',
+                'objid': str(ObjectId()), 'path': path,
+                'filename': 'note.txt', 'mimetype': 'text/plain',
+                'description': 'a note'})
+        self.assertEqual(raised.exception.job_data['status'], 404)
+        self.assertIn('may have been deleted', str(raised.exception))
+        self.assertEqual(self.uploads_left(), set())
+
     def test_read_only_makes_no_job_and_leaves_no_file(self):
         vc.create_tag('t', 'main')
         self.assertEqual(self.attach('t').status_code, 403)
