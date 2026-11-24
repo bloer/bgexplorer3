@@ -70,7 +70,9 @@ This plan adds **no** `/api/v1` endpoint. It converts existing UI routes (HTML p
 | POST | `/explore/<v>/emission/radiopurity` | `emission` | job | `import_assays` (not in the contract list) | `version, term, synonyms, selected` |
 | GET | `/explore/<v>/emission/radiopurity` | `emission` | **sync, unchanged** | none | search page; reads only, nothing is saved |
 
-Also changed, without a new kind: every converted route, and the already-converted `edit`, `delete`, `clone` and `edit_settings` routes, call `reject_read_only` instead of `check_writable` (Task 10), so a locked version queues the edit instead of answering 403.
+Also changed, without a new kind: every converted route, and the already-converted `edit`, `delete`, `clone` and `edit_settings` routes, call `reject_read_only` instead of `check_writable` (Task 10), so a locked version queues the edit instead of answering 403, while a tag or other read-only version still gets a 403 whose message says it is read-only and that the change is not permitted.
+
+**There is no eager switch per request, in the API or the pages.** Whether a job runs inline is deployment config only (`JOBS_MODE`: `eager` is the default under `TESTING`; `thread` or `process` in production). A client chooses only how long to wait for the result: `Prefer: respond-async` (always `202` and a job URL) or `Prefer: wait=N` (up to 3600 s; the default is `JOBS_API_WAIT_SECONDS`), and `Preference-Applied` reports what was used (`application/api.py`, `docs/api.md`). A locked version therefore behaves the same in every mode: the edit is accepted and the job waits for the lock. The new lock tests use `acquire_lock` for a foreign lock.
 
 `import_item` is `EDIT` scoped to the destination, not `WHOLE`: `import_document` already takes `hold_locks([to_tag, from_tag])`, and it only reads `from_tag`, so a concurrent edit of the source version waits on the lock for the short time it takes and nothing needs to be excluded for longer.
 
@@ -91,7 +93,7 @@ Also changed, without a new kind: every converted route, and the already-convert
 
 ```python
 # application/jobs.py
-def reject_read_only(version: str) -> None: ...      # 403 for tags; a lock is accepted
+def reject_read_only(version: str) -> None: ...      # 403 "no permission" for tags; a lock is accepted
 def save_upload(upload: werkzeug FileStorage) -> str: ...   # path in files_dir()
 def remove_upload(path: str) -> None: ...            # ignores a missing file
 
@@ -199,10 +201,17 @@ class TestRejectReadOnly(AppTestCase):
         vc.create_version('main')
         vc.create_version('b', 'main')
 
-    def test_a_tag_is_refused(self):
+    def test_a_tag_is_refused_and_the_message_says_why(self):
         vc.create_tag('t', 'main')
-        with self.assertRaises(ReadOnlyVersionError):
+        with self.assertRaises(ReadOnlyVersionError) as caught:
             appjobs.reject_read_only('t')
+        # a permissions refusal, naming the version and the way out
+        message = str(caught.exception)
+        self.assertIn("'t'", message)
+        self.assertIn('read-only', message)
+        self.assertIn('permission', message)
+        self.assertNotIsInstance(caught.exception, VersionLockedError)
+
 
     def test_a_locked_version_is_accepted_so_that_the_job_can_wait(self):
         token = acquire_lock('b', 'someone else')
@@ -221,7 +230,7 @@ if __name__ == '__main__':
 
 - [ ] **Step 2: Run, expect failure** — `$BGX_PYTEST tests/test_job_items.py -v` → `AttributeError: module ... has no attribute 'item_ok'` (and `reject_read_only`).
 
-- [ ] **Step 3: Implement `jobs.py` helpers.** Add near `new_upload_path` (the file already imports `os`, `flask`; add `from ..versioning.verdoc import check_writable, VersionLockedError` to the existing `verdoc` import line):
+- [ ] **Step 3: Implement `jobs.py` helpers.** Add near `new_upload_path` (the file already imports `os`, `flask`; change the existing `from ..versioning.verdoc import current_user_name` to import `check_writable, ReadOnlyVersionError, VersionLockedError, current_user_name`):
 
 ```python
 def save_upload(upload) -> str:
@@ -241,12 +250,22 @@ def remove_upload(path: str) -> None:
 
 def reject_read_only(version: str) -> None:
     """ Refuse a change to a tag or other read-only version at once, as a
-    403. A version that is only locked at the moment is accepted: the job
-    waits for the lock to end (`retry_on=VersionLockedError`) """
+    403 whose message says that nobody may change it ("Version 't' is
+    read-only: you don't have permission to change it ..."). This is a
+    permission, not a transient state: it cannot be cured by waiting.
+
+    A version that is only locked at the moment (a merge or another job is
+    running) is accepted, because that is transient: the job waits for the
+    lock to end (`retry_on=VersionLockedError`) and the page says "queued".
+    """
     try:
         check_writable(version)
     except VersionLockedError:
         pass
+    except ReadOnlyVersionError as e:
+        raise ReadOnlyVersionError(
+            f"{e}: you don't have permission to change it. Make your change "
+            "in an editable version (clone it first if need be).") from e
 ```
 
 - [ ] **Step 4: Implement the `job_kinds.py` helpers.** Add `import contextlib`, `import logging`, `from typing import Optional`, and `from .jobs import build_url, export_path, remove_upload` (extend the existing import). After `reported`:
@@ -1995,8 +2014,21 @@ def import_assays(params):
             release_lock('b', token)
         for job in models.Job.objects:
             self.assertEqual(self.finish(job.id).status, 'succeeded')
+
+    def test_a_tag_is_still_a_403_that_says_why(self):
+        """ Read-only is a permission, not a wait: tags are refused at once,
+        in the page and in JSON, and the text says so """
+        vc.create_tag('t', 'b')
+        url = self.url('component.edit', 't', object=self.c1)
+        for headers in ({}, {'Accept': 'application/json'}):
+            response = self.client.post(url, data={'description': 'x'},
+                                        headers=headers)
+            self.assertEqual(response.status_code, 403)
+            self.assertIn(b'permission', response.data)
+        self.assertEqual(models.Job.objects.count(), 0)
 ```
-Run: `$BGX_PYTEST tests/test_jobs_edits.py -k lock -v`; expected FAIL (403 instead of 303).
+
+Run: `$BGX_PYTEST tests/test_jobs_edits.py -k "lock or tag" -v`; the lock tests fail (403 instead of 303), the tag test fails on the missing "permission" text.
 
 - [ ] **Step 2: Replace the calls.** `grep -n "check_writable(" src/bgexplorer/application/*.py` lists the remaining request-side uses (the 14 in `blueprints.py` that Tasks 2-9 did not already replace, `versions.py:174`). Replace each `check_writable(flask.g.active_version)` / `check_writable(tag)` by `appjobs.reject_read_only(...)` (in `versions.py` import `reject_read_only` from `.jobs`), and remove the `check_writable` import where it is no longer used. Do not touch `job_kinds.py`: inside a job `check_writable` is right, because `VersionLockedError` there means "retry". The API's `check_editable` (`api.py`) already tests only `record.editable`, so the API did not have this problem; check that no other API endpoint calls `check_writable` in the request (`grep -n "check_writable" src/bgexplorer/application/api.py src/bgexplorer/application/*_api.py`).
 
@@ -2058,4 +2090,4 @@ Run it. If it lists a call, read the line: if it is a mutation Tasks 2-9 missed,
 
 1. **Extra kinds.** `import_documents` (`/import`) and `import_assays` (radiopurity) are not in the contract's list. They are request-thread mutations, so they are included. The radiopurity question is settled: `GET /radiopurity` (search) stays synchronous and only the import `POST` is an `EDIT` job; because the job repeats the HTTP search, it holds up other edits of that version for that time, which was accepted as less disruptive than tying up a web worker.
 2. **Flash escaping.** `base.html` prints `{{ message }}` escaped, so the existing flashes built with `<ul><li>` (import report, radiopurity, `import_from` missing references) show literal tags. T8 and T9 emit plain text; T7 leaves the `import_from` flash as it is because `tests/test_import_document.py` pins it. Fixing the display (an `|safe` on a message list, or a structured `messages` entry) is separate work.
-3. **`reject_read_only` on existing routes (T10)** changes locked-version behaviour from 403 to "queue and wait" for edit, delete, clone, settings and import. That is what the `EDIT` kinds were declared for; say so if a 403 is preferred for some pages.
+3. **`reject_read_only` on existing routes (T10)** changes locked-version behaviour from 403 to "queue and wait" for edit, delete, clone, settings and import. That is what the `EDIT` kinds were declared for. Decided in review: keep it, provided that the refusal for tags and other read-only versions stays a clear 403 that says it is a permissions matter (the message and its test are in T1).

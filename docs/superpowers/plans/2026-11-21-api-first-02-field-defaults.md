@@ -6,8 +6,9 @@
 
 **Architecture:**
 
-- **Derived fields.** `derived=True` is a keyword on the field constructor (MongoEngine passes unknown keywords through to `BaseField`, so no field subclass is needed). `derived_fields(cls)` in `versioning/verdoc.py` returns the names. It replaces `importexport.DERIVED_FIELDS` and feeds the one template that hides derived fields.
+- **Derived fields.** `derived=True` is a keyword on the field constructor (MongoEngine passes unknown keywords through to `BaseField`, so no field subclass is needed). `derived_fields(cls)` in `versioning/verdoc.py` returns the names. It replaces `importexport.DERIVED_FIELDS` and feeds the one template that hides derived fields. The marked fields are `HitEfficiency.scalars_keys`, `spectra_keys`, `rois` (and, from Task 4, `spectra_digest`) and `Component.hierarchy_level` (recomputed by `Assembly.clean()`, always 1 for a plain component; an imported value is dropped and rebuilt, and plan 05 makes it read-only in the API).
 - **Default queries.** There is no registry, no `Role` enum and no `roles.py`. `HitEfficiency` declares its own `objects` manager excluding `spectra`. A plain mixin class `HasAttachments` (in `models/fields.py`, below `AttachmentsField`) declares `attachments` and an `objects` manager excluding `attachments__data`; `Component`, `ActivatedMaterial` and `EmissionSpec` list it before `VersionedDocument` in their bases (the subclasses `Assembly`, `CosmogenicActivation`, `Assay` and `RadonExposure` inherit it). Opt-in is `.all_fields()` at the call site (or `doc.reload()`); there is no wrapper.
+- **One spectrum at a time (`with_spectra`).** `.fields(spectra__s1=1)` alone cannot be used: on a `HitEfficiency` it is inclusion-only, so it loads that spectrum and *nothing else* (verified; `source`, `scalars` and `rois` come back unloaded). The working form is `.all_fields().only(<every declared field but spectra>, 'spectra.s1')`, which loads everything plus just that spectrum (verified, also against the default `exclude('spectra')`). It is wrapped once, as `with_spectra(queryset, names)` in `models/hiteff.py`, because three readers need it and the spectrum-name edge cases below must be handled in one place. This is the single deliberate exception to "no wrapper helpers". The audit (Inventory) found three paths that read only some spectra: `load_hiteffs(spectra='name')` (the per-spectrum budget plot), `_check_rois` and `store_rois` (an ROI reads exactly one spectrum, `link_spectrum`, but both used to load every spectrum of every hit efficiency of the version). Every *write* path (add, rename, delete and import of a spectrum) stays on `.all_fields()` on purpose: `clean()` rebuilds `spectra_keys`, `spectra_digest` and every ROI from a fully loaded map and skips all three on a partial document, and assigning a whole `spectra` map to a partial document would drop the spectra that were not loaded (verified). Two edge cases: a name containing `.` or `__`, starting with `$`, or empty cannot be written as a projection path (verified: MongoEngine silently loads *nothing*; the old `exclude(f'spectra.{key}')` had the same latent bug) so `with_spectra` falls back to loading all spectra for such a name; and `only()` does not load *undeclared* attributes, and `HitEfficiency` is a dynamic document, so `with_spectra` documents must not be used to read dynamic attributes (none of the three readers does).
 - **Spectra digest.** `HitEfficiency.spectra_digest` is a derived `MapField(StringField())` of `name -> "<units> <binsunit> <sha1>"`, computed in `clean()` while spectra are loaded. Version comparison and merge read the default projection, which now includes the digest and not the spectra, so a changed spectrum shows up as a changed digest entry. Why a map keyed by name and not the flat list of hashes in the brief:
   - the diff is per name (`spectra_digest.s1` changed, `spectra_digest.s2` added) with no extra code, because `diff.py` already walks dicts;
   - nothing has to be sorted or kept aligned with `spectra_keys`: a list would have to be ordered by name, and an insertion in the middle would show as many changed entries;
@@ -22,6 +23,8 @@
 
 **How this plan was checked.** The final state of Tasks 1–5 (all source edits and all test code below) was applied to a scratch copy of the tree and run against a scratch database `bgx_p2` (dropped afterwards): the test file assembled mechanically from the code blocks of this plan passes (45 tests; pyflakes clean), and the whole existing suite was run once (885 tests, ~12 min) to find the tests that need `.all_fields()` (Task 3 Step 7: 17 real failures, listed there). After applying those fixes only the affected files were re-run (97 passed); the *entire* suite was not re-run after the fixes (unverified, Task 3 Step 8 does it). Plan 01's real `schema.py` is not in that tree; a stand-in with `SCHEMA_VERSION`, a `migration` decorator and the migration function was used, so the registry, the command and `create_app` behaviour are **unverified** (listed in Known limits). Each task's *intermediate* state was not run on its own: "fails before / passes after" statements for Tasks 1–2 follow from reading the code.
 
+**Added after that run (not part of it; unverified as a whole).** `Component.hierarchy_level` as a derived field; `with_spectra` and its use in `load_hiteffs`, `_check_rois` and `store_rois`; `HitEfficiency._check_spectrum_loaded` and the rewritten ROI/termcalc guards (with their tests, `TestWithSpectra`, `TestRoiLoads`, the extra `TestRoiGuards` cases and the hierarchy tests). What *was* verified by experiment against the real `HitEfficiency`/`HistogramField` and a default `exclude('spectra')`: the projection forms in the "One spectrum at a time" note, the partial-save behaviour, `is_loaded`, the unsafe-name behaviour and that `only()` skips dynamic attributes. The first execution of Tasks 1–2 and 5 must run the new tests and fix them if a detail (a fixture name, a constructor argument) is off.
+
 ---
 
 ## Global Constraints
@@ -33,7 +36,7 @@ Everything in the repo's `CLAUDE.md` and the overview applies. In particular:
   The full suite takes about 14 minutes. Never point tests at a database with real data; drop the scratch database afterwards.
 - **Branch:** `git switch -c api-first-02-field-defaults develop` (plan 01's branch must be merged into `develop` first). One commit per task, never push.
 - **Behaviour neutral until Task 3.** Tasks 1 and 2 must leave the suite green with no change to what any page or endpoint shows. Task 3 is the flip; Task 3's own suite run is the proof.
-- **No new dependencies.** No Role/registry/helper layers: if a call site needs a heavy field it writes `.all_fields()`; if it does not, it writes nothing.
+- **No new dependencies.** No Role/registry/helper layers: if a call site needs a heavy field it writes `.all_fields()`; if it does not, it writes nothing. The one exception is `with_spectra` (see "One spectrum at a time" above), for the loads that need only some spectra.
 - A line only changes if the plan says so. Reviewed-and-left-alone sites are listed in the Inventory.
 - **Test file.** Everything lives in the new `tests/test_field_defaults.py`. The code blocks of Tasks 1–5 are appended to it in order; each task lists the imports it adds (put them at the top). The fixtures follow the existing tests: a plain `unittest.TestCase` with `connect_test_db()` and a `setUp` that drops the versioned collections and calls `vc.create_version('main')` (as `tests/test_import_document.py`), and `AppTestCase` from `tests/test_app_components.py` (app, client, `url()`, `html()` and the per-test database reset) for page tests.
 
@@ -41,19 +44,21 @@ Everything in the repo's `CLAUDE.md` and the overview applies. In particular:
 
 1. **Dereferenced references become partial documents.** `Component.specs`/`spec_entries[i].spec`, `ActivatedMaterial` references and `HitEfficiency` references dereference through `ref_cls.objects`, so under the new default they come back with attachments/spectra not loaded. Every consumer of a dereferenced document that reads a heavy field must reload or the result is silently empty. Known consumers are fixed in Tasks 2, 3, 5; the Inventory lists what was audited.
 2. **`clone()` on a partial document raises.** `VersionedDocument.clone()` refuses a document with `_query_fields` set (`ValueError: Can't clone a partly loaded document`, verified). So every caller of `clone()` needs `.all_fields()` or `reload()`: `bulk_clone` (`.all_fields()`), the `clone_document` job (`whole=True`), `Component.clone` and `make_specific` (reload the owned/shared spec). The tests in Task 3 pin each.
-3. **Silent empty results.** A partial document that is asked for its spectra returns empty, not an error. Two readers (`SpectrumROI.evaluate` and the termcalc spectrum code) get explicit raises (Tasks 2, 5).
+3. **Silent empty results.** A partial document that is asked for its spectra returns empty, not an error. Two readers (`SpectrumROI.evaluate` and the termcalc spectrum code, both modes) get explicit raises (Tasks 2, 5). The check for one named spectrum is `spectra_keys`-based, so a spectrum that does not exist is still just "no value", not an error.
 4. **Managers do not chain.** `HasAttachments.objects` is *replaced*, not combined, by any `objects` defined on a class that also uses the mixin. The mixin's docstring says so; the expected-exclusions table test (Task 3) catches the day someone adds a second default exclude and forgets this.
 5. **Missing digest shows as a difference.** A version created before the migration, or raw-inserted by archive import, has no digest. Compared with a document that has one it reports every spectrum as `added`. The migration and `rebuild_spectra_digests` close this; a test pins the behaviour.
 6. **Archive import bypasses `clean()`.** Hence `rebuild_spectra_digests`. (`import_documents`, the single-document JSON import, does go through validation and recomputes derived fields; both are tested.)
 7. **Partial saves keep the excluded data.** Verified; Task 3 pins it with a test because everything else depends on it.
 8. **`.only()` under a default exclude** silently does not load the excluded field. Use `.all_fields().only(...)`. `fields_query` (plan 05) must do so.
-9. **`is_loaded()` is False for "left out, entirely or in part"**: a named-spectrum load (all but one spectrum excluded) reports `is_loaded('spectra') == False` although the one spectrum is there.
+9. **`is_loaded()` is False for "left out, entirely or in part"**: a `with_spectra` load reports `is_loaded('spectra') == False` although the requested spectra are there. Code that needs "all of them" must use `_check_spectra_loaded()`; code that needs one uses `_check_spectrum_loaded(name)`, which looks at the map and `spectra_keys`, not at `is_loaded`.
 10. **Migration idempotency.** `add_spectra_digest` can be run twice, or after a partial run.
+11. **Spectrum names that are not projection-safe.** A name with `.` or `__`, a leading `$`, or an empty name is accepted and stored today (no validation). Projecting on it silently loads nothing. `with_spectra` falls back to all spectra for such names; a test pins that the spectrum is still found. (Rejecting such names on create is a separate, post-beta decision.)
+12. **`remove_spectrum` of a spectrum an ROI links to.** The ROI guard must not raise there (`spectra_keys` still lists the removed name while `clean()` runs); it is tested in Task 5.
 
 ## Contract notes (for the overview and plans 03–06)
 
 - **No `models/roles.py`, no `Role`, `fields_with`, `hidden_keys`, `deferred_fields`, `FIELD_ROLES`, `STORAGE_KEYS`, no `bulky=`.** Any plan text using those must say `derived_fields(cls)`, `HasAttachments`, or "the class's default queryset".
-- `bgexplorer.versioning.verdoc.derived_fields(cls) -> tuple[str, ...]`. For `HitEfficiency`: `scalars_keys`, `spectra_keys`, `rois`, `spectra_digest`.
+- `bgexplorer.versioning.verdoc.derived_fields(cls) -> tuple[str, ...]`. For `HitEfficiency`: `scalars_keys`, `spectra_keys`, `rois`, `spectra_digest`. For `Component` and its subclass `Assembly`: `hierarchy_level`. Nothing else is derived (`mass` and the other sums of an `Assembly` are recomputed too, but stay writable for now; see Known limits).
 - `bgexplorer.models.fields.HasAttachments`: plain class; `attachments` field plus `objects` manager excluding `attachments__data`. Because it is listed first, `attachments` is the *first* entry in `_fields_ordered` of the classes that use it (visual order in views and forms may shift; see Known limits).
 - **Default excludes (verified by a test over every versioned class):** `attachments.data` for Component, Assembly, EmissionSpec, RadonExposure, Assay, CosmogenicActivation, ActivatedMaterial; `spectra` for HitEfficiency; nothing for VersionSettings and SourceTerm.
 - **Opt-in to heavy fields is `queryset.all_fields()`** (or `doc.reload()` for a document already in hand; `reload()` with no arguments loads everything). `documents.load_document(cls, version, objid, whole=False)` from plan 03 is unchanged; `whole=True` calls `.all_fields()`.
@@ -62,14 +67,15 @@ Everything in the repo's `CLAUDE.md` and the overview applies. In particular:
 - **Added stored field:** `HitEfficiency.spectra_digest` (`MapField(StringField())`), derived. `SCHEMA_VERSION` becomes 2.
 - `api.HIDDEN_FIELDS` stays as an explicit refusal list in `api.py`; it is not computed.
 - `fields_query(qs, fields)` (plan 05) switches from `.only(...)` to `.all_fields().only(...)`; this plan makes that necessary.
-- `SpectrumROI.evaluate` raises `ValueError` (via `hiteff._check_spectra_loaded()`) if spectra are not loaded, instead of returning `None`.
+- `SpectrumROI.evaluate` raises `ValueError` (via `hiteff._check_spectrum_loaded(self.link_spectrum)`) if its spectrum exists but was not loaded, instead of returning `None`. A spectrum that does not exist still gives `None`.
+- `bgexplorer.models.hiteff.with_spectra(queryset, names=None)`: `queryset` loading every field and only the spectra in `names` (`None` = all, which is `.all_fields()`; `[]` = none). `HitEfficiency._check_spectrum_loaded(name)` and `_check_spectra_loaded()` are the guards. API handlers that need one spectrum of one document use `with_spectra(HitEfficiency.select_version(v)(original_id=oid), [name])`.
 - **Endpoints added: none.**
 
 ## Deliberate differences from the brief
 
 - **Task order.** The brief lists the mixin and manager first; here the behaviour-neutral reader fixes (`.all_fields()` at readers that must see heavy data) come *before* the default flip, so every commit is green.
 - **`spectra_digest` is a `MapField(StringField())`** of `"<units> <binsunit> <sha1>"` keyed by spectrum name, not a flat list of hashes; see the rationale under Architecture.
-- **`hierarchy_level` is not derived.** It is recomputed on save, but it is a stored, indexed, user-visible field and import of it is harmless. Open question for review, not changed here.
+- **`hierarchy_level` is derived** (decided in review). It stays a stored field (queried and sorted on), but an imported value is dropped, and the API treats it as read-only. For a plain `Component` that means an import always yields 1.
 - **Stray `cache_token`/`calc_token`** in imported HitEfficiency JSON (the old `DERIVED_FIELDS` listed them but no class has them) become ordinary dynamic attributes, because `HitEfficiency` is a dynamic document. Nothing writes them any more. Unverified against real archives; check on first import of an old archive.
 
 ## Inventory (audited call sites)
@@ -85,10 +91,13 @@ Verified by reading the code at the commit this plan is written against. Paths a
 | `blueprints.py` `clone` (l.500) | submits the `clone_document` job | unchanged: the job loads with `whole=True` |
 | `application/job_kinds.py` `_load` (l.76-81) | `CollectionViews.DEFERRED_FIELDS` | `select_version(version)`, `.all_fields()` if `whole` |
 | `application/relativeto.py:33`, `models/sourceterm.py:344`, `:698` (`HitEffIndex.load`) | explicit `.exclude('spectra')` / `attachments__data` | nothing (the default does it) |
-| `models/sourceterm.py` `load_hiteffs` (l.622) | `spectra` tri-state, `.exclude('spectra')` for `False` | `.all_fields()` for `True` or a name (then exclude the other spectra); `False` keeps `.exclude('spectra')` |
-| `models/sourceterm.py` `check_version_units` | reads `spectra` through the default | `.all_fields()` |
-| `models/hiteff.py` `_check_rois`, `store_rois` | read `spectra` through the default | `.all_fields()` |
+| `models/sourceterm.py` `load_hiteffs` (l.622) | `spectra` tri-state; a name is loaded by a `distinct('spectra_keys')` query plus an exclude of every other spectrum; `False` excludes `spectra` | `with_spectra(query, None)` for `True`, `with_spectra(query, [name])` for a name (no `distinct` query any more); `False` keeps `.exclude('spectra')` |
+| `models/sourceterm.py` `check_version_units` | reads every spectrum through the default | `.all_fields()` (needs all of them) |
+| `models/hiteff.py` `_check_rois` | loads every spectrum of every matching hit efficiency, to read the ROIs' spectra | `with_spectra(..., {roi.link_spectrum ...})` |
+| `models/hiteff.py` `store_rois` | same, for every hit efficiency of the version | `with_spectra(..., {roi.link_spectrum ...})` |
+| `models/hiteff.py` `add_spectrum`, `rename_spectrum`, `remove_spectrum`, `blueprints.py` spectrum import/rename/delete, the spectrum jobs, `spectra_json` | load every spectrum (`loads('spectra')`) | `.all_fields()` / `reload()`, deliberately **not** partial: `clean()` rebuilds `spectra_keys`, `spectra_digest` and the ROIs from the whole map and skips them on a partial document, and assigning `spectra` on a partial document drops the rest (verified). Plan 04's rename/delete jobs do not load in the request, only in the job. |
 | `models/termcalc.py` `_scaled_spectra`, `_block` (`spectra is True`) | silently empty on partial | `hiteff._check_spectra_loaded()` |
+| `models/termcalc.py` `_block` (`spectra` a name) | silently empty if the spectrum was not loaded | `hiteff._check_spectrum_loaded(name)` |
 | `models/component.py` `Component.clone` (l.242), `make_specific` (l.218) | assume a dereferenced spec has attachments | `if not spec.is_loaded('attachments'): spec.reload()` |
 | `versioning/diff.py` l.148/244, `versioning/control.py` l.381 | raw `coll.find(..., bulky)` | `cls.objects(id__in=ids).as_pymongo()`; `compare_document` uses the plain `select_version(...)` |
 | `versioning/verdoc.py:365`, `models/component.py:86`, `emissionspec.py:198`, `cosmogenic.py:57`, `docs/development.md:56` | `VERSION_BULKY_FIELDS` | deleted |
@@ -104,10 +113,10 @@ Verified by reading the code at the commit this plan is written against. Paths a
 |---|---|
 | `src/bgexplorer/versioning/verdoc.py` | add `derived_fields`; delete `VERSION_BULKY_FIELDS` |
 | `src/bgexplorer/models/fields.py` | add `HasAttachments`; remove `InlineAttachment.thumbnail` |
-| `src/bgexplorer/models/hiteff.py` | `derived=True`; `objects` manager; `spectra_digest`, `spectrum_digest`, `digests_from_son`; `clean()`; `_check_rois`, `store_rois` |
-| `src/bgexplorer/models/component.py`, `emissionspec.py`, `cosmogenic.py` | mixin bases; drop `attachments =` and `VERSION_BULKY_FIELDS`; clone fixes |
+| `src/bgexplorer/models/hiteff.py` | `derived=True`; `objects` manager; `with_spectra`, `_check_spectrum_loaded`; `spectra_digest`, `spectrum_digest`, `digests_from_son`; `clean()`; `_check_rois`, `store_rois` |
+| `src/bgexplorer/models/component.py`, `emissionspec.py`, `cosmogenic.py` | `hierarchy_level` `derived=True`; mixin bases; drop `attachments =` and `VERSION_BULKY_FIELDS`; clone fixes |
 | `src/bgexplorer/models/settings.py` | `SpectrumROI.evaluate` guard |
-| `src/bgexplorer/models/termcalc.py` | guards |
+| `src/bgexplorer/models/termcalc.py` | guards (both modes) |
 | `src/bgexplorer/models/sourceterm.py` | `load_hiteffs`, `check_version_units`, redundant excludes |
 | `src/bgexplorer/models/schema.py` | `SCHEMA_VERSION = 2`, `add_spectra_digest` |
 | `src/bgexplorer/models/signals.py` | `rebuild_spectra_digests`; `after_import` |
@@ -122,7 +131,7 @@ Verified by reading the code at the commit this plan is written against. Paths a
 
 ## Task 1: `derived=` keyword, `derived_fields` helper, migrate the old users
 
-Behaviour neutral. **Files:** `versioning/verdoc.py`, `models/hiteff.py`, `models/importexport.py`, `application/app.py`, `application/templates/view_hitefficiency.html`, `tests/test_field_defaults.py`.
+Behaviour neutral. **Files:** `versioning/verdoc.py`, `models/hiteff.py`, `models/component.py`, `models/importexport.py`, `application/app.py`, `application/templates/view_hitefficiency.html`, `tests/test_field_defaults.py`.
 
 - [ ] **Step 1: Write the tests.** Create `tests/test_field_defaults.py`. There is no existing test of the derived-field import or of the template hiding, so these are new. The import test uses `import_documents(doc_cls, docs, version)` (`models/importexport.py`), which validates and runs `clean()`, so stale derived values in the JSON must come out recomputed.
 
@@ -134,7 +143,7 @@ import numpy as np
 from mongoengine import disconnect
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
-from bgexplorer.models.component import Component
+from bgexplorer.models.component import Assembly, Component
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.histogram import Histogram
 from bgexplorer.models.importexport import import_documents
@@ -187,9 +196,13 @@ class TestDerivedFields(DbTestCase):
         self.assertEqual(sorted(derived_fields(HitEfficiency)),
                          ['rois', 'scalars_keys', 'spectra_keys'])
 
+    def test_hierarchy_level(self):
+        self.assertEqual(derived_fields(Component), ('hierarchy_level',))
+        self.assertEqual(derived_fields(Assembly), ('hierarchy_level',))
+
     def test_not_derived(self):
-        self.assertEqual(derived_fields(Component), ())
         self.assertNotIn('spectra', derived_fields(HitEfficiency))
+        self.assertNotIn('mass', derived_fields(Component))
 
     def test_rebuilt_on_save(self):
         h = make_hiteff(scalars=dict(v1='1 dru/mBq'))
@@ -214,6 +227,19 @@ class TestImportRebuildsDerived(DbTestCase):
         self.assertEqual(stored['rois'], {})
 
 
+class TestImportRebuildsHierarchyLevel(DbTestCase):
+    def test_a_stale_level_is_dropped(self):
+        vc.create_version('b')
+        for cls, name in ((Component, 'c'), (Assembly, 'a')):
+            with self.subTest(cls=cls.__name__):
+                son = raw(cls(name=name).save())
+                son['hierarchy_level'] = 7
+                report = import_documents(cls, [son], 'b')
+                self.assertEqual(report.errors, [])
+                self.assertEqual(
+                    raw(report.created[0])['hierarchy_level'], 1)
+
+
 class TestDerivedInTemplates(AppTestCase):
     def setUp(self):
         super().setUp()
@@ -233,7 +259,7 @@ class TestDerivedInTemplates(AppTestCase):
         self.assertIn('s1', html)
 ```
 
-Run `tests/test_field_defaults.py`: expect `ImportError: cannot import name 'derived_fields'` (the template test would pass without the change, since the old template hid the same three names by hand; it is here to prove the replacement hides the same fields).
+Run `tests/test_field_defaults.py`: expect `ImportError: cannot import name 'derived_fields'` (once the import works, `TestImportRebuildsHierarchyLevel` fails with `7 != 1` until `hierarchy_level` is marked; the template test would pass without the change, since the old template hid the same three names by hand, and is here to prove the replacement hides the same fields).
 
 - [ ] **Step 2: Implement.**
 
@@ -262,6 +288,14 @@ and to the `rois` field, further down in the same class:
                     required=False, default=dict, derived=True)
 ```
 
+`models/component.py` l.104:
+
+```python
+    hierarchy_level = IntField(default=1, derived=True, help_text="how many levels of nested components are below us?")
+```
+
+(`Assembly.clean()` already recomputes it from its children on every save; a plain component keeps the default 1. The component pages and forms name their fields explicitly, so nothing else changes.)
+
 `models/importexport.py`: delete the `DERIVED_FIELDS` tuple (l.18, with its `cache_token`/`calc_token` entries), import `derived_fields` from `..versioning.verdoc` (it already imports `strip_identity` from there) and replace the loop at l.99:
 
 ```python
@@ -285,8 +319,11 @@ Every reader that must see heavy data says so explicitly *before* the default ch
 - [ ] **Step 1: Tests.** Add to `tests/test_field_defaults.py`:
 
 ```python test:imports
+from unittest import mock
+
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
-from bgexplorer.models.settings import get_settings
+from bgexplorer.models.hiteff import _check_rois, store_rois, with_spectra
+from bgexplorer.models.settings import SpectrumROI, get_settings
 from bgexplorer.models.sourceterm import (SourceTerm, check_version_units,
                                           load_hiteffs)
 from bgexplorer.models.termcalc import TermCalculator
@@ -306,12 +343,15 @@ class TestReaders(DbTestCase):
 
     def test_load_hiteffs(self):
         for spectra, expected in ((True, ['s1', 's2']), ('s1', ['s1']),
-                                  ('s2', ['s2'])):
+                                  ('s2', ['s2']), ('nope', [])):
             with self.subTest(spectra=spectra):
                 he = load_hiteffs([self.term], spectra)[self.h.original_id]
                 # a named spectrum is a partial load of `spectra`
                 self.assertEqual(he.is_loaded('spectra'), spectra is True)
                 self.assertEqual(sorted(he.spectra), expected)
+                # all the other fields are there in every case
+                self.assertIn('v1', he.scalars)
+                self.assertEqual(sorted(he.spectra_keys), ['s1', 's2'])
         he = load_hiteffs([self.term], False)[self.h.original_id]
         self.assertFalse(he.is_loaded('spectra'))
 
@@ -335,6 +375,21 @@ class TestReaders(DbTestCase):
         with self.assertRaisesRegex(ValueError, 'not loaded'):
             calc.hit_blocks(self.term, spectra=True)
 
+    def test_termcalc_named_spectrum(self):
+        calc = TermCalculator(self.config,
+                              load_hiteffs([self.term], spectra='s1'))
+        blocks = calc.hit_blocks(self.term, spectra='s1')
+        self.assertEqual([sorted(block.values) for block in blocks], [['s1']])
+
+    def test_termcalc_named_spectrum_raises_on_partial(self):
+        calc = TermCalculator(self.config,
+                              load_hiteffs([self.term], spectra=False))
+        with self.assertRaisesRegex(ValueError, 'not loaded'):
+            calc.hit_blocks(self.term, spectra='s1')
+        # a name no hit efficiency has is just empty, loaded or not
+        self.assertEqual([block.values for block in
+                          calc.hit_blocks(self.term, spectra='nope')], [{}])
+
     def test_check_version_units_loads_spectra(self):
         self.assertEqual(check_version_units('main'), [])
         bad = make_hiteff(scalars=dict(v1='1 dru/mBq'),
@@ -347,35 +402,162 @@ class TestReaders(DbTestCase):
         self.assertIn(str(bad.id), problems[0])
 ```
 
-The two `...raises_on_partial` tests fail today (they get empty results); the others pin behaviour that must not change.
+The three `...raises_on_partial` tests fail today (they get empty results); the others pin behaviour that must not change. `HitBlock.values` is assumed to be the dict of `HitValue` keyed by spectrum name (`termcalc.py` l.303 builds it); check that attribute name when first running the named-spectrum tests.
 
-- [ ] **Step 2: `load_hiteffs`** (`models/sourceterm.py`, l.~620). Replace the `spectra` handling with
+```python test:append
+class TestWithSpectra(DbTestCase):
+    def setUp(self):
+        super().setUp()
+        self.h = make_hiteff(scalars=dict(v1='1 dru/mBq'),
+                             spectra={'s1': make_hist(), 's2': make_hist(1),
+                                      'a b': make_hist(2)})
+
+    def load(self, names):
+        query = HitEfficiency.select_version('main')(
+            original_id=self.h.original_id)
+        return with_spectra(query, names).get()
+
+    def test_loads_everything_but_the_other_spectra(self):
+        for names, expected in ((None, ['a b', 's1', 's2']), (['s1'], ['s1']),
+                                (['s2', 'a b'], ['a b', 's2']), ([], []),
+                                (['nope'], []), ({'s1'}, ['s1'])):
+            with self.subTest(names=names):
+                he = self.load(names)
+                self.assertEqual(sorted(he.spectra), expected)
+                self.assertEqual(he.source, 'K40')
+                self.assertIn('v1', he.scalars)
+                self.assertEqual(sorted(he.spectra_keys),
+                                 ['a b', 's1', 's2'])
+                self.assertEqual(he.is_loaded('spectra'), names is None)
+
+    def test_names_that_are_not_projection_paths_load_everything(self):
+        # such a name is accepted and stored today; a projection on it would
+        # silently load nothing
+        for name in ('x__y', 'p.q'):
+            he = HitEfficiency.select_version('main').all_fields().get(
+                original_id=self.h.original_id)
+            he.add_spectrum(name, make_hist(3))
+        for name in ('x__y', 'p.q', '$d', ''):
+            with self.subTest(name=name):
+                he = self.load([name])
+                self.assertIn('s1', he.spectra)  # all of them
+                if name in ('x__y', 'p.q'):
+                    self.assertIn(name, he.spectra)
+
+    def test_a_partial_save_keeps_the_other_spectra(self):
+        he = self.load(['s1'])
+        he.location = 'c2'
+        he.save()
+        stored = raw(HitEfficiency.select_version('main').get(
+            original_id=self.h.original_id))
+        self.assertEqual(sorted(stored['spectra']), ['a b', 's1', 's2'])
+        self.assertEqual(stored['location'], 'c2')
+
+
+class TestRoiLoads(DbTestCase):
+    """ ROI work reads only the spectra the ROIs link to """
+    def setUp(self):
+        super().setUp()
+        self.h = make_hiteff(spectra={'s1': make_hist(), 's2': make_hist(1),
+                                      's3': make_hist(2)})
+        self.roi = SpectrumROI(spectrum='s2', start=0 * units.keV,
+                               stop=5 * units.keV, mode='integrate')
+        self.seen = []
+        original = SpectrumROI.evaluate
+
+        def spy(roi, hiteff, store=True):
+            self.seen.append(sorted(hiteff.spectra))
+            return original(roi, hiteff, store)
+        patcher = mock.patch.object(SpectrumROI, 'evaluate', spy)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_store_rois_loads_only_the_linked_spectrum(self):
+        self.assertEqual(store_rois('main', [self.roi]), 1)
+        self.assertEqual(self.seen, [['s2']])
+        stored = raw(HitEfficiency.select_version('main').get())
+        self.assertEqual(list(stored['rois']), [self.roi.key])
+        # the spectra are untouched
+        self.assertEqual(sorted(stored['spectra']), ['s1', 's2', 's3'])
+
+    def test_check_rois_loads_only_the_linked_spectrum(self):
+        _check_rois('main', [self.roi])
+        self.assertEqual(self.seen, [['s2']])
+```
+
+`TestRoiLoads` fails today (`['s1', 's2', 's3']`) and passes with Step 4; `TestWithSpectra` needs Step 2. (`mock.patch.object(..., spy)` replaces the method by a plain function, so `roi` is passed as `self` as for a normal method.)
+
+- [ ] **Step 2: `with_spectra`** (`models/hiteff.py`, module level, after the class). The projection forms were checked by experiment, see "One spectrum at a time":
+
+```python
+def with_spectra(queryset, names=None):
+    """ `queryset` of HitEfficiencies loading every field and only the
+    spectra called `names` (all of them if None, none if empty). Undeclared
+    (dynamic) attributes are not loaded unless `names` is None. A name that
+    cannot be written as a projection path (`.`, `__`, a leading `$`, or
+    empty) makes it load every spectrum, because a projection on it would
+    silently load nothing.
+    """
+    if names is None:
+        return queryset.all_fields()
+    names = sorted(names)
+    if any(not name or '.' in name or '__' in name or name.startswith('$')
+           for name in names):
+        return queryset.all_fields()
+    others = [name for name in HitEfficiency._fields if name != 'spectra']
+    return queryset.all_fields().only(
+        *others, *(f'spectra.{name}' for name in names))
+```
+
+and next to `_check_spectra_loaded` (l.176):
+
+```python
+    def _check_spectrum_loaded(self, name):
+        """ Raise ValueError if spectrum `name` exists but is not in this
+        partly loaded document. A spectrum that does not exist is fine.
+        """
+        if (name in self.spectra or self.is_loaded('spectra')
+                or name not in (self.spectra_keys or ())):
+            return
+        raise ValueError(f"Spectrum '{name}' was not loaded for this document")
+```
+
+(`self.is_loaded('spectra')` must be tested too: `clean()` evaluates the ROIs while `spectra_keys` still lists a spectrum that `remove_spectrum` just took out of a fully loaded map.)
+
+- [ ] **Step 3: `load_hiteffs`** (`models/sourceterm.py`, l.~620). Replace the `spectra` handling with
 
 ```python
         if not spectra:
             query = query.exclude('spectra')
         else:
-            others = []
-            if spectra is not True:
-                others = [f'spectra.{key}'
-                          for key in query.distinct('spectra_keys')
-                          if key != spectra]
-            query = query.all_fields()
-            if others:
-                query = query.exclude(*others)
+            query = with_spectra(query, None if spectra is True else [spectra])
 ```
 
-`spectra=False` keeps its explicit exclude until Task 3 (then it is redundant but harmless; Task 3 Step 5 removes it). Without `all_fields()` the named-spectrum branch under the Task 3 default would load no spectra at all (verified: `.exclude('spectra.s2')` on top of the default `exclude('spectra')` does not bring `s1` back).
+(import `with_spectra` from `.hiteff` next to the existing `HitEfficiency` import). The `distinct('spectra_keys')` query is gone: one round trip less per call. `spectra=False` keeps its explicit exclude until Task 3 (then it is redundant but harmless; Task 3 Step 5 removes it). Without `all_fields()` inside `with_spectra` the named-spectrum branch under the Task 3 default would load no spectra at all (verified: `.exclude('spectra.s2')` on top of the default `exclude('spectra')` does not bring `s1` back).
 
-- [ ] **Step 3:** add `.all_fields()` where HitEfficiency documents are selected to read `spectra`: `models/sourceterm.py` `check_version_units` (`list(HitEfficiency.select_version(version).all_fields())`), and in `models/hiteff.py` `_check_rois` (`HitEfficiency.select_version(version_tag)(spectra_keys__in=spectra).all_fields().no_cache()`) and `store_rois` (`queryset = HitEfficiency.select_version(version_tag).all_fields()`).
-- [ ] **Step 4: termcalc guards.** In `models/termcalc.py`, call `hiteff._check_spectra_loaded()` (existing method of `HitEfficiency`, raises `ValueError("Spectra were not loaded for this document")`) in `_scaled_spectra` just before `scaled = []`, and in `_block` when `spectra is True`:
+- [ ] **Step 4: the other readers.**
+  - `models/sourceterm.py` `check_version_units`: `list(HitEfficiency.select_version(version).all_fields())`. It needs every spectrum.
+  - `models/hiteff.py` `_check_rois`: replace `spectra = [roi.link_spectrum for roi in rois]` and the query by
 
-```python
+    ```python
+    spectra = {roi.link_spectrum for roi in rois if roi.link_spectrum}
+    query = HitEfficiency.select_version(version_tag)(
+        spectra_keys__in=list(spectra))
+    for he in with_spectra(query, spectra).no_cache():
+    ```
+
+    (an ROI with no `link_spectrum` used to put `None` in the `__in` list; it matches nothing either way).
+  - `store_rois`: `queryset = with_spectra(HitEfficiency.select_version(version_tag), {roi.link_spectrum for roi in rois if roi.link_spectrum})`. `store_rois` writes `rois` only, with a raw `bulk_write`, so the partial documents are never saved.
+  - termcalc guards, `models/termcalc.py`: call `hiteff._check_spectra_loaded()` (existing method, raises `ValueError("Spectra were not loaded for this document")`) in `_scaled_spectra` just before `scaled = []`, and in `_block` before the `for key, val in hiteff.spectra.items()` loop:
+
+    ```python
         if spectra is True:
             hiteff._check_spectra_loaded()
-```
+        elif spectra:
+            hiteff._check_spectrum_loaded(spectra)
+    ```
 
-The named-spectrum mode (`spectra='s1'`) stays unguarded: such a document is a partial load of `spectra` and `is_loaded` is False for it by design (Review Focus 9; Known limits).
+    Both modes are guarded now; a named spectrum a hit efficiency does not have is still just absent from its block.
 - [ ] **Step 5:** run `tests/test_field_defaults.py tests/test_hiteff.py tests/test_termcalc.py tests/test_signals.py tests/test_importexport.py`; green. **Commit** `Make heavy-field readers explicit before changing defaults`.
 
 ---
@@ -1076,9 +1258,7 @@ and call `rebuild_spectra_digests(version_tag)` first in `after_import`, before 
 
 - [ ] **Step 1: Tests.**
 
-```python test:imports
-from bgexplorer.models.settings import SpectrumROI
-```
+No new imports: `SpectrumROI`, `with_spectra` and `get_settings` come from Task 2.
 
 ```python test:append
 class TestRoiGuards(DbTestCase):
@@ -1096,6 +1276,38 @@ class TestRoiGuards(DbTestCase):
             source='K40')
         self.assertIsNotNone(self.roi.evaluate(he, store=False))
 
+    def test_evaluate_with_the_linked_spectrum_loaded(self):
+        # the document has s1 and s2; the ROI links to s1
+        he = HitEfficiency.select_version('main').all_fields().get(
+            source='K40')
+        he.add_spectrum('s2', make_hist(1))
+        query = HitEfficiency.select_version('main')(source='K40')
+        he = with_spectra(query, ['s1']).get()
+        self.assertIsNotNone(self.roi.evaluate(he, store=False))
+        other = SpectrumROI(spectrum='s2', start=0 * units.keV,
+                            stop=5 * units.keV, mode='integrate')
+        with self.assertRaisesRegex(ValueError, 'not loaded'):
+            other.evaluate(he, store=False)
+
+    def test_a_spectrum_that_does_not_exist_is_not_an_error(self):
+        he = HitEfficiency.select_version('main').get(source='K40')
+        missing = SpectrumROI(spectrum='nope', start=0 * units.keV,
+                              stop=5 * units.keV, mode='integrate')
+        self.assertIsNone(missing.evaluate(he, store=False))
+        unlinked = SpectrumROI(start=0 * units.keV, stop=5 * units.keV,
+                               mode='integrate')
+        self.assertIsNone(unlinked.evaluate(he, store=False))
+
+    def test_removing_a_linked_spectrum_does_not_trip_the_guard(self):
+        settings = get_settings('main')
+        settings.hiteffdbconfig.rois = [self.roi]
+        settings.save()
+        he = HitEfficiency.select_version('main').all_fields().get(
+            source='K40')
+        he.remove_spectrum('s1')
+        stored = raw(HitEfficiency.select_version('main').get(source='K40'))
+        self.assertEqual(stored['spectra_keys'], [])
+
     def test_saving_settings_stores_rois(self):
         settings = get_settings('main')
         settings.hiteffdbconfig.rois = [self.roi]
@@ -1103,9 +1315,9 @@ class TestRoiGuards(DbTestCase):
         self.assertEqual(list(raw(self.h)['rois']), [self.roi.key])
 ```
 
-Run: `test_evaluate_raises_on_partial` fails (returns `None`); the other passes (it is the "no caller trips the guard" check: saving settings with ROIs goes through `store_rois`, which loads with `.all_fields()` since Task 2).
+Run: `test_evaluate_raises_on_partial` and `test_evaluate_with_the_linked_spectrum_loaded` fail (they get `None`); the others pass (`test_removing_a_linked_spectrum_does_not_trip_the_guard` and `test_a_spectrum_that_does_not_exist_is_not_an_error` pin the cases a naive "spectra not loaded" guard would get wrong; `test_saving_settings_stores_rois` is the "no caller trips the guard" check: saving settings with ROIs goes through `store_rois`, which loads the linked spectra since Task 2).
 
-- [ ] **Step 2:** in `SpectrumROI.evaluate`, call `hiteff._check_spectra_loaded()` before the `result = None` / `try:` (it is a method of the argument, no import needed).
+- [ ] **Step 2:** in `SpectrumROI.evaluate`, call `hiteff._check_spectrum_loaded(self.link_spectrum)` before the `result = None` / `try:` (it is a method of the argument, added in Task 2; it must come before the `try`, or the `ValueError` would be turned into a `ValidationError`).
 - [ ] **Step 3:** `HitEfficiency.clean()` recomputes `rois` and the digest only under `is_loaded('spectra')`, so a partial save never wipes them; `TestDefaultExclusions.test_partial_save_keeps_excluded_data` covers `spectra`, `spectra_keys` and `spectra_digest`.
 - [ ] **Step 4:** document the known gap: when `norm` is edited on a partial hit efficiency the ROI-versus-norm unit check is skipped (same as before this plan). Run the subset above plus `tests/test_settings*.py`; **commit** `Raise when ROIs are evaluated without spectra`.
 
@@ -1121,12 +1333,12 @@ Run: `test_evaluate_raises_on_partial` fails (returns `None`); the other passes 
 
 ## Self-Review
 
-- **D1 coverage:** `derived=True` + `derived_fields` (T1); mixin and manager, opt-in by `.all_fields()` (T3); `VERSION_BULKY_FIELDS` removed entirely (T3); digest on the default projection, diff rendering tested at entry and page level (T4); migration and archive import (T4).
+- **D1 coverage:** `derived=True` + `derived_fields`, including `hierarchy_level` (T1); `with_spectra` for the partial spectra loads (T2); mixin and manager, opt-in by `.all_fields()` (T3); `VERSION_BULKY_FIELDS` removed entirely (T3); digest on the default projection, diff rendering tested at entry and page level (T4); migration and archive import (T4).
 - **Every commit green:** T1 and T2 are neutral; T3 contains the flip and the test fixes together.
 - **Placeholders:** none. Every test is written out above; the code blocks marked as appended to `tests/test_field_defaults.py` were assembled from this document and run in a scratch tree (see "How this plan was checked").
 
 ## Known limits and open items
 
 - **Unverified:** plan 01's exact `@migration`/registry behaviour, its command name and whether pending migrations are applied at `create_app` (D2: `ensure_schema` only syncs indexes; a pending migration fails with a clear message) — the scratch tree used a stand-in `schema.py`; each task's intermediate state (only the final tree was run); digest cost on much larger spectra; `HistogramField.to_python(None)` is guarded in `digests_from_son` but not exercised; how the visual field order (attachments first) looks in the views and forms (the mixin puts `attachments` first in `_fields_ordered`; the field instance is shared by the classes that use it, so `owner_document` points at the first class — nothing here uses it, but keep in mind).
-- **Open:** whether `hierarchy_level` should be derived; stray `cache_token`/`calc_token` in old archives; the named-spectrum termcalc mode is unguarded (a partial `spectra` load looks like "not loaded" to `is_loaded`); the ROI-versus-norm unit check is skipped when `norm` is edited without spectra loaded; a spectrum named `units` or `str` makes the digest diff a single entry (pinned by a test).
+- **Open:** stray `cache_token`/`calc_token` in old archives; `Assembly`'s other recomputed sums (`mass`, `volume`, the surface areas) are not marked `derived` (an imported value is overwritten by `clean()` anyway when there are children; with no children they are zeroed); spectrum names with `.`, `__` or a leading `$` are still accepted on create (only `with_spectra` copes with them; validating names is a separate decision); the ROI-versus-norm unit check is skipped when `norm` is edited without spectra loaded; a spectrum named `units` or `str` makes the digest diff a single entry (pinned by a test).
 - **Plan 05 text** about thumbnails in document JSON no longer applies.
