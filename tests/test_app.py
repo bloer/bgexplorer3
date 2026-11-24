@@ -48,9 +48,13 @@ EXPECTED_STATUS = {'admin.logo': 404,  # no logo is set
 
 
 def reset_database():
+    """ Remove every document from the test database. The indexes are kept:
+    building them again costs about a second whenever an app starts
+    """
     connect_test_db()
     db = mongoengine.get_db()
-    db.client.drop_database(db.name)
+    for name in db.list_collection_names():
+        db[name].delete_many({})
     mongoengine.disconnect()
 
 
