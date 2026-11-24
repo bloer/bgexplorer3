@@ -23,7 +23,7 @@ from .fields import (QuantityField, UncertainQuantityField, HistogramField,
                      RawDictField)
 from .asymmetric import AsymmetricUncertainty, LinearExpression
 from .histogram import Histogram
-from .hiteff import HitEfficiency
+from .hiteff import HitEfficiency, with_spectra
 from .common import units, addnone, multnone, Quantity
 from .asymmetric import sum_values
 from . import settings
@@ -620,11 +620,8 @@ def load_hiteffs(sourceterms: Iterable[SourceTerm],
             original_id__in=list(versionids))
         if not spectra:
             query = query.exclude('spectra')
-        elif spectra is not True:
-            others = [f'spectra.{key}' for key in query.distinct('spectra_keys')
-                      if key != spectra]
-            if others:
-                query = query.exclude(*others)
+        else:
+            query = with_spectra(query, None if spectra is True else [spectra])
         result.update((hiteff.original_id, hiteff) for hiteff in query)
     return result
 
@@ -640,7 +637,7 @@ def check_version_units(version: str) -> List[str]:
     vsettings = settings.get_settings(version, create=False)
     config = vsettings.hiteffdbconfig
     before = config.to_mongo()
-    hiteffs = list(HitEfficiency.select_version(version))
+    hiteffs = list(HitEfficiency.select_version(version).all_fields())
     for hiteff in hiteffs:
         config.update_from(hiteff)
     if config.to_mongo() != before:

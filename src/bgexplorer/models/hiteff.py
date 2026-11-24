@@ -177,6 +177,15 @@ class HitEfficiency(DynamicVersionedDocument):
         if not self.is_loaded('spectra'):
             raise ValueError("Spectra were not loaded for this document")
 
+    def _check_spectrum_loaded(self, name):
+        """ Raise ValueError if spectrum `name` exists but is not in this
+        partly loaded document. A spectrum that does not exist is fine.
+        """
+        if (name in self.spectra or self.is_loaded('spectra')
+                or name not in (self.spectra_keys or ())):
+            return
+        raise ValueError(f"Spectrum '{name}' was not loaded for this document")
+
     def add_spectrum(self, name: str, hist: Histogram,
                      overwrite: bool = False) -> None:
         """ Add spectrum `name` and save. Raises KeyError if it exists and
@@ -272,6 +281,25 @@ class HitEfficiency(DynamicVersionedDocument):
         return None
 
 
+def with_spectra(queryset, names=None):
+    """ `queryset` of HitEfficiencies loading every field and only the
+    spectra called `names` (all of them if None, none if empty). Undeclared
+    (dynamic) attributes are not loaded unless `names` is None. A name that
+    cannot be written as a projection path (`.`, `__`, a leading `$`, or
+    empty) makes it load every spectrum, because a projection on it would
+    silently load nothing.
+    """
+    if names is None:
+        return queryset.all_fields()
+    names = sorted(names)
+    if any(not name or '.' in name or '__' in name or name.startswith('$')
+           for name in names):
+        return queryset.all_fields()
+    others = [name for name in HitEfficiency._fields if name != 'spectra']
+    return queryset.all_fields().only(
+        *others, *(f'spectra.{name}' for name in names))
+
+
 def _stored_units(version_tag: str, type_: str, key: str):
     """ (unit string, a value with that unit, norm) for each unique
     combination of unit and norm type of `key` in the version's
@@ -323,9 +351,10 @@ def _check_rois(version_tag: str, rois) -> None:
     """
     if not rois:
         return
-    spectra = [roi.link_spectrum for roi in rois]
-    for he in HitEfficiency.select_version(version_tag)(
-            spectra_keys__in=spectra).no_cache():
+    spectra = {roi.link_spectrum for roi in rois if roi.link_spectrum}
+    query = HitEfficiency.select_version(version_tag)(
+        spectra_keys__in=list(spectra))
+    for he in with_spectra(query, spectra).no_cache():
         for roi in rois:
             try:
                 result = roi.evaluate(he, store=False)
@@ -367,7 +396,9 @@ def store_rois(version_tag: str, rois) -> int:
     field = HitEfficiency._fields['rois']
     changes = []
     shared = []
-    queryset = HitEfficiency.select_version(version_tag)
+    queryset = with_spectra(
+        HitEfficiency.select_version(version_tag),
+        {roi.link_spectrum for roi in rois if roi.link_spectrum})
     total = queryset.count()
     for done, he in enumerate(queryset.no_cache(), 1):
         jobs.progress(done, total, stage='hit efficiencies')
