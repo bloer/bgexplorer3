@@ -6,12 +6,16 @@ database, not the web app or its configuration:
     bgexplorer-versions [--uri URI] export NAME [-o FILE]
     bgexplorer-versions [--uri URI] import FILE --name NEW
     bgexplorer-jobs [--uri URI] list
+    bgexplorer-schema [--uri URI] status
+    bgexplorer-schema [--uri URI] upgrade
 """
 import click
 import mongoengine
 from mongoengine.errors import NotUniqueError
 from .application.config_default import MONGODB_URI
 from .models.users import User, Role
+from .models.schema import (SchemaError, check_schema, require_current_schema,
+                            upgrade_schema)
 from .jobs import maintenance as job_maintenance, models as job_models
 from .versioning import control as vc
 from .versioning.archive import (export_version, import_version,
@@ -27,11 +31,22 @@ uri_option = click.option(
          "[env var: FLASK_MONGODB_URI]")
 
 
+def _connect(uri):
+    """ Connect, and stop if the database needs a migration or is newer than
+    this bgexplorer. Changes nothing: these commands write with this code's
+    idea of the data layout, so they must not run on another one. """
+    mongoengine.connect(host=uri)
+    try:
+        require_current_schema()
+    except SchemaError as e:
+        raise click.ClickException(str(e))
+
+
 @click.group()
 @uri_option
 def cli(uri):
     """ Manage bgexplorer user accounts """
-    mongoengine.connect(host=uri)
+    _connect(uri)
 
 
 def _set_password(user: User, password: str) -> None:
@@ -74,7 +89,7 @@ def set_password(name, password):
 @uri_option
 def versions_cli(uri):
     """ List, export and import bgexplorer versions """
-    mongoengine.connect(host=uri)
+    _connect(uri)
 
 
 @versions_cli.command('list')
@@ -128,7 +143,7 @@ def import_(file, name, tag, description):
 @uri_option
 def jobs_cli(uri):
     """ List, cancel and clear up background jobs """
-    mongoengine.connect(host=uri)
+    _connect(uri)
 
 
 @jobs_cli.command('list')
@@ -190,6 +205,47 @@ def clear_jobs(everything, files_dir):
     click.echo(f"Removed {len(cleared)} job{'' if len(cleared) == 1 else 's'}")
 
 
+@click.group()
+@uri_option
+def schema_cli(uri):
+    """ Check or update the database's schema: its version and indexes """
+    mongoengine.connect(host=uri)
+
+
+@schema_cli.command('status')
+def schema_status():
+    """ Show what 'upgrade' would change, without changing anything """
+    try:
+        report = check_schema()
+    except SchemaError as e:
+        raise click.ClickException(str(e))
+    for line in report.lines():
+        click.echo(line)
+    if report.migrations:
+        click.echo("Servers will refuse to start until you run "
+                   "'bgexplorer-schema upgrade'")
+    elif not report.changed:
+        click.echo("Up to date")
+
+
+@schema_cli.command('upgrade')
+@click.option('--keep-stale-indexes', is_flag=True,
+              help="Don't drop indexes that no model declares")
+def schema_upgrade(keep_stale_indexes):
+    """ Run pending data migrations, then bring the indexes in line with the
+    models. This is the only thing that migrates data: stop the servers and
+    back up the database first.
+    """
+    try:
+        report = upgrade_schema(drop_stale_indexes=not keep_stale_indexes)
+    except SchemaError as e:
+        raise click.ClickException(str(e))
+    for line in report.lines():
+        click.echo(line)
+    if not report.changed:
+        click.echo("Already up to date")
+
+
 def main():
     cli()
 
@@ -200,6 +256,10 @@ def versions_main():
 
 def jobs_main():
     jobs_cli()
+
+
+def schema_main():
+    schema_cli()
 
 
 if __name__ == '__main__':
