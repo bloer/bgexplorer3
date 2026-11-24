@@ -1074,3 +1074,78 @@ class TestPut(DocCase):
         term = SourceTerm.select_version('main').first()
         self.assertError(self.client.put(
             self.url('sourceterm', str(term.original_id)), json={}), 405)
+
+
+class TestDelete(DocCase):
+    def delete(self, doc=None, **kw):
+        doc = doc or self.comp
+        return self.client.delete(self.url('component', self.pid(doc)), **kw)
+
+    def test_delete_is_204_and_removes_it_from_this_version_only(self):
+        vc.create_version('b', 'main')
+        r = self.client.delete(self.url('component', self.pid(self.comp),
+                                        version='b'))
+        self.assertEqual(r.status_code, 204)
+        self.assertEqual(r.get_data(), b'')
+        self.assertEqual(Component.select_version('b').filter(
+            original_id=self.comp.original_id).count(), 0)
+        self.assertEqual(Component.select_version('main').filter(
+            original_id=self.comp.original_id).count(), 1)
+
+    def test_a_deleted_document_is_404(self):
+        self.delete()
+        self.assertError(self.client.get(self.url(
+            'component', self.pid(self.comp))), 404)
+        self.assertError(self.delete(), 404)
+
+    def test_if_match_guards_a_delete(self):
+        url = self.url('component', self.pid(self.comp))
+        stale = self.client.get(url).headers['ETag']
+        self.client.patch(url, json={'comment': 'x'})
+        self.assertError(self.delete(headers={'If-Match': stale}), 412)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        current = self.client.get(url).headers['ETag']
+        self.assertEqual(self.delete(headers={'If-Match': current})
+                         .status_code, 204)
+
+    def test_a_tag_is_403_and_source_terms_405(self):
+        vc.create_tag('v1', 'main')
+        self.assertError(self.client.delete(self.url(
+            'component', self.pid(self.comp), version='v1')), 403)
+        term = SourceTerm.select_version('main').first()
+        self.assertError(self.client.delete(self.url(
+            'sourceterm', str(term.original_id))), 405)
+
+
+class TestClone(DocCase):
+    def clone(self, doc=None, body=None, version='main'):
+        doc = doc or self.comp
+        return self.client.post(
+            self.url('component', self.pid(doc), '/clone', version),
+            json={} if body is None else body)
+
+    def test_clone_makes_a_named_copy_and_points_to_it(self):
+        r = self.clone()
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual(body['name'], 'c1 (copy)')
+        self.assertNotEqual(body['id'], self.pid(self.comp))
+        self.assertTrue(r.headers['Location'].endswith(
+            f"/component/{body['id']}"))
+        self.assertTrue(r.headers['ETag'].startswith('W/"'))
+        self.assertEqual(Component.select_version('main').count(), 3)
+
+    def test_an_assembly_is_cloned_as_an_assembly(self):
+        self.assertEqual(self.clone(self.assembly).get_json()['type'],
+                         'assembly')
+
+    def test_clone_needs_a_json_body(self):
+        r = self.client.post(self.url(
+            'component', self.pid(self.comp), '/clone'))
+        self.assertEqual(r.status_code, 415)
+
+    def test_unknown_is_404_and_a_tag_403(self):
+        self.assertError(self.client.post(self.url(
+            'component', str(ObjectId()), '/clone'), json={}), 404)
+        vc.create_tag('v1', 'main')
+        self.assertError(self.clone(version='v1'), 403)

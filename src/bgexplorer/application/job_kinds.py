@@ -200,12 +200,15 @@ def save_document(params):
 
 
 @jobs.job_kind('delete_document', label='Deleting a document', **EDIT)
+@reported
 def delete_document(params):
-    """ `params`: cls, version, objid """
+    """ `params`: cls, version, objid, and optionally if_match (an `If-Match`
+    header value that the document must still match) """
     version = params['version']
     cls = DOCUMENT_CLASSES[params['cls']]
     check_writable(version)
-    obj = load_document(cls, version, params['objid'])
+    obj = fetch_document(cls, version, params['objid'])
+    require_current(obj, params.get('if_match'))
     # only removes it from this version
     obj.delete()
     return {'messages': [[f"Deleted {obj} from {version}", 'success']],
@@ -214,17 +217,19 @@ def delete_document(params):
 
 
 @jobs.job_kind('clone_document', label='Copying a document', **EDIT)
+@reported
 def clone_document(params):
-    """ `params`: cls, version, objid """
+    """ `params`: cls, version, objid. The result has the `id` of the copy """
     version = params['version']
     cls = DOCUMENT_CLASSES[params['cls']]
     check_writable(version)
-    original = load_document(cls, version, params['objid'], whole=True)
+    original = fetch_document(cls, version, params['objid'], whole=True)
     copy = original.clone()
     if hasattr(copy, 'name'):
         copy.name = f"{original.name} (copy)"
     copy.save()
-    return {'messages': [[f"Created {copy} as a copy of {original}",
+    return {'id': str(copy.original_id),
+            'messages': [[f"Created {copy} as a copy of {original}",
                           'success']],
             'redirect': build_url(f'{cls.__name__.lower()}.edit',
                                   objid=str(copy.original_id),

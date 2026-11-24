@@ -546,6 +546,24 @@ def add_document_routes(api):
             'if_match': None}, tag)
         return early or created(collection, cls, tag, job.result['id'])
 
+    @api.delete(one)
+    def delete_document(collection, objid):
+        cls, tag = writable(collection)
+        doc = fetch_document(cls, tag, objid)
+        check_preconditions(doc, flask.request)
+        job, early = submit_for_api('delete_document', {
+            'cls': cls.__name__, 'version': tag, 'objid': objid,
+            'if_match': flask.request.headers.get('If-Match')}, tag)
+        return early or flask.Response(status=204)
+
+    @api.post(one + '/clone')
+    def clone_document(collection, objid):
+        cls, tag = writable(collection)
+        fetch_document(cls, tag, objid)
+        job, early = submit_for_api('clone_document', {
+            'cls': cls.__name__, 'version': tag, 'objid': objid}, tag)
+        return early or created(collection, cls, tag, job.result['id'])
+
     @api.patch(one)
     def patch_document(collection, objid):
         return change(collection, objid, 'patch')

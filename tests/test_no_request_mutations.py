@@ -17,8 +17,13 @@ class TestNoRequestMutations(unittest.TestCase):
         found = []
         for name in FILES:
             tree = ast.parse((ROOT / name).read_text())
+            # `@api.delete(url)` registers a route, it deletes nothing
+            routes = {id(d) for node in ast.walk(tree)
+                      if isinstance(node, (ast.FunctionDef,
+                                           ast.AsyncFunctionDef))
+                      for d in node.decorator_list}
             for node in ast.walk(tree):
-                if isinstance(node, ast.Call):
+                if isinstance(node, ast.Call) and id(node) not in routes:
                     func = node.func
                     called = (func.attr if isinstance(func, ast.Attribute)
                               else getattr(func, 'id', None))
