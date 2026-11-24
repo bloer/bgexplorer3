@@ -42,6 +42,16 @@ def check_test_db():
         raise unittest.SkipTest(_unavailable)
 
 
+def reset_collections(*classes):
+    """ Empty the collections of the given document classes. Much faster than
+    `drop_collection`, which also throws away the indexes. Indexes are
+    ensured again in case another test dropped the database.
+    """
+    for cls in classes:
+        cls._get_collection().delete_many({})
+        cls.ensure_indexes()
+
+
 def connect_test_db(check=True):
     """ Connect mongoengine to the test database. If `check`, first make sure
     it's available, see `check_test_db`

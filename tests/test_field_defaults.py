@@ -29,7 +29,7 @@ from bgexplorer.versioning.history import VersionEvent
 from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.versioning.verdoc import (VersionedDocument, derived_fields,
                                           versioned_classes)
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 from tests.test_app_components import AppTestCase
 
 
@@ -63,8 +63,7 @@ class DbTestCase(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         vc.create_version('main')
 
 
