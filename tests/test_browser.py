@@ -583,6 +583,60 @@ class TestTablesInBrowser(BrowserTestCase):
         self.assertEqual(page.locator('#bulk-count').inner_text().strip(),
                          '1 selected')
 
+    def select_first_row(self, page):
+        page.wait_for_selector('#dtable tbody td.select-checkbox')
+        page.locator('#dtable tbody td.select-checkbox').first.click()
+        page.wait_for_function(
+            "document.querySelector('#bulk-count').textContent.includes('1 selected')")
+
+    def test_bulk_clone_runs_once(self):
+        """ a double click on Clone makes one copy of each, and the page says so """
+        page = self.open(self.url('component.overview'))
+        self.select_first_row(page)
+        posts = []
+        page.on('request', lambda r: r.method == 'POST' and posts.append(r.url))
+        page.locator('#bulk-clone').dblclick()
+        page.wait_for_selector('.alert-success:has-text("Cloned 1 item")')
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(Component.objects(name__endswith='(copy)').count()
+                         + Assembly.objects(name__endswith='(copy)').count(), 1)
+        # the message is shown once
+        page.reload()
+        page.wait_for_selector('#dtable tbody td.select-checkbox')
+        self.assertEqual(page.locator('.alert-success').count(), 0)
+
+    def test_bulk_network_failure(self):
+        """ a request that does not get through is reported, and can be retried """
+        page = self.open(self.url('component.overview'))
+        self.select_first_row(page)
+        page.route('**/bulk/clone', lambda route: route.abort())
+        messages = []
+
+        def answer(dialog):
+            messages.append(dialog.message)
+            dialog.accept()
+        page.on('dialog', answer)
+        page.locator('#bulk-clone').click()
+        page.wait_for_function(
+            "!document.querySelector('#bulk-clone').disabled")
+        self.assertEqual(len(messages), 1)
+        self.assertIn('The request failed', messages[0])
+        self.assertEqual(Component.objects(name__endswith='(copy)').count(), 0)
+        # the browser logs the failed request
+        self.errors[:] = [e for e in self.errors if 'ERR_FAILED' not in e]
+
+    def test_export_csv_has_one_header_row_of_the_columns(self):
+        page = self.open(self.url('component.overview'))
+        self.select_first_row(page)
+        with page.expect_download() as download:
+            page.locator('#bulk-export').click()
+        with open(download.value.path(), encoding='utf-8') as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 2)
+        header, row = (line.split('","') for line in lines)
+        self.assertEqual(len(header), len(row))
+        self.assertEqual(header[0], '"Name')
+
     def test_sourceterms(self):
         """ the source terms table pages, searches and sorts on the server """
         page = self.open(self.url('component.sourceterms', object=self.a1))

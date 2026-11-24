@@ -47,26 +47,64 @@
         // the bar posts to the document API of its collection (which needs
         // no CSRF token) and reloads the page, or goes on to the status page
         // of a job that is still running
+        var _bulkButtons = ['bulk-clone', 'bulk-delete', 'bulk-delete-confirm']
+            .map(function(id) { return document.getElementById(id); });
+        var _bulkBusy = false;
         async function _bulk(action) {
-            var response = await fetch(_bar.dataset.bulkApi + '/bulk/' + action, {
-                method: 'POST',
-                headers: {'Content-Type': 'application/json'},
-                body: JSON.stringify({ids: [...bgtables.state.selected]})
-            });
-            var reply = await response.json().catch(function() { return {}; });
-            if (response.status === 202 && reply.id) {
-                // still running: the status page goes on to this page when it is done
-                location.href = _bar.dataset.jobsStatus.replace('JOBID', reply.id)
-                    + '?next=' + encodeURIComponent(location.pathname + location.search);
-                return;
+            // one request at a time: a second click would clone or delete twice
+            if (_bulkBusy) return;
+            _bulkBusy = true;
+            _bulkButtons.forEach(function(b) { b.disabled = true; });
+            var leaving = false;    // the page is about to be replaced: keep the buttons off
+            try {
+                var response = await fetch(_bar.dataset.bulkApi + '/bulk/' + action, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ids: [...bgtables.state.selected]})
+                });
+                var reply = await response.json().catch(function() { return {}; });
+                if (response.status === 202 && reply.id) {
+                    // still running: the status page goes on to this page when it is done
+                    leaving = true;
+                    location.href = _bar.dataset.jobsStatus.replace('JOBID', encodeURIComponent(reply.id))
+                        + '?next=' + encodeURIComponent(location.pathname + location.search);
+                    return;
+                }
+                if (!response.ok) {
+                    alert((reply.error && reply.error.message) || 'The request failed (' + response.status + ')');
+                } else {
+                    if (reply.failed) {
+                        alert(reply.failed + ' failed:\n' + reply.results.filter(function(r) { return !r.ok; })
+                            .map(function(r) { return r.id + ': ' + r.error; }).join('\n'));
+                    }
+                    if (reply.succeeded) {
+                        // shown once the page has reloaded, as the status page does for a job
+                        sessionStorage.setItem('bulk-flash', (action === 'clone' ? 'Cloned ' : 'Deleted ')
+                            + reply.succeeded + (reply.succeeded === 1 ? ' item' : ' items'));
+                    }
+                }
+                leaving = true;
+                location.reload();
+            } catch (e) {
+                alert('The request failed: ' + e.message);
+            } finally {
+                _bulkBusy = leaving;
+                _bulkButtons.forEach(function(b) { b.disabled = leaving; });
             }
-            if (!response.ok) {
-                alert((reply.error && reply.error.message) || 'The request failed (' + response.status + ')');
-            } else if (reply.failed) {
-                alert(reply.failed + ' failed:\n' + reply.results.filter(function(r) { return !r.ok; })
-                    .map(function(r) { return r.id + ': ' + r.error; }).join('\n'));
-            }
-            location.reload();
+        }
+        var _flash = sessionStorage.getItem('bulk-flash');
+        if (_flash) {
+            sessionStorage.removeItem('bulk-flash');
+            var _note = document.createElement('div');
+            _note.className = 'alert alert-success alert-dismissible';
+            _note.setAttribute('role', 'alert');
+            _note.textContent = _flash;
+            var _close = document.createElement('button');
+            _close.type = 'button';
+            _close.className = 'btn-close';
+            _close.setAttribute('data-bs-dismiss', 'alert');
+            _note.appendChild(_close);
+            _bar.before(_note);
         }
         document.addEventListener('change', function(e) {
             if (e.target.classList.contains('select-all') && bgtables.state.table) {
@@ -88,7 +126,7 @@
         document.getElementById('bulk-clone').addEventListener('click', function() { return _bulk('clone'); });
         document.getElementById('bulk-export').addEventListener('click', function() {
             var quote = function(text) { return '"' + text.replace(/"/g, '""') + '"'; };
-            var headers = Array.from(document.querySelectorAll('table.datatable thead th')).slice(1).map(function(th) { return quote(th.textContent.trim()); }).join(',');
+            var headers = bgtables.state.table.columns().header().toArray().slice(1).map(function(th) { return quote(th.textContent.trim()); }).join(',');
             var rows = Array.from(bgtables.state.selected).map(function(id) { return bgtables.state.rowTexts.get(id).map(quote).join(','); });
             var a = document.createElement('a');
             a.href = URL.createObjectURL(new Blob([[headers].concat(rows).join('\n')], {type: 'text/csv'}));
