@@ -131,6 +131,7 @@ given as `FLASK_<NAME>`; values are parsed as JSON where possible, so
 | `FLASK_JOBS_KEEP_DAYS` | `7` | how long finished jobs are kept |
 | `FLASK_JOBS_SHUTDOWN_SECONDS` | `20` | how long to let running jobs finish when the server stops |
 | `FLASK_JOBS_FILES_DIR` | `bgexplorer-jobs` in the temporary directory | where uploaded and exported version files wait for their jobs; every server process and worker must reach it, so with several containers it must be a shared volume |
+| `FLASK_SCHEMA_DROP_STALE_INDEXES` | `true` | at start, drop indexes that no bgexplorer model declares from bgexplorer's collections; `false` keeps them. The server never migrates data: it refuses to start if `bgexplorer-schema upgrade` has to run first |
 
 Settings can also be put in a Python file named by `BGEXPLORER_CONFIG`.
 

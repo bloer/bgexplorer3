@@ -14,6 +14,7 @@ from ..models.settings import (get_settings, get_application_settings,
                                get_secret_key, ApplicationSettings)
 from ..versioning.record import get_record, get_cache_token
 from ..models.common import UnitMismatchError
+from ..models.schema import ensure_schema
 from ..models.component import Component
 from ..models.emissionspec import EmissionSpec
 from ..models.hiteff import HitEfficiency
@@ -54,6 +55,13 @@ def create_app(config_file=None, config=None):
     if config:
         app.config.update(config)
     app.db = mongoengine.connect(host=app.config.get('MONGODB_URI'))
+    # syncs indexes only; refuses to start if the data needs a migration
+    # (`bgexplorer-schema upgrade`) or was written by a newer bgexplorer
+    report = ensure_schema(drop_stale_indexes=app.config.get(
+        'SCHEMA_DROP_STALE_INDEXES', True))
+    if report.changed:
+        for line in report.lines():
+            log.info(line)
     if not app.config.get('SECRET_KEY'):
         log.warning("No SECRET_KEY is configured; using the one generated "
                     "and stored in the database")
