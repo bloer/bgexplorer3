@@ -1,12 +1,15 @@
 """ The JSON API of the documents: serialization (Task 1), writes from a body
 (Task 2), loading helpers (Task 3) and the routes (Task 4 on) """
 import datetime
+import uuid
+import zlib
 from bson import ObjectId
 from mongoengine import EmbeddedDocumentField, ListField, MapField
 from mongoengine.queryset.field_list import QueryFieldList
 from ..models.arrays import decode_array, is_encoded_array
 from ..models.asymmetric import AsymmetricUncertainty
-from ..models.fields import HistogramField, QuantityField, get_fromstr
+from ..models.fields import (HistogramField, QuantityField, get_fromstr,
+                             utostr)
 from ..models.sourceterm import SourceTerm
 
 # stored keys that are not part of the public document: the public `id` is
@@ -41,7 +44,8 @@ def left_out(doc, name: str) -> bool:
     `to_mongo()` of such a document still emits a default for the field, which
     must not be mistaken for a value. A field that is only partly excluded
     (`attachments__data`) was loaded. Reads MongoEngine's field list, which
-    `VersionedDocument` keeps as `_query_fields` """
+    `VersionedDocument` keeps as `_query_fields`. Unlike `is_loaded`, a field
+    that was loaded in part counts as loaded here, so it is shown """
     fields = getattr(doc, '_query_fields', None)
     if not fields or not fields.fields:
         return False
@@ -51,19 +55,39 @@ def left_out(doc, name: str) -> bool:
     return name in fields.fields
 
 
+ARRAY_KEYS = {'dtype', 'shape', 'data', 'zlib'}
+
+
+def decoded_array(value: dict):
+    """ The list of the array that `value` stores, or None if `value` is not
+    an array as `encode_array` stores it. Free-form dicts (`extra_metadata`,
+    attachment metadata) can have `dtype` and `data` keys too, so the whole
+    shape of the encoding is checked, and a value that still fails to decode
+    is not an array """
+    if not (is_encoded_array(value) and set(value) <= ARRAY_KEYS
+            and isinstance(value['data'], bytes) and 'shape' in value):
+        return None
+    try:
+        return decode_array(value).tolist()
+    except (ValueError, TypeError, KeyError, zlib.error):
+        return None
+
+
 def json_value(value):
     """ `value` (a stored value) made JSON: encoded arrays are lists,
-    datetimes ISO strings, ObjectIds strings, raw bytes are dropped """
+    datetimes ISO strings, ObjectIds and UUIDs strings, raw bytes (in dicts
+    and lists) are dropped """
     if isinstance(value, dict):
-        if is_encoded_array(value):
-            return decode_array(value).tolist()
+        decoded = decoded_array(value)
+        if decoded is not None:
+            return decoded
         return {k: json_value(v) for k, v in value.items()
                 if not isinstance(v, bytes)}
     if isinstance(value, (list, tuple)):
-        return [json_value(v) for v in value]
+        return [json_value(v) for v in value if not isinstance(v, bytes)]
     if isinstance(value, datetime.datetime):
         return value.isoformat()
-    if isinstance(value, ObjectId):
+    if isinstance(value, (ObjectId, uuid.UUID)):
         return str(value)
     return value
 
@@ -84,7 +108,7 @@ def quantity_json(field, stored):
         return None
     if isinstance(stored, dict) and 'str' not in stored:
         out = json_value(stored)
-        out.setdefault('units', '{:~P}'.format(quantity.u))
+        out.setdefault('units', utostr(quantity.u))
     else:
         magnitude = quantity.m
         if isinstance(magnitude, AsymmetricUncertainty):
@@ -93,7 +117,7 @@ def quantity_json(field, stored):
                    'sigmaup': float(magnitude.sigmaup)}
         else:
             out = {'value': float(magnitude)}
-        out['units'] = '{:~P}'.format(quantity.u)
+        out['units'] = utostr(quantity.u)
         out['str'] = stored if isinstance(stored, str) else stored['str']
         if isinstance(stored, dict) and 'id' in stored:
             out['id'] = json_value(stored['id'])

@@ -1,6 +1,7 @@
 """ The JSON API of the documents """
 import json
 import unittest
+import uuid
 import mongoengine
 import numpy as np
 from bgexplorer.application import documents_api
@@ -149,12 +150,62 @@ class TestDocumentJson(DocCase):
 
     def test_spectra_are_shown_when_loaded_and_left_out_when_not(self):
         j = documents_api.document_json(self.whole(self.hiteff))
-        self.assertEqual(list(j['spectra']), ['s1'])
-        self.assertIsInstance(j['spectra']['s1'], dict)
         json.dumps(j)
+        self.assertEqual(list(j['spectra']), ['s1'])
+        s1 = j['spectra']['s1']
+        # the stored arrays are decoded to plain lists
+        self.assertEqual(s1['value'], [0., 1., 2., 3., 4.])
+        self.assertEqual(len(s1['sigma']), 5)
+        self.assertEqual(len(s1['sigmaup']), 5)
+        self.assertTrue(all(isinstance(x, float)
+                            for x in s1['sigma'] + s1['sigmaup']))
+        self.assertEqual(s1['bins'], [0., 1., 2., 3., 4., 5.])
+        self.assertEqual((s1['units'], s1['binsunit']), ('dru/mBq', 'keV'))
         j = documents_api.document_json(self.fresh(self.hiteff))
+        json.dumps(j)
         self.assertNotIn('spectra', j)
         self.assertEqual(j['spectra_keys'], ['s1'])
+
+    def test_uuids_are_strings(self):
+        ids = [uuid.uuid4(), uuid.uuid4()]
+        h = HitEfficiency(source='Co60', location='c1',
+                          scalars=dict(v1='0.1 dru/mBq'), uuids=ids).save()
+        j = documents_api.document_json(self.whole(h))
+        json.dumps(j)
+        self.assertEqual(j['uuids'], sorted(str(u) for u in ids))
+
+    def test_a_free_form_dict_that_looks_like_an_array_is_left_alone(self):
+        c = Component(name='m', mass='1 kg', extra_metadata={
+            'dtype': 'x', 'data': 'y'}).save()
+        j = documents_api.document_json(self.whole(c))
+        json.dumps(j)
+        self.assertEqual(j['extra_metadata'], {'dtype': 'x', 'data': 'y'})
+
+    def test_an_array_that_fails_to_decode_does_not_raise(self):
+        broken = [
+            # too few bytes for the dtype and shape
+            {'dtype': '<f8', 'shape': [3], 'data': b'abc'},
+            # no shape
+            {'dtype': '<f8', 'data': b'\x00' * 8},
+            # a corrupt compressed stream
+            {'dtype': '<f8', 'shape': [1], 'data': b'bad', 'zlib': True},
+            # not a dtype
+            {'dtype': 'nonsense', 'shape': [1], 'data': b'\x00' * 8},
+        ]
+        for value in broken:
+            with self.subTest(value=value):
+                out = documents_api.json_value(value)
+                json.dumps(out)
+                self.assertEqual(out, {k: v for k, v in value.items()
+                                       if k != 'data'})
+        # a real one is still decoded
+        self.assertEqual(documents_api.json_value(
+            {'dtype': '<f8', 'shape': [2],
+             'data': np.arange(2.).tobytes()}), [0., 1.])
+
+    def test_bytes_in_a_list_are_dropped(self):
+        self.assertEqual(documents_api.json_value({'a': [b'x', 1]}),
+                         {'a': [1]})
 
     def test_attachments_show_their_metadata_but_not_their_bytes(self):
         c = Component(name='f', mass='1 kg', attachments=[InlineAttachment(
@@ -169,30 +220,47 @@ class TestDocumentJson(DocCase):
 
     def test_fields_limits_the_keys_but_keeps_the_id(self):
         doc = self.whole(self.comp)
-        self.assertEqual(sorted(documents_api.document_json(
-            doc, {'name'})), ['id', 'name'])
-        self.assertEqual(sorted(documents_api.document_json(
-            doc, {'name', 'type'})), ['id', 'name', 'type'])
+        for fields, keys in (({'name'}, ['id', 'name']),
+                             ({'name', 'type'}, ['id', 'name', 'type'])):
+            j = documents_api.document_json(doc, fields)
+            json.dumps(j)
+            self.assertEqual(sorted(j), keys)
 
     def test_a_source_term_shows_only_its_list(self):
         term = SourceTerm.select_version('main').first()
+        self.assertIsNotNone(term)
         j = documents_api.document_json(term)
+        json.dumps(j)
         self.assertEqual(j['type'], 'sourceterm')
         self.assertLessEqual(set(j), {'id', 'type'}
                              | set(documents_api.SOURCETERM_FIELDS))
+        self.assertIn(j['assemblyRoot'],
+                      {self.pid(self.comp), self.pid(self.assembly)})
+        self.assertEqual(j['spec'], self.pid(self.spec))
+        self.assertEqual(j['source']['name'], 'U238')
+        self.assertIn('value', j['rate_multiplier'])
+        self.assertIsInstance(j['assemblyPath'], list)
+        self.assertIsInstance(j['livetimes'], list)
+        for name in ('placement_ids', 'stamp', 'componentName', 'material',
+                     'assemblyPathStr', 'confidence_rating'):
+            self.assertNotIn(name, j)
 
     def test_an_unsaved_document_has_no_id(self):
-        self.assertIsNone(documents_api.document_json(Component())['id'])
+        j = documents_api.document_json(Component())
+        json.dumps(j)
+        self.assertIsNone(j['id'])
 
 
 class TestQuantities(DocCase):
     def test_a_quantity_has_value_units_str_and_display(self):
         j = documents_api.document_json(self.whole(self.comp))
+        json.dumps(j)
         self.assertEqual(j['mass'], {'value': 2.0, 'units': 'kg',
                                      'str': '2 kg', 'display': '2 kg'})
 
     def test_an_uncertain_quantity_has_its_sigmas(self):
         spec = documents_api.document_json(self.whole(self.spec))
+        json.dumps(spec)
         row = next(s for s in spec['sources'] if s['name'] == 'U238')['rate']
         self.assertEqual((row['value'], row['sigma'], row['sigmaup']),
                          (10.0, 1.0, 1.0))
@@ -202,6 +270,7 @@ class TestQuantities(DocCase):
 
     def test_quantities_in_maps_are_reached(self):
         j = documents_api.document_json(self.whole(self.hiteff))
+        json.dumps(j)
         self.assertEqual(j['scalars']['v1']['str'], '0.1 dru/mBq')
 
     def test_a_derived_quantity_has_value_units_and_display(self):
@@ -223,3 +292,32 @@ class TestQuantities(DocCase):
                          {'str': '2 kg'})
         self.assertEqual(documents_api.quantity_key(field, shown), '2 kg')
         self.assertEqual(documents_api.quantity_key(field, '2 kg'), '2 kg')
+
+    def test_what_is_shown_can_be_sent_back(self):
+        """ For each stored form of a quantity, the JSON shown, put through
+        `quantity_input`, gives the quantity that is stored """
+        rate = EmissionSource._fields['rate']
+        mass = Component._fields['mass']
+        multiplier = SourceTerm._fields['rate_multiplier']
+        derived = EmissionSpec(name='s2', sources=[
+            EmissionSource(name='U238', rate='10 +- 1 mBq/kg'),
+            EmissionSource(name='U235', rate=self.spec.sources[0].rate * 2),
+        ]).save()
+        spec = self.whole(derived).to_mongo().to_dict()
+        term = SourceTerm.select_version('main').first().to_mongo().to_dict()
+        cases = [
+            ('str', mass, self.whole(self.comp).to_mongo()['mass']),
+            ('str and id', rate, spec['sources'][0]['rate']),
+            ('derived', rate, spec['sources'][1]['rate']),
+            ('plain dict', multiplier, term['rate_multiplier']),
+        ]
+        for name, field, stored in cases:
+            with self.subTest(form=name):
+                shown = documents_api.quantity_json(field, stored)
+                json.dumps(shown)
+                back = field.to_mongo(field.to_python(
+                    documents_api.quantity_input(field, shown)))
+                self.assertEqual(json.dumps(documents_api.json_value(back),
+                                            sort_keys=True),
+                                 json.dumps(documents_api.json_value(stored),
+                                            sort_keys=True))
