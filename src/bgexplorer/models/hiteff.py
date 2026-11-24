@@ -99,7 +99,7 @@ class HitEfficiency(DynamicVersionedDocument):
     spectra = MapField(HistogramField(allownone=True),
                        required=False, default=dict)
     rois = MapField(UncertainQuantityField(allownone=True),
-                    required=False, default=dict)
+                    required=False, default=dict, derived=True)
 
     # optional but suggested metadata
     nprimaries = IntField(required=False)
@@ -118,8 +118,8 @@ class HitEfficiency(DynamicVersionedDocument):
     extra_metadata = DictField()
 
     # for internal use
-    scalars_keys = ListField(StringField())
-    spectra_keys = ListField(StringField())
+    scalars_keys = ListField(StringField(), derived=True)
+    spectra_keys = ListField(StringField(), derived=True)
 
     meta = {
         'indexes': ['location', 'source', 'version', 'date',

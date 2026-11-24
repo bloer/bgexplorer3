@@ -101,7 +101,7 @@ class Component(VersionedDocument):
         autocomplete="hitefflocations",
     )
 
-    hierarchy_level = IntField(default=1, help_text="how many levels of nested components are below us?")
+    hierarchy_level = IntField(default=1, derived=True, help_text="how many levels of nested components are below us?")
     confidence_rating = IntField(
         choices=[1, 2, 3, 4, 5],
         help_text="How well known are the parameters; how precise is the "

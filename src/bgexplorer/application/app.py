@@ -28,7 +28,7 @@ from .versions import (create_versions_blueprint, edit_settings,
 from .admin import create_admin_blueprint
 from .radiopurity import create_radiopurity_blueprint
 from ..versioning.control import list_versions, version_exists
-from ..versioning.verdoc import VersionedDocument
+from ..versioning.verdoc import VersionedDocument, derived_fields
 from ..versioning.history import recent_events
 from .forms import input_type, input_value, field_kind
 from . import auth, relativeto
@@ -316,6 +316,7 @@ def create_app(config_file=None, config=None):
     app.add_template_global(input_value, 'input_value')
     app.add_template_global(field_kind, 'field_kind')
     app.add_template_global(get_fromstr, 'get_fromstr')
+    app.add_template_global(derived_fields, 'derived_fields')
     app.add_template_global(VersionedDocument.get_default_tag(),
                             'default_version')
 

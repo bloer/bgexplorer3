@@ -584,6 +584,14 @@ def strip_identity(son: dict) -> dict:
     return son
 
 
+def derived_fields(cls) -> tuple:
+    """ Names of the fields of `cls` marked `derived=True`: recomputed on
+    save, so dropped on import and hidden from views and forms
+    """
+    return tuple(name for name, field in cls._fields.items()
+                 if getattr(field, 'derived', False))
+
+
 def renew_embedded_ids(son) -> None:
     """ Give every embedded document in the raw document `son` a new 'id'
     in place
