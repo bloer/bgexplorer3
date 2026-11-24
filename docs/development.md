@@ -53,7 +53,8 @@ The application plugs in with:
   `models/signals.py` has the application's.
 - Class attributes and methods of `VersionedDocument` subclasses:
   `VERSION_REGISTER`, `VERSION_DERIVED` (the documents are rebuilt from others,
-  so aren't compared, merged or exported), `VERSION_LABEL_FIELDS`, `item_label(son)` and `find_dangling(version_tag)`.
+  so aren't compared, merged or exported), `VERSION_LABEL_FIELDS`,
+  `item_label(son)` and `find_dangling(version_tag)`.
 - `archive.configure(format_name, producer, producer_version)`, which names the
   file format.
 
@@ -62,10 +63,32 @@ The per-version settings are an ordinary versioned document of the application,
 
 ## Partly loaded documents
 
-Large fields (a hit efficiency's `spectra`) are excluded from queries by
-default, so a document is often only partly loaded. `SpectrumROI.evaluate`
-raises `ValueError` if the spectrum it links to exists but was not loaded;
-load it with `with_spectra` or `all_fields()`.
+Large fields (the `data` of attachments, a hit efficiency's `spectra`) are
+excluded from queries by default, so a document is often only partly loaded.
+`SpectrumROI.evaluate` raises `ValueError` if the spectrum it links to exists
+but was not loaded; load it with `with_spectra` or `all_fields()`.
+
+Conventions:
+
+- A heavy field is excluded by an explicit `objects` manager on the class
+  where the field is declared: the `HasAttachments` mixin (`models/fields.py`)
+  for attachments, and `HitEfficiency.objects` for spectra. Nothing else
+  lists which fields are heavy.
+- Managers do not chain. A class that defines its own `objects` replaces the
+  inherited one, so it must exclude everything itself.
+- Opt in to the excluded fields with `.all_fields()` on the queryset, or
+  `doc.reload()` on a document that is already loaded. To select fields with
+  `.only()`, start from `.all_fields()`: `.all_fields().only(...)`.
+- `clone()` needs a fully loaded document and raises `ValueError` otherwise;
+  `reload()` it first.
+- `derived=True` on a field constructor marks a field that is recomputed from
+  others (`derived_fields(cls)` in `versioning/verdoc.py` lists them). An
+  import drops them and rebuilds them.
+- A stored derived fingerprint (`HitEfficiency.spectra_digest`, which versions
+  are compared by instead of the spectra) needs a migration
+  (`models/schema.py`) to fill it for existing data, and a rebuild on import
+  (`rebuild_spectra_digests` in `models/signals.py`) for archives that
+  predate it.
 
 Known gap: when `norm` is edited on a partly loaded hit efficiency, the check
 that the ROIs' units still agree with the new `norm` is skipped, because the

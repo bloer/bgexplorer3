@@ -195,16 +195,6 @@ def flash_import_report(report) -> None:
 
 
 class CollectionViews(flask.Blueprint):
-    # fields to load for the overview table — only what the template renders
-    # (defined once here; new model fields are excluded automatically)
-    OVERVIEW_FIELDS = {
-        'component': (
-            'name', 'hierarchy_level', 'description', 'material',
-            'mass', 'confidence_rating', 'purchaseinfo', 'modified',
-            'original_id', 'version_tags',
-        ),
-    }
-
     def __init__(self, doc_cls, **kwargs):
         self.doc_cls = doc_cls
         self.clsname = doc_cls.__name__.lower()
@@ -300,9 +290,12 @@ class CollectionViews(flask.Blueprint):
             if (self.clsname == 'emissionspec' and
                     not flask.request.args.get('owned')):
                 data = data(owner=None)
-            fields = self.OVERVIEW_FIELDS.get(self.clsname)
-            if fields:
-                data = data.only(*fields)
+            if self.clsname == 'component':
+                # only what the overview table renders
+                data = data.only(
+                    'name', 'hierarchy_level', 'description', 'material',
+                    'mass', 'confidence_rating', 'purchaseinfo', 'modified',
+                    'original_id', 'version_tags')
             return data
 
         @self.get('/')
