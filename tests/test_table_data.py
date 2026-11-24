@@ -579,6 +579,21 @@ class TestCollectionTabledata(TableFixture):
         self.assertIn('geometry', header_fields(self.html(self.client.get(
             self.url('hitefficiency.overview')))))
 
+    def test_a_bad_extra_column_leaves_the_others(self):
+        """ an extra column the table cannot show is left out of the headings:
+        it must not make the whole overview request a 400 """
+        settings = get_settings('main')
+        settings.hiteffdbconfig.extra_columns = [
+            'scalars', 'geometry', '_cls', 'a,b', 'id']
+        settings.save()
+        html = self.html(self.client.get(self.url('hitefficiency.overview')))
+        paths = header_fields(html)
+        self.assertIn('geometry', paths)    # a dynamic field, as stored
+        for bad in ('scalars', '_cls', 'a,b', 'id'):
+            self.assertNotIn(bad, paths)
+        self.assertEqual(self.get('/hiteff/tabledata',
+                                  fields=','.join(paths)).status_code, 200)
+
     def test_format_and_errors(self):
         self.assertEqual(self.tabledata('component', 'name',
                                         format='latex')['format'], 'latex')
@@ -785,6 +800,12 @@ class TestSourceTerms(TableFixture):
         response = self.table(self.cu, 'sourceterms', fields='source')
         self.assertEqual(response.status_code, 404)
         self.assertIn('error', response.get_json())
+
+    def test_activated_material_has_no_sourceterms_page(self):
+        response = self.client.get(self.url(
+            'activatedmaterial.sourceterms', objid=str(self.cu.original_id)))
+        self.assertEqual(response.status_code, 404)
+        self.assertIn('no source terms', response.get_data(as_text=True))
 
     def test_search_and_order(self):
         found = self.page(self.a1, **{'search[value]': 'k40'})

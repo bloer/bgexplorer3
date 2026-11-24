@@ -223,6 +223,18 @@ def register(api):
             collection=collection, **query)
 
     @api.app_template_global()
+    def table_field_ok(collection, path):
+        """ Whether the collection's table can show the field ``path``: a
+        heading that asks for one it can't would blank the whole table """
+        if ',' in path:
+            return False
+        try:
+            tables.resolve_path(COLLECTIONS[collection], path)
+        except ValueError:
+            return False
+        return True
+
+    @api.app_template_global()
     def picker_collection(endpoint):
         """ The collection a reference field's `endpoint=` lists """
         return tables.ENDPOINT_COLLECTIONS[endpoint]

@@ -30,7 +30,7 @@
 <th data-field="nprimaries" data-sort="yes">Nprimaries</th>
 <th data-fields="primary_particle,primary_spectrum" data-sort="yes">Primary</th>
 <th data-field="norm" data-sort="yes">Multiplier</th>
-{%- for name in settings.hiteffdbconfig.extra_columns %}
+{%- for name in settings.hiteffdbconfig.extra_columns if table_field_ok('hiteff', name) %}
 <th data-field="{{ name }}" data-sort="yes">{{ name }}</th>
 {%- endfor %}
 {%- endmacro %}

@@ -506,6 +506,9 @@ class CollectionViews(flask.Blueprint):
 
         @self.get('/<objid>/sourceterms')
         def sourceterms():
+            if issubclass(self.doc_cls, ActivatedMaterial):
+                flask.abort(404, "Activated materials have no source terms "
+                            "of their own")
             return flask.render_template('view_sourceterms.html')
 
     def render_picker(self, target: str):
