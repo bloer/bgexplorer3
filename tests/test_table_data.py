@@ -2,12 +2,21 @@
 import datetime
 import json
 import unittest
-from bgexplorer.application import table_data, tables
+from unittest import mock
+import numpy as np
+from bgexplorer.application import table_api, table_data, tables
 from bgexplorer.application.table_data import format_cell
 from bgexplorer.application.tables import collection_of
+from bgexplorer.models.assay import Assay
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
-from bgexplorer.models.common import units
-from bgexplorer.models.emissionspec import SourceCategory
+from bgexplorer.models.common import PublicationInfo, units
+from bgexplorer.models.component import (Assembly, Component, Placement,
+                                         PurchaseInfo)
+from bgexplorer.models.cosmogenic import ActivatedMaterial, CosmogenicIsotope
+from bgexplorer.models.emissionspec import (EmissionSource, EmissionSpec,
+                                            SourceCategory)
+from bgexplorer.models.hiteff import HitEfficiency
+from bgexplorer.models.settings import HitEffConfig, get_settings
 from bgexplorer.versioning import control as vc
 from tests.test_app_components import AppTestCase
 
@@ -19,6 +28,10 @@ class TestFormatCell(unittest.TestCase):
 
     def test_scalars(self):
         self.assertEqual(format_cell(True, 'plain')['sort'], 1)
+        flag = format_cell(np.bool_(False), 'plain')
+        self.assertEqual((flag['v'], flag['text'], flag['sort']),
+                         (False, 'False', 0))
+        json.dumps(flag, allow_nan=False)
         self.assertEqual(format_cell(7, 'plain'),
                          {'v': 7, 'text': '7', 'sort': 7, 'href': None})
         self.assertEqual(format_cell(0.123456, 'plain')['text'], '0.123')
@@ -64,6 +77,42 @@ class TestFormatCell(unittest.TestCase):
         with self.assertRaises(ValueError):
             table_data.check_format('')
 
+    def test_typed_string_is_kept_verbatim(self):
+        q = AsymmetricUncertainty(4.9e4, 6.2e3, 1.0e3) * units('mBq/kg')
+        q._fromstr = '49 +- 6 Bq/kg'
+        self.assertEqual(table_data.quantity_text(q, 'plain'), '49 +- 6 Bq/kg')
+        self.assertEqual(table_data.quantity_text(q, 'latex'), '49 +- 6 Bq/kg')
+
+    def test_cell_drops_none_extras(self):
+        self.assertEqual(table_data.cell(3, '3'),
+                         {'v': 3, 'text': '3', 'sort': 3, 'href': None})
+        full = table_data.cell(3, '3', sort=1, href='/x', css='c',
+                               title='t', note=None)
+        self.assertEqual(full, {'v': 3, 'text': '3', 'sort': 1, 'href': '/x',
+                                'class': 'c', 'title': 't'})
+
+    def test_parts_cell(self):
+        self.assertEqual(table_data.part('a'), {'text': 'a'})
+        self.assertEqual(table_data.part('a', '/a', 'c', title='', note='n'),
+                         {'text': 'a', 'href': '/a', 'class': 'c',
+                          'note': 'n'})
+        cell = table_data.parts_cell([table_data.part('A')], 'stack', 'A')
+        self.assertEqual((cell['v'], cell['sort'], cell['layout']),
+                         ('A', 'a', 'stack'))
+        self.assertEqual(cell['parts'], [{'text': 'A'}])
+        self.assertNotIn('class', cell)
+
+    def test_envelope(self):
+        columns = [table_data.column('k', 'K')]
+        self.assertEqual(columns, [{'key': 'k', 'title': 'K',
+                                    'sortable': True, 'searchable': True,
+                                    'visible': True}])
+        rows = [table_data.row('r1', [table_data.cell(1, '1')])]
+        self.assertEqual(rows[0]['class'], '')
+        self.assertEqual(
+            table_data.envelope('plain', columns, rows, total=1),
+            {'format': 'plain', 'columns': columns, 'data': rows, 'total': 1})
+
 
 API = '/api/v1'
 
@@ -72,16 +121,6 @@ class TableFixture(AppTestCase):
     """ Fixture shared by the endpoint tests; has no tests of its own """
     def setUp(self):
         super().setUp()
-        from bgexplorer.models.assay import Assay
-        from bgexplorer.models.common import PublicationInfo
-        from bgexplorer.models.component import (Assembly, Component,
-                                                 Placement, PurchaseInfo)
-        from bgexplorer.models.cosmogenic import (ActivatedMaterial,
-                                                  CosmogenicIsotope)
-        from bgexplorer.models.emissionspec import (EmissionSource,
-                                                    EmissionSpec)
-        from bgexplorer.models.hiteff import HitEfficiency
-        from bgexplorer.models.settings import HitEffConfig, get_settings
         vc.create_version('main')
         settings = get_settings('main')
         settings.hiteffdbconfig.display_scalars = dict(
@@ -160,11 +199,51 @@ class TestTableApi(TableFixture):
         self.assertEqual(response.status_code, 404)
         self.assertIn('nonsense', response.get_json()['error']['message'])
 
+    def probe(self):
+        """ Register a table named ``probe`` for components, for one test """
+        def handler(doc, fmt, version):
+            return {'name': doc.name, 'format': fmt, 'version': version}
+        patcher = mock.patch.dict(table_api.OBJECT_TABLES,
+                                  {'probe': (handler, ('component',))})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_probe_table_is_served(self):
+        self.probe()
+        response = self.table(self.c1, 'probe')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(),
+                         {'name': 'c1', 'format': 'plain', 'version': 'main'})
+        self.assertEqual(self.table(self.c1, 'probe',
+                                    format='latex').get_json()['format'],
+                         'latex')
+
+    def test_probe_table_does_not_leak(self):
+        self.assertNotIn('probe', table_api.OBJECT_TABLES)
+
     def test_unknown_version(self):
-        self.assertEqual(self.table(self.c1, 'nonsense').status_code, 404)
+        self.probe()
         response = self.get(f'/component/{self.c1.original_id}'
-                            '/tabledata/sourceterms', version='nope')
+                            '/tabledata/probe', version='nope')
         self.assertEqual(response.status_code, 404)
+
+    def test_missing_document(self):
+        self.probe()
+        response = self.get('/component/' + '0' * 24 + '/tabledata/probe')
+        self.assertEqual(response.status_code, 404)
+        self.assertIn('no Component', response.get_json()['error']['message'])
+
+    def test_bad_format(self):
+        self.probe()
+        response = self.table(self.c1, 'probe', format='html')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('format', response.get_json()['error']['message'])
+
+    def test_table_of_another_collection(self):
+        self.probe()
+        response = self.table(self.e2, 'probe')
+        self.assertEqual(response.status_code, 404)
+        self.assertIn('probe', response.get_json()['error']['message'])
 
     def test_objid_route_unaffected(self):
         """ plan 05's ``/<collection>/<objid>`` still serves the document """

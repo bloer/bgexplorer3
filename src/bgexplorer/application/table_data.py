@@ -94,7 +94,8 @@ def format_cell(value, fmt, href=None):
     check_format(fmt)
     if value is None:
         return cell(None, '', href=href)
-    if isinstance(value, bool):
+    if isinstance(value, (bool, np.bool_)):
+        value = bool(value)
         return cell(value, str(value), sort=int(value), href=href)
     if isinstance(value, enum.Enum):
         return cell(str(value.value), str(value.value), href=href)
