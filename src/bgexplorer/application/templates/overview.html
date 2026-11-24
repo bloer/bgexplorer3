@@ -121,7 +121,7 @@
         <tbody>
             {% for roi in settings.hiteffdbconfig.rois %}
             <tr><td>{{ roi.title }}</td><td>{{ roi.spectrum }}</td>
-                <td>{{ roi.start }} - {{ roi.stop }}</td>
+                <td>{{ roi.start }} - {{ roi.stop }}{% if roi.exclude %} (exc {{ roi.exclude }}){% endif %}</td>
                 <td>{{ roi.mode.name }} (binwidth={{ roi.binwidths }})</td>
                 <td>{{ roi.display_unit or '' }}</td><td>{{ roi.hide }}</td></tr>
             {% endfor %}
