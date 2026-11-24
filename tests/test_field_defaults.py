@@ -724,3 +724,58 @@ class TestMigrationAddSpectraDigest(DbTestCase):
             self.assertEqual(doc['spectra_digest'],
                              {'s1': spectrum_digest(make_hist())})
         self.assertIn(h.id, {doc['_id'] for doc in stored})
+
+
+class TestRoiGuards(DbTestCase):
+    def setUp(self):
+        super().setUp()
+        self.roi = SpectrumROI(spectrum='s1', start=0 * units.keV,
+                               stop=5 * units.keV, mode='integrate')
+        self.h = make_hiteff(scalars=dict(v1='1 dru/mBq'))
+
+    def test_evaluate_raises_on_partial(self):
+        he = HitEfficiency.select_version('main').get(source='K40')
+        with self.assertRaisesRegex(ValueError, 'not loaded'):
+            self.roi.evaluate(he, store=False)
+        he = HitEfficiency.select_version('main').all_fields().get(
+            source='K40')
+        self.assertIsNotNone(self.roi.evaluate(he, store=False))
+
+    def test_evaluate_with_the_linked_spectrum_loaded(self):
+        # the document has s1 and s2; the ROI links to s1
+        he = HitEfficiency.select_version('main').all_fields().get(
+            source='K40')
+        he.add_spectrum('s2', make_hist(1))
+        query = HitEfficiency.select_version('main')(source='K40')
+        he = with_spectra(query, ['s1']).get()
+        self.assertIsNotNone(self.roi.evaluate(he, store=False))
+        other = SpectrumROI(spectrum='s2', start=0 * units.keV,
+                            stop=5 * units.keV, mode='integrate')
+        with self.assertRaisesRegex(ValueError, 'not loaded'):
+            other.evaluate(he, store=False)
+
+    def test_a_spectrum_that_does_not_exist_is_not_an_error(self):
+        he = HitEfficiency.select_version('main').get(source='K40')
+        missing = SpectrumROI(spectrum='nope', start=0 * units.keV,
+                              stop=5 * units.keV, mode='integrate')
+        self.assertIsNone(missing.evaluate(he, store=False))
+        unlinked = SpectrumROI(start=0 * units.keV, stop=5 * units.keV,
+                               mode='integrate')
+        self.assertIsNone(unlinked.evaluate(he, store=False))
+
+    def test_removing_a_linked_spectrum_does_not_trip_the_guard(self):
+        settings = get_settings('main')
+        settings.hiteffdbconfig.rois = [self.roi]
+        settings.save()
+        he = HitEfficiency.select_version('main').all_fields().get(
+            source='K40')
+        he.remove_spectrum('s1')
+        stored = raw(HitEfficiency.select_version('main').get(source='K40'))
+        # mongoengine stores no key for an empty list
+        self.assertEqual(stored.get('spectra_keys', []), [])
+
+    def test_saving_settings_stores_rois(self):
+        settings = get_settings('main')
+        settings.hiteffdbconfig.rois = [self.roi]
+        settings.save()
+        self.assertEqual(list(raw(self.h)['rois']), [self.roi.key])

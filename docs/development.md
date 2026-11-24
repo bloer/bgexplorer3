@@ -60,6 +60,17 @@ The application plugs in with:
 The per-version settings are an ordinary versioned document of the application,
 `models/settings.py:VersionSettings`, with one copy per version.
 
+## Partly loaded documents
+
+Large fields (a hit efficiency's `spectra`) are excluded from queries by
+default, so a document is often only partly loaded. `SpectrumROI.evaluate`
+raises `ValueError` if the spectrum it links to exists but was not loaded;
+load it with `with_spectra` or `all_fields()`.
+
+Known gap: when `norm` is edited on a partly loaded hit efficiency, the check
+that the ROIs' units still agree with the new `norm` is skipped, because the
+ROIs can't be evaluated without the spectra.
+
 ## Running the tests
 
 Install with the development extras, then run pytest:
