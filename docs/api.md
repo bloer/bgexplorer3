@@ -10,9 +10,9 @@ nav_order: 12
 {:toc}
 
 {: .warning }
-The API is at version `v1` and still incomplete: versions can be managed
-fully, but documents can only be read, and imported as files through the web
-pages. Expect changes while Background Explorer is in alpha.
+The API is at version `v1` and still incomplete: versions and documents can be
+managed; attachments, spectra and importing files go through the web pages.
+Expect changes while Background Explorer is in alpha.
 
 ## Authentication
 
@@ -143,11 +143,365 @@ curl -b cookies.txt -X PATCH -H 'Prefer: respond-async' \
 curl -b cookies.txt http://localhost:8000/api/v1/jobs/<id>
 ```
 
-## Documents and results
+## Documents
 
-These endpoints are part of the web pages, under
-`/explore/<version>/<collection>/`, where the collection is `component`,
-`emission`, `hiteff` or `activation`. They need the `viewer` role.
+Components and assemblies, emission specs, hit efficiencies and activated
+materials can be listed, read, created, changed, replaced, deleted and cloned.
+Source terms can be listed and read, and deleted or cloned in bulk. Not yet
+possible through the API: attachments (their metadata is shown, nothing else),
+importing and editing spectra, making a component-specific spec, and importing
+files; use the web pages for those.
+
+### All endpoints
+
+All paths are under `/api/v1`. `<v>` is a version, `<c>` a collection (below)
+and `<id>` the document's `id`.
+
+| Method and path | Purpose |
+|-----------------|---------|
+| `GET /versions`, `POST /versions` | list versions, create one |
+| `GET`, `PATCH`, `DELETE /versions/<v>` | read, change and delete a version |
+| `GET`, `POST /versions/<v>/merge` | the merge plan, the merge |
+| `GET /versions/<v>/export`, `POST /versions/import` | export and import a version |
+| `GET /jobs`, `GET /jobs/<id>`, `POST /jobs/<id>/cancel` | background jobs |
+| `GET /versions/<v>/<c>` | list the documents of a collection |
+| `POST /versions/<v>/<c>` | create a document |
+| `GET /versions/<v>/<c>/<id>` | read a document |
+| `PATCH /versions/<v>/<c>/<id>` | change fields of a document (merge patch) |
+| `PUT /versions/<v>/<c>/<id>` | replace a document's fields |
+| `DELETE /versions/<v>/<c>/<id>` | delete a document from this version |
+| `POST /versions/<v>/<c>/<id>/clone` | copy a document |
+| `POST /versions/<v>/<c>/bulk/delete`, `.../bulk/clone` | delete or copy many documents |
+
+Reads need the `viewer` role, everything else `editor`. Every write to a
+document is a [background job](#jobs), so any of them may answer `202` instead
+of the result (see
+[Concurrency and background jobs](#concurrency-and-background-jobs)).
+
+### Collections
+
+The collection names are those of the web pages' URLs (`/explore/main/component/...`
+and `/api/v1/versions/main/component/...` share the noun).
+
+| Collection | Holds, as `type` | Writes |
+|------------|------------------|--------|
+| `component` | `component`, `assembly` | all |
+| `emission` | `emissionspec`, `cosmogenicactivation`, `assay`, `radonexposure` | all |
+| `hiteff` | `hitefficiency` | all |
+| `activation` | `activatedmaterial` | all |
+| `sourceterm` | `sourceterm` | none, except bulk delete and clone: source terms are derived from the components and specs |
+
+A document's `type` is not the name of the collection: it is the lowercased
+class name, and picks the subclass inside a collection. Send `"type":
+"assembly"` when you create a document in `component` to get an assembly; leave
+it out for the collection's base class. A `type` that doesn't belong to the
+collection is a `400` on `type`.
+
+`id` is the document's public id, 24 hex digits, and the only id there is. It is
+the same in every version that has the document, and every reference in a
+document (the `component` of a placement, the `spec` of a spec entry) is such an
+id. Clients can't choose the id of a new document: an `id` in the body of a
+create is a `400` on `id` ("not allowed when creating"). An unknown or malformed
+id is a `404`.
+
+### The JSON of a document
+
+```json
+{"id": "6b05472ba5186314e0c6fd8a", "type": "component", "name": "c1",
+ "mass": {"value": 2.0, "units": "kg", "str": "2 kg", "display": "2 kg"},
+ "revision": 1, "modified": "2026-11-24T08:13:31.121000",
+ "spec_entries": [{"id": "6b05472ba5186314e0c6fd89", "location_mode": "replace",
+                   "spec": "6b05472aa5186314e0c6fd83"}],
+ "hierarchy_level": 1, "attachments": [], "...": "..."}
+```
+
+- A document shows the fields of its class. Internal and storage keys (anything
+  that starts with `_`, the storage id, the version tags) never appear. A
+  source term shows only `assemblyRoot`, `assemblyPath`, `spec`, `source`,
+  `weight`, `rate_multiplier`, `location`, `location_auto`, `location_origin`,
+  `hiteffs`, `hiteffs_auto` and `livetimes`, besides `id` and `type`.
+- A quantity is `{value, units, display, str}`, with `sigma` and `sigmaup` if it
+  has an uncertainty. `str` is what was typed, and what to send back to set it
+  (a plain string such as `"3 kg"` or `"10 +- 1 mBq/kg"` works too); `value`,
+  `units` and `display` (a short form for people) are output only. A quantity
+  that is computed has no `str`.
+- `modified` is a date-time without a time zone. `NaN` and infinities, which JSON
+  does not have, are shown as `null`.
+- `attachments` are metadata (file name, size, ...) without the bytes.
+- A hit efficiency's `spectra` are in the JSON of a single `GET`, as
+  `{bins, binsunit, value, sigma, sigmaup, units}` per spectrum name. The list
+  leaves them out (`spectra_keys` names them) unless you ask with `fields`.
+- The fields that you can't change are `id`, `type`, `revision`, `modified`,
+  `enteredby`, `owner`, `attachments` and the derived fields (`hierarchy_level`
+  of components; `scalars_keys`, `spectra_keys`, `spectra_digest` and `rois` of
+  hit efficiencies). Sending them back unchanged is fine (so that the body of a
+  `GET` is a valid body for a `PUT`); changing them is a `400` with
+  `"read-only"` for that field. Names that are not fields are `400` too
+  (`"unknown field"`).
+
+### List
+
+`GET /versions/<v>/<c>` returns `{"items": [...], "total": N, "limit": N,
+"offset": N}`, where `total` counts the whole collection in the version.
+
+| Parameter | |
+|-----------|-|
+| `limit` | documents per page, 1 to 500; default 100 |
+| `offset` | documents to skip; default 0 |
+| `sort` | `modified` or `-modified` (newest first, the default); ties are in id order |
+| `fields` | comma-separated names; only those (and `id`) are returned. `fields=spectra` loads whole spectra for every row, and `fields=attachments` loads the attachments' bytes from the database (they are not sent, but the query is heavy); keep `limit` small |
+
+Any other value of these is a `400` with the parameter in `fields` (an empty
+`fields`, or a name that no document of the collection has, too).
+
+```sh
+curl -b cookies.txt \
+  'http://localhost:8000/api/v1/versions/main/component?fields=name,mass&limit=1&sort=-modified'
+```
+
+```json
+{"items": [{"id": "6b05472ba5186314e0c6fd91", "name": "a1",
+            "mass": {"value": 4.0, "units": "kg", "display": "4 kg"}}],
+ "total": 2, "limit": 1, "offset": 0}
+```
+
+(`a1` is an assembly, whose mass is computed, so it has no `str`.)
+
+`fields=source,spectra` on `hiteff` gives each row's `id`, `source` and
+`spectra`. The list has an `ETag`, the same as the web pages of the version
+have: it changes with every change to the version (and depends on who is logged
+in), and the list answers `If-None-Match` with `304`.
+
+### Read
+
+```sh
+curl -i -b cookies.txt http://localhost:8000/api/v1/versions/main/component/6b05472ba5186314e0c6fd8a
+```
+
+```
+HTTP/1.1 200 OK
+ETag: W/"6798c6e981c66ec2"
+Last-Modified: Tue, 24 Nov 2026 08:13:31 GMT
+Cache-Control: private, no-cache
+
+{"id": "6b05472ba5186314e0c6fd8a", "type": "component", "name": "c1", ...}
+```
+
+The `ETag` changes with every change to the document. Send it back as
+`If-None-Match` to be told whether it changed:
+
+```sh
+curl -i -b cookies.txt -H 'If-None-Match: W/"6798c6e981c66ec2"' \
+     http://localhost:8000/api/v1/versions/main/component/6b05472ba5186314e0c6fd8a
+# HTTP/1.1 304 Not Modified, no body, with the ETag
+```
+
+Only the `ETag` is a validator: `If-Modified-Since` is ignored (the answer is
+`200`). A source term has no `ETag` of its own, only that of its version's state.
+
+### Create
+
+```sh
+curl -i -b cookies.txt -H 'Content-Type: application/json' \
+     -d '{"type": "assembly", "name": "a2"}' \
+     http://localhost:8000/api/v1/versions/main/component
+```
+
+```
+HTTP/1.1 201 CREATED
+ETag: W/"0ddb2cdbab18b4d3"
+Location: /api/v1/versions/main/component/6b05472ba5186314e0c6fdab
+
+{"id": "6b05472ba5186314e0c6fdab", "type": "assembly", "name": "a2", ...}
+```
+
+The response is the new document, as a `GET` would give it. A missing required
+field, a value that doesn't parse, an `id`, or a `type` that is not in the
+collection is a `400` that names the field:
+
+```json
+{"error": {"message": "Invalid document", "fields": {"name": "Field is required"}}}
+```
+
+### Change: `PATCH`
+
+`PATCH` is a JSON merge patch ([RFC 7396](https://www.rfc-editor.org/rfc/rfc7396))
+of the fields that you may change: objects are merged key by key, `null` removes
+a key (or resets the field), and anything else, lists included, replaces the
+value as a whole. The response is the document as it is afterwards. A body that
+changes nothing (for instance the `GET` body of the document) does not save: no
+new revision is made, and the `ETag` stays the same.
+
+```sh
+curl -i -b cookies.txt -X PATCH -H 'Content-Type: application/json' \
+     -d '{"comment": "hello", "mass": "2.5 kg"}' \
+     http://localhost:8000/api/v1/versions/main/component/6b05472ba5186314e0c6fd8a
+# 200, the document with "comment": "hello", "mass": {"value": 2.5, "str": "2.5 kg", ...},
+# "revision": 2, and a new ETag
+
+curl -b cookies.txt -X PATCH -H 'Content-Type: application/json' \
+     -d '{"comment": null}' \
+     http://localhost:8000/api/v1/versions/main/component/6b05472ba5186314e0c6fd8a
+# 200, the document without "comment"
+```
+
+Quantities are set by their `str` (or a plain string). A body that gives only
+`value`, `units` or `display` of a quantity that has a `str` is ignored, not an
+error. A required field can't be removed (`{"name": null}` is a `400`
+naming `name`). A `PATCH` that is a `400` changes nothing.
+
+In a branch, changing a document that the branch shares with its parent makes
+the branch's own copy; the `id` stays the same.
+
+### Replace: `PUT`
+
+`PUT` sets every field that you may change to the value in the body, and
+**resets those that the body leaves out** to their default (as a new
+document would have them). The body of a `GET` of the document is a valid `PUT`
+body, so the usual way is to read, change and send it back. Without the
+required fields it is a `400`, and nothing changes. A body that changes nothing
+doesn't save either.
+
+```sh
+curl -b cookies.txt -X PUT -H 'Content-Type: application/json' \
+     -d '{"name": "c1", "mass": "2 kg", "spec_entries": [...]}' \
+     http://localhost:8000/api/v1/versions/main/component/6b05472ba5186314e0c6fd8a
+# 200, the document: a "comment" that it had is gone
+```
+
+### Delete
+
+```sh
+curl -i -b cookies.txt -X DELETE \
+     http://localhost:8000/api/v1/versions/main/component/6b05472ba5186314e0c6fd8a
+# HTTP/1.1 204 NO CONTENT
+```
+
+This removes the document from this version only; other versions keep it. A
+second `DELETE` is a `404`.
+
+### Clone
+
+`POST .../<id>/clone` makes a copy named like the original with ` (copy)` added
+(an assembly is copied as an assembly) in the same version. Like every other
+`POST` it needs a JSON body: send `{}`.
+
+```sh
+curl -i -b cookies.txt -H 'Content-Type: application/json' -d '{}' \
+     http://localhost:8000/api/v1/versions/main/component/6b05472ba5186314e0c6fd8a/clone
+```
+
+The answer is `201`, the copy as `GET` shows it (its `name` is `c1 (copy)`), its
+`ETag`, and a `Location` header with its URL.
+
+### Bulk
+
+`POST /versions/<v>/<c>/bulk/delete` and `.../bulk/clone` take `{"ids": [...]}`:
+a non-empty list of ids, at most 1000. A list that is empty, too long or not a
+list of strings is a `400` on `ids`. The response is `200` as soon as the
+request was valid, even if some of the documents could not be changed: the
+outcome of each is in `results`, in the order of `ids`. For a clone, `copy` is
+the id of the copy.
+
+```sh
+curl -b cookies.txt -H 'Content-Type: application/json' \
+     -d '{"ids": ["6b05472ba5186314e0c6fd91", "666666666666666666666666", "nonsense"]}' \
+     http://localhost:8000/api/v1/versions/main/component/bulk/delete
+```
+
+```json
+{"succeeded": 1, "failed": 2,
+ "results": [
+  {"id": "6b05472ba5186314e0c6fd91", "ok": true, "error": null},
+  {"id": "666666666666666666666666", "ok": false,
+   "error": "No Component with id 666666666666666666666666 in 'main'; it may have been deleted"},
+  {"id": "nonsense", "ok": false,
+   "error": "No Component with id nonsense in 'main'; it may have been deleted"}]}
+```
+
+```json
+{"succeeded": 1, "failed": 0,
+ "results": [{"id": "6b05472ba5186314e0c6fd8a", "ok": true, "error": null,
+              "copy": "6b05472ba5186314e0c6fe04"}]}
+```
+
+Bulk works on `sourceterm` too, which is the only write that collection has.
+
+### Errors
+
+| Status | When |
+|--------|------|
+| `400` | the body is not a JSON object, or a field is read-only, unknown, missing or invalid (`fields` says which); a bad query parameter; a bad `ids` |
+| `403` | the version is a tag, i.e. read-only: no write is possible. For a bulk request this is answered before anything is done |
+| `404` | no such version, collection or document |
+| `405` | a write to `sourceterm` other than bulk, with an `Allow` header |
+| `412` | `If-Match` does not match the document (below) |
+| `415` | a `POST`, `PUT` or `PATCH` without `Content-Type: application/json` |
+
+### Concurrency and background jobs
+
+`If-Match` is optional on `PATCH`, `PUT` and `DELETE`. Send the `ETag` of the
+document as you read it to be sure that you don't overwrite someone else's
+change: if the document has changed since, you get `412` and nothing is done.
+Without `If-Match` the request is accepted and the last writer wins, as on the
+web pages; there is no `428`. Where the check fails at once, the `412` has the
+current `ETag` (and `Last-Modified`) of the document. The check is repeated when
+the job runs, because another change can come in while it waits; a `412` from
+there has no `ETag`, so read the document again. (An `If-None-Match` that
+matches the current `ETag` on a write is a `412` too.)
+
+```sh
+curl -i -b cookies.txt -X PATCH -H 'Content-Type: application/json' \
+     -H 'If-Match: W/"6798c6e981c66ec2"' -d '{"comment": "two"}' \
+     http://localhost:8000/api/v1/versions/main/component/6b05472ba5186314e0c6fd8a
+```
+
+```
+HTTP/1.1 412 PRECONDITION FAILED
+ETag: W/"24b750dad653fc12"
+
+{"error": {"message": "The document has changed since you read it; get it again and repeat your change"}}
+```
+
+Writes run as [jobs](#jobs) in the order they were made, one at a time per
+version, and the request waits for its job. `Prefer: respond-async` answers
+`202` at once, and `Prefer: wait=N` waits up to N seconds (see [Jobs](#jobs)).
+If the job has not finished by then, the answer is `202` with the job as the
+body and a `Location` header with **the job's URL** (not the document's: there
+may be no document yet). When the job has succeeded, `result.id` is the id of
+the document that was created, changed or copied; for a bulk request,
+`result` has the `results`, `succeeded` and `failed` that are given above (and
+some more keys for the web pages). A version that another operation has
+locked (such as a merge) does not refuse the edit: it is queued behind that
+operation, and you get `202` and the job to follow.
+
+```sh
+curl -i -b cookies.txt -H 'Prefer: respond-async' -H 'Content-Type: application/json' \
+     -d '{"name": "c9", "mass": "1 kg"}' \
+     http://localhost:8000/api/v1/versions/main/component
+# HTTP/1.1 202 ACCEPTED, Location: /api/v1/jobs/<job id>, Retry-After: 2,
+# Preference-Applied: respond-async; the body is the job
+```
+
+### Limits
+
+- Offset paging is not stable while documents are being changed: a document can
+  appear twice or be skipped. Without writes, a repeated request gives the same
+  page.
+- A request body can be up to 16 MB, because it is stored with its job.
+- Values that JSON does not have (`NaN`, infinities) are shown as `null`.
+- A `PATCH` that changes only `value`, `units` or `display` of a quantity that
+  has a `str` changes nothing; set `str`.
+- A stale `PATCH` that echoes an old `modified` or `revision` back, without
+  `If-Match`, is a `400` ("read-only") and not a `412`. Send `If-Match`.
+
+## Results and exports
+
+These endpoints are part of the web pages, not of the API proper (they are not
+under `/api/v1`), under `/explore/<version>/<collection>/`, where the
+collection is `component`, `emission`, `hiteff` or `activation`. They need the
+`viewer` role. To read and change the documents themselves, use the
+[Documents](#documents) endpoints.
 
 | Path | Response |
 |------|----------|
