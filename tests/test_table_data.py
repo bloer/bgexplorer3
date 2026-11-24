@@ -7,7 +7,8 @@ import unittest
 from unittest import mock
 import numpy as np
 from bson import ObjectId
-from bgexplorer.application import table_api, table_data, tables
+from bgexplorer.application import (relativeto, table_api, table_data,
+                                    tables)
 from bgexplorer.application.table_data import format_cell
 from bgexplorer.application.tables import collection_of
 from bgexplorer.models.assay import Assay
@@ -881,3 +882,14 @@ class TestReferencePicker(TableFixture):
                     self.url(f'{endpoint}.overview', embedded=1)))
                 self.assertIn('data-ajax-url="', html)
                 self.assertNotIn('<tr class=', html)
+
+
+class TestStickyEndpoints(TableFixture):
+    def test_sticky_endpoints_exist(self):
+        """ `relativeto.STICKY` names only endpoints that still exist """
+        endpoints = {rule.endpoint for rule in self.app.url_map.iter_rules()}
+        for name in relativeto.STICKY:
+            with self.subTest(name=name):
+                self.assertTrue(
+                    any(f'{blueprint}.{name}' in endpoints
+                        for blueprint in relativeto.BLUEPRINTS), name)

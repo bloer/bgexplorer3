@@ -9,7 +9,6 @@ import datetime
 import enum
 import math
 import numpy as np
-import pint
 from ..models.fields import get_fromstr
 
 FORMATS = ('latex', 'plain')
@@ -43,15 +42,6 @@ def sort_value(value):
     if hasattr(m, 'isupperlimit') and m.isupperlimit():
         return finite(m.ppf(0.9))
     return mode_of(value)
-
-
-def source_sort_value(rate):
-    """ Sort key of an emission rate, comparable across units where possible """
-    try:
-        rate = rate.to('Bq/kg')
-    except pint.DimensionalityError:
-        pass
-    return sort_value(rate)
 
 
 def magnitude_text(m, fmt):

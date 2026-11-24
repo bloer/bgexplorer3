@@ -172,6 +172,8 @@ and `<id>` the document's `id`.
 | `DELETE /versions/<v>/<c>/<id>` | delete a document from this version |
 | `POST /versions/<v>/<c>/<id>/clone` | copy a document |
 | `POST /versions/<v>/<c>/bulk/delete`, `.../bulk/clone` | delete or copy many documents |
+| `GET /versions/<v>/<c>/tabledata` | the rows of a collection as table cells, see [Table data](#table-data) |
+| `GET /versions/<v>/<c>/<id>/tabledata/<table>` | a table of one document, see [Table data](#table-data) |
 
 Reads need the `viewer` role, everything else `editor`. Every write to a
 document is a [background job](#jobs), so any of them may answer `202` instead
@@ -494,6 +496,126 @@ curl -i -b cookies.txt -H 'Prefer: respond-async' -H 'Content-Type: application/
   has a `str` changes nothing; set `str`.
 - A stale `PATCH` that echoes an old `modified` or `revision` back, without
   `If-Match`, is a `400` ("read-only") and not a `412`. Send `If-Match`.
+
+## Table data
+
+Every table of the web pages (the overviews, the reference pickers, the
+contributions of the Results tab, the bill of materials and the source terms)
+is filled from these endpoints, so a client can show the same tables. They
+return typed cells rather than documents: each value comes with the text to
+show, a key to sort by and, where the page has one, a link. All paths are under
+`/api/v1`, need the `viewer` role, and answer `GET` only. The collections are
+`component`, `emission`, `hiteff` and `activation`; for any other collection
+(`sourceterm` too) they are a `404`.
+
+| Method and path | Purpose |
+|-----------------|---------|
+| `GET /versions/<v>/<c>/tabledata` | one row per document of the collection, with the cells you ask for |
+| `GET /versions/<v>/<c>/<id>/tabledata/contributions` | the background contributions of a component, emission spec or hit efficiency (`component`, `emission`, `hiteff`) |
+| `GET /versions/<v>/<c>/<id>/tabledata/billofmaterials` | the bill of materials of a component or assembly (`component` only) |
+| `GET /versions/<v>/<c>/<id>/tabledata/sourceterms` | the source terms of a component, emission spec or hit efficiency (`component`, `emission`, `hiteff`) |
+
+### Cells
+
+```json
+{"v": 2.0, "text": "2 kg", "sort": 2.0, "href": null, "unit": "kg"}
+```
+
+`v` is the typed value (a number, a string, `null` for an empty cell; dates are
+ISO text, enumerations their value), `text` what a page shows, `sort` what to
+order the column by, and `href` a link or `null`. A quantity's `sort` is its
+most likely value, or the 90 % quantile if it is an upper limit; in a
+collection's table it is in base units, so `10 mBq/kg` and `1 Bq/kg` compare.
+`NaN` and infinities are `null`. A cell may also have `unit` (a quantity's
+unit), `class` or `title` (styling hints), `items` (the cells of the entries of
+a list field, with `text` the entries joined) and `parts` with a `layout`
+(`breadcrumb`, `semicolon` or `lines`), a cell made of several links, each
+`{text, href?, class?, note?, active?, external?}`. A client that reads only
+`v`, `text`, `sort` and `href` is right for every cell.
+
+`format` is `plain` (the default) or `latex`. With `latex`, numbers and units
+are wrapped in `\(...\)` for MathJax; with `plain` the same values are text
+only. Any other `format` is a `400`.
+
+### The rows of a collection
+
+`GET /versions/<v>/<c>/tabledata?fields=name,mass,sources.rate`
+
+| Parameter | |
+|-----------|-|
+| `fields` | required: the comma-separated paths of the cells to return, at most 40, repeated paths count once. A path is a field of the collection's documents, dotted for fields of embedded documents (`sources.rate`, `purchaseinfo.vendor`). A name that no document has, a map or binary field, and an embedded document as a whole (ask for its fields instead) are a `400`. A field that only some classes have (`sample` of an assay) gives an empty cell for the others |
+| `format` | `plain` or `latex`, see above |
+| `type` | only the documents of this class and its subclasses (the lowercased class name, as in a document's `type`); an unknown one is a `400` |
+| `owned` | `emission` only. The default is to leave out the specs that belong to one component; `owned=1` (or `true`) lists them too |
+| `start` | rows to skip; default 0 |
+| `length` | rows to return, 1 to 1000. Without `length` the response has all the rows from `start` on. A `length` that is 0, negative, not a number or above 1000 (`MAX_TABLE_PAGE`) is a `400` with `length` in `fields` |
+| `search[value]` | keeps the documents with this text (case-insensitive) in any of the single-valued text fields of `fields`; a `400` if `fields` has none |
+| `order[0][field]`, `order[0][dir]` | order by this field (`asc`, the default, or `desc`); the field has to be one of `fields`, and single-valued text, a number, a date or a boolean: quantities and list fields can't be ordered by the server (a `400`). Without it, the order is that of the documents' ids |
+| `draw` | a number that is echoed back; default 0 |
+
+The names `start`, `length`, `search[value]`, `order[0][...]` and `draw` are
+those of DataTables' server-side processing, except that an order names a field
+and not a column index.
+
+```json
+{"version": "main", "format": "plain", "draw": 0,
+ "recordsTotal": 5, "recordsFiltered": 1,
+ "data": [{"id": "6b056d0ca0b7564e22ddadb9", "class": "component",
+           "url": "/explore/main/component/6b056d0ca0b7564e22ddadb9",
+           "cells": {"name": {"v": "c1", "text": "c1", "sort": "c1", "href": null},
+                     "mass": {"v": 2.0, "text": "2 kg", "sort": 2.0, "href": null,
+                              "unit": "kg"}}}]}
+```
+
+`recordsTotal` counts the documents of the collection in the version (after
+`type` and `owned`), `recordsFiltered` those that `search[value]` keeps. A row has
+the document's `id`, the `url` of its page, its `class` (the lowercased class
+name) and the `cells` by path. The response has the `ETag` of the version's
+state, like the web pages, and answers `If-None-Match` with `304`.
+
+### The tables of one document
+
+`GET /versions/<v>/<c>/<id>/tabledata/<table>` takes `format`, and `relativeto`
+(the id of a component of the version; a `404` if there is none) for the tables
+that can be shown relative to a component. It answers with `format`, `columns`
+and `data`:
+
+- `contributions` also takes `filters`, the JSON of the budget filters
+  (see [Results and exports](#results-and-exports)). A component's rows are the
+  contributions to it; for an emission spec or hit efficiency, `relativeto` is
+  required (a `400` without). The `columns` are `{key, title, sortable,
+  searchable, visible}`, the first the component and the others one per result
+  shown by the version's settings. Each row is `{id, class, cells}`, `cells` a
+  list in the order of `columns`, and the response also has `count`, `ntotal`
+  and `filtered`.
+- `billofmaterials` has the same shape; its columns also have `group` and
+  `units`, and an assembly's rows `class: "bom-assembly"`.
+- `sourceterms` is paged and ordered by the server like a collection, and
+  answers the same envelope (`draw`, `recordsTotal`, `recordsFiltered`,
+  `data`), with `cells` by path as above. It takes `relativeto`, `start`,
+  `length` (1 to 1000; the default is 100), `search[value]`, `order[0][...]` and
+  `draw`, and `fields`, required, from `assemblyPath`, `spec`, `source`,
+  `emissionrate`, `location` and `hiteffs`. The only fields to order by are
+  `assemblyPathStr`, `source.name` and `location`, and the search is in those
+  three. A row's `id` is the id of the source term (the one the
+  [bulk](#bulk) endpoints take).
+
+### Errors
+
+The body is `{"error": {"message": "..."}}` as elsewhere (with `fields` for
+a bad `start`, `length` or `draw`).
+
+| Status | When |
+|--------|------|
+| `400` | `fields` missing, empty, with more than 40 paths or naming no field; a `format`, `type`, `start`, `length`, `draw` or order that is not allowed; a `search` without a text field; `filters` that are not valid JSON or name a placement that does not exist; `contributions` of a spec or hit efficiency without `relativeto` |
+| `404` | no such version, collection (or one without tables), document or table, a table that the collection does not have (`billofmaterials` of `emission`), or a `relativeto` that is not a component of the version |
+
+```sh
+curl -b cookies.txt \
+  'http://localhost:8000/api/v1/versions/main/component/tabledata?fields=name,mass&length=1&order[0][field]=name&order[0][dir]=desc'
+curl -b cookies.txt \
+  'http://localhost:8000/api/v1/versions/main/component/6b056d0ca0b7564e22ddadb9/tabledata/sourceterms?fields=source,location&length=10'
+```
 
 ## Results and exports
 

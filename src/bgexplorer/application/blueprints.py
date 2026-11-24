@@ -4,7 +4,7 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from io import BytesIO
 from ..models.sourceterm import find_sourceterms, relativeto_choices
-from ..models.budget import (available_scalars, GROUPBY, dashboard, table,
+from ..models.budget import (available_scalars, GROUPBY, dashboard,
                              bom_columns, table_headings, spectrum_breakdown,
                              spectrum_names, cached_filtered,
                              BudgetFilter)

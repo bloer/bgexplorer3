@@ -36,7 +36,6 @@ from . import auth, relativeto
 from . import jobs as appjobs
 
 from ..models.asymmetric import AsymmetricUncertainty
-import pint
 log = logging.getLogger(__name__)
 
 
@@ -235,17 +234,6 @@ def create_app(config_file=None, config=None):
     def all_source_names():
         return (EmissionSpec.select_version(flask.g.active_version)
                 .distinct('sources.name'))
-
-    @app.template_filter('sourcesort')
-    def source_sort_val(rate):
-        try:
-            rate = rate.to('Bq/kg')
-        except pint.errors.DimensionalityError:
-            pass
-        rate = rate.m
-        if rate.isupperlimit():
-            return rate.ppf(0.9)
-        return rate.mode
 
     @app.template_filter('printquantity')
     def printquantity(q, unit=None):
