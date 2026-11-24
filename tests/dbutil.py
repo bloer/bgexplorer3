@@ -52,6 +52,18 @@ def reset_collections(*classes):
         cls.ensure_indexes()
 
 
+def reset_versioned():
+    """ Empty everything that holds versions: records, settings, events and
+    every versioned document class
+    """
+    from bgexplorer.versioning.verdoc import versioned_classes
+    from bgexplorer.versioning.record import VersionRecord
+    from bgexplorer.versioning.history import VersionEvent
+    from bgexplorer.models.settings import VersionSettings
+    reset_collections(VersionRecord, VersionSettings, VersionEvent,
+                      *versioned_classes())
+
+
 def connect_test_db(check=True):
     """ Connect mongoengine to the test database. If `check`, first make sure
     it's available, see `check_test_db`

@@ -10,20 +10,23 @@ from bgexplorer.application.etag import (NotModified, add_validators,
 from bgexplorer.models.component import Component
 from bgexplorer.models.fields import InlineAttachment
 from bgexplorer.versioning.control import create_branch, create_version
-from tests.dbutil import connect_test_db
-from tests.test_app import reset_database
+from tests.dbutil import connect_test_db, reset_versioned
 
 
 class EtagCase(unittest.TestCase):
-    def setUp(self):
-        reset_database()
+    @classmethod
+    def setUpClass(cls):
         connect_test_db()
+
+    @classmethod
+    def tearDownClass(cls):
+        disconnect()
+
+    def setUp(self):
+        reset_versioned()
         create_version('main')
         self.app = flask.Flask(__name__)
         self.doc = Component(name='c1', comment='a').save()
-
-    def tearDown(self):
-        disconnect()
 
     def get(self, name='c1'):
         return Component.select_version('main').get(name=name)

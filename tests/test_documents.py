@@ -5,21 +5,24 @@ from bgexplorer.application.documents import (DOCUMENT_CLASSES, load_document,
 from bgexplorer.models.component import Assembly, Component
 from bgexplorer.models.fields import InlineAttachment
 from bgexplorer.versioning.control import create_version
-from tests.dbutil import connect_test_db
-from tests.test_app import reset_database
+from tests.dbutil import connect_test_db, reset_versioned
 
 
 class TestLoadDocument(unittest.TestCase):
-    def setUp(self):
-        reset_database()
+    @classmethod
+    def setUpClass(cls):
         connect_test_db()
+
+    @classmethod
+    def tearDownClass(cls):
+        disconnect()
+
+    def setUp(self):
+        reset_versioned()
         create_version('main')
         self.doc = Component(name='c1', attachments=[
             InlineAttachment(filename='a.txt', data=b'hello')]).save()
         self.objid = str(self.doc.original_id)
-
-    def tearDown(self):
-        disconnect()
 
     def test_default_query_leaves_out_attachment_data(self):
         doc = load_document(Component, 'main', self.objid)

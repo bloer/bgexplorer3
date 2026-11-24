@@ -7,7 +7,7 @@ from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.settings import VersionSettings, get_settings
 from bgexplorer.versioning.record import VersionRecord, get_record
 from bgexplorer.versioning.control import version_exists, create_tag
-from tests.dbutil import TEST_MONGODB_URI, connect_test_db
+from tests.dbutil import TEST_MONGODB_URI, reset_versioned
 from tests.test_app import reset_database
 
 API = '/api/v1'
@@ -16,21 +16,21 @@ API = '/api/v1'
 class TestAPIVersions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        connect_test_db()
+        reset_database()
+        cls.app = create_app(config={'MONGODB_URI': TEST_MONGODB_URI,
+                                     'TESTING': True, 'LOGIN_DISABLED': True,
+                                     'WTF_CSRF_ENABLED': False})
+
+    @classmethod
+    def tearDownClass(cls):
         mongoengine.disconnect()
 
     def setUp(self):
-        reset_database()
-        self.app = create_app(config={'MONGODB_URI': TEST_MONGODB_URI,
-                                      'TESTING': True, 'LOGIN_DISABLED': True,
-                                      'WTF_CSRF_ENABLED': False})
+        reset_versioned()
         self.client = self.app.test_client()
         HitEfficiency(source='K40', location='c1',
                       scalars=dict(v1='0.1 dru/mBq')).save()
         Component(name='c1').save()
-
-    def tearDown(self):
-        mongoengine.disconnect()
 
     def create(self, **body):
         return self.client.post(f'{API}/versions', json=body)

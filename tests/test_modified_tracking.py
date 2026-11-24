@@ -23,8 +23,7 @@ from bgexplorer.models.settings import (SpectrumROI, VersionSettings,
 from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.versioning.control import (create_branch, create_tag,
                                            create_version, delete_version)
-from tests.dbutil import connect_test_db
-from tests.test_app import reset_database
+from tests.dbutil import connect_test_db, reset_versioned
 
 TRACKED = (Component, EmissionSpec, HitEfficiency, SourceTerm,
            VersionSettings)
@@ -48,13 +47,17 @@ def everything() -> dict:
 
 
 class TrackingCase(unittest.TestCase):
-    def setUp(self):
-        reset_database()
+    @classmethod
+    def setUpClass(cls):
         connect_test_db()
-        create_version('main')
 
-    def tearDown(self):
+    @classmethod
+    def tearDownClass(cls):
         disconnect()
+
+    def setUp(self):
+        reset_versioned()
+        create_version('main')
 
     def assertBumped(self, before: dict, after: dict):
         self.assertGreater(after['revision'], before['revision'])
