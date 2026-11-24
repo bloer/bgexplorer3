@@ -14,7 +14,7 @@ from bgexplorer.versioning.locks import acquire_lock, release_lock, hold_locks
 from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.versioning.history import (VersionEvent, EventAction,
                                        recent_events)
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 from tests.test_app_components import AppTestCase
 from tests.test_jobs_app import clear_jobs
 
@@ -29,8 +29,7 @@ class TestVersionLock(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         create_version('b')
         Component(name='c1', mass='1 kg', version_tag='b').save()
         create_version('b2', 'b')
@@ -119,7 +118,7 @@ class TestVersionLock(unittest.TestCase):
 class TestLockPages(AppTestCase):
     def setUp(self):
         super().setUp()
-        VersionEvent.drop_collection()
+        reset_collections(VersionEvent)
         clear_jobs()
         create_version('main')
         self.c1 = Component(name='c1', mass='1 kg').save()

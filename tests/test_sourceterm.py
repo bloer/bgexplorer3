@@ -22,7 +22,7 @@ from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.isotope import concentration_to_rate
 import numpy as np
 from tests import results
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 def spec_of(*sources) -> EmissionSpec:
@@ -40,11 +40,8 @@ class TestSourceTerm(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        Component.drop_collection()
-        Assembly.drop_collection()
-        EmissionSpec.drop_collection()
-        SourceTerm.drop_collection()
-        HitEfficiency.drop_collection()
+        reset_collections(
+            Component, Assembly, EmissionSpec, SourceTerm, HitEfficiency)
 
     def tearDown(self):
         pass
@@ -617,9 +614,8 @@ class TestLocationOverride(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (Component, Assembly, EmissionSpec, SourceTerm,
-                    HitEfficiency):
-            cls.drop_collection()
+        reset_collections(
+            Component, Assembly, EmissionSpec, SourceTerm, HitEfficiency)
         eff = AsymmetricUncertainty(0.01, 0.001) * units('dru/mBq')
         for source in ('U238', 'Pb210'):
             for location in ('Package', 'Package Outer Surface',

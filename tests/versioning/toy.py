@@ -10,7 +10,7 @@ from bgexplorer.versioning import (VersionedDocument, VersionedListField,
                                    hooks, archive, create_version)
 from bgexplorer.versioning.history import VersionEvent
 from bgexplorer.versioning import verdoc, versioned_classes
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 def define_toys() -> SimpleNamespace:
@@ -69,8 +69,7 @@ class ToyTestCase(unittest.TestCase):
         cls.addClassCleanup(stack.close)
 
     def setUp(self):
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         self.default_tag = VersionedDocument.get_default_tag()
         create_version(self.default_tag)
 

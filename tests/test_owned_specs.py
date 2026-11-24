@@ -9,7 +9,7 @@ from bgexplorer.models.settings import VersionSettings
 from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.versioning import control as vc
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 class TestOwnedSpecs(unittest.TestCase):
@@ -22,8 +22,8 @@ class TestOwnedSpecs(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (VersionRecord, VersionSettings, Component, EmissionSpec, SourceTerm):
-            cls.drop_collection()
+        reset_collections(
+            VersionRecord, VersionSettings, Component, EmissionSpec, SourceTerm)
         vc.create_version('main')
         self.nominal = RadonExposure(name='1 day cleanroom', periods=[
             RadonPeriod(radonlevel='10 Bq/m**3', duration='1 day')]).save()

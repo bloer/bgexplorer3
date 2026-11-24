@@ -9,7 +9,7 @@ from bgexplorer.versioning import create_version, create_branch
 from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.models import sourceterm  # need this to get signals registered
 import numpy as np
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 class TestHitEFficiency(unittest.TestCase):
@@ -22,9 +22,7 @@ class TestHitEFficiency(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        HitEfficiency.drop_collection()
-        VersionRecord.drop_collection()
-        VersionSettings.drop_collection()
+        reset_collections(HitEfficiency, VersionRecord, VersionSettings)
 
     def tearDown(self):
         pass
@@ -208,8 +206,7 @@ class TestRoiUpdates(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (HitEfficiency, VersionRecord, VersionSettings):
-            cls.drop_collection()
+        reset_collections(HitEfficiency, VersionRecord, VersionSettings)
         create_version('main')
         # v1 counts 0..9, v2 ten times as many, in 1 keV bins
         for location in ('l1', 'l2'):
@@ -301,9 +298,7 @@ class TestPartialLoad(unittest.TestCase):
 
     def setUp(self):
         from bgexplorer.versioning.control import create_version
-        HitEfficiency.drop_collection()
-        VersionRecord.drop_collection()
-        VersionSettings.drop_collection()
+        reset_collections(HitEfficiency, VersionRecord, VersionSettings)
         config = get_settings('main')
         config.hiteffdbconfig.rois = [
             SpectrumROI(spectrum='v1', start=0*units.keV, stop=5*units.keV,

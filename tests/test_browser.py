@@ -23,6 +23,7 @@ from bgexplorer.models.histogram import Histogram
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.users import User, Role
 from bgexplorer.versioning import control as vc
+from tests.dbutil import reset_collections
 from tests.test_app_components import AppTestCase
 from tests.test_radiopurity import fixture
 
@@ -930,7 +931,7 @@ class TestLoginInBrowser(BrowserTestCase):
 
     def setUp(self):
         super().setUp()
-        User.drop_collection()
+        reset_collections(User)
         vc.create_version('main')
         self.c1 = Component(name='c1', mass='1 kg').save()
         user = User(name='u1', role=Role.editor)

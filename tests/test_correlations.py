@@ -13,7 +13,7 @@ from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.models.sourceterm import SourceTerm, clear_results_cache
 from bgexplorer.models.common import units
 from bgexplorer.versioning import control as vc
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 from tests.test_cosmogenic import copper
 
 
@@ -34,9 +34,9 @@ class TestStoredCorrelations(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (VersionRecord, VersionSettings, Component, EmissionSpec, SourceTerm,
-                    HitEfficiency, ActivatedMaterial):
-            cls.drop_collection()
+        reset_collections(
+            VersionRecord, VersionSettings, Component, EmissionSpec,
+            SourceTerm, HitEfficiency, ActivatedMaterial)
         clear_results_cache()
         vc.create_version('main')
 

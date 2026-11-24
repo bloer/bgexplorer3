@@ -10,7 +10,7 @@ from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
 from bgexplorer.models.settings import (VersionSettings, get_settings,
                                         SETTINGS_ORIGINAL_ID)
 from bgexplorer.versioning.record import VersionRecord
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 from tests.test_app_components import AppTestCase
 
 
@@ -70,10 +70,8 @@ class TestCompareDocuments(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        VersionRecord.drop_collection()
-        VersionSettings.drop_collection()
-        for cls in versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionSettings,
+                          *versioned_classes())
         vc.create_version('main')
         self.e1 = EmissionSpec(name='e1', sources=[
             EmissionSource(name='K40', rate='1 mBq/kg')]).save()
@@ -205,10 +203,8 @@ class TestCompareVersions(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        VersionRecord.drop_collection()
-        VersionSettings.drop_collection()
-        for cls in versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionSettings,
+                          *versioned_classes())
         branch_with_changes()
 
     def test_categories(self):

@@ -16,7 +16,7 @@ from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.cosmogenic import ActivatedMaterial
-from tests.dbutil import TEST_MONGODB_URI
+from tests.dbutil import TEST_MONGODB_URI, reset_collections
 from tests.test_app import reset_database
 
 
@@ -38,9 +38,9 @@ class AppTestCase(unittest.TestCase):
         mongoengine.disconnect()
 
     def setUp(self):
-        for cls in (VersionRecord, VersionSettings, Component, EmissionSpec, SourceTerm,
-                    HitEfficiency, ActivatedMaterial):
-            cls.drop_collection()
+        reset_collections(
+            VersionRecord, VersionSettings, Component, EmissionSpec,
+            SourceTerm, HitEfficiency, ActivatedMaterial)
         self.client = self.app.test_client()
 
     def url(self, endpoint, version='main', **values):

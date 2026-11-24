@@ -14,7 +14,7 @@ from bgexplorer.versioning.record import VersionRecord, get_record
 from bgexplorer.versioning.history import VersionEvent
 from bgexplorer.versioning.diff import diff_versions
 from tests.test_versionfile import make_model
-from tests.dbutil import TEST_MONGODB_URI, check_test_db
+from tests.dbutil import TEST_MONGODB_URI, check_test_db, reset_collections
 
 PASSWORD = 'correct horse'
 
@@ -90,8 +90,7 @@ class TestVersionsCli(unittest.TestCase):
     def setUp(self):
         mongoengine.connect(host=TEST_MONGODB_URI)
         self.addCleanup(mongoengine.disconnect)
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         make_model('src')
 
     def invoke(self, *args, input=None):

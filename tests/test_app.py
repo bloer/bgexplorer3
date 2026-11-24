@@ -24,7 +24,7 @@ from bgexplorer.models.users import User
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
 from tests import load_example
-from tests.dbutil import TEST_MONGODB_URI, connect_test_db
+from tests.dbutil import TEST_MONGODB_URI, connect_test_db, reset_collections
 import numpy as np
 
 # populating the full examples takes a few minutes, so is opt-in
@@ -354,7 +354,7 @@ class TestAppVersions(unittest.TestCase):
         for version in vc.list_versions():
             if version.version_tag != 'main':
                 vc.delete_version(version.version_tag)
-        Component.drop_collection()
+        reset_collections(Component)
         self.c1 = Component(name='c1').save()
         vc.create_tag('v1', 'main', description='first tag')
         self.client = self.app.test_client()

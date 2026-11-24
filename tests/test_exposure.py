@@ -8,7 +8,7 @@ from bgexplorer.models.exposure import RadonExposure, RadonPeriod, RadonMode
 from bgexplorer.models.isotope import get_tau
 from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.models.common import units
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 TAU_PB = get_tau('Pb210')
 TAU_RN = get_tau('Rn222')
@@ -33,8 +33,7 @@ class TestRadonExposure(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (Component, EmissionSpec, SourceTerm):
-            cls.drop_collection()
+        reset_collections(Component, EmissionSpec, SourceTerm)
 
     def assertRate(self, rate, expected, places=12):
         self.assertAlmostEqual(nominal(rate), nominal(expected),

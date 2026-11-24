@@ -15,7 +15,7 @@ from bgexplorer.versioning.verdoc import (versioned_classes, staging_tag,
                                       parse_staging_tag, VersionedQuerySet,
                                       staged_edit_is_stale, VersionLockedError)
 from bgexplorer.versioning import verdoc
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 class TestStagingTag(unittest.TestCase):
@@ -46,8 +46,7 @@ class PrepareEditCase(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         vc.create_version('a')
         Component(name='c1', mass='1 kg', version_tag='a').save()
         Component(name='c2', mass='1 kg', version_tag='a').save()

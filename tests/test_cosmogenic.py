@@ -14,7 +14,7 @@ from bgexplorer.models.isotope import get_tau
 from bgexplorer.models.common import units
 from bgexplorer.versioning import control as vc
 from bgexplorer.versioning.verdoc import versioned_classes
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 def copper(**kwargs):
@@ -36,8 +36,7 @@ class TestActivatedMaterial(unittest.TestCase):
     def setUp(self):
         # other tests create the same versions, whose documents would be
         # copied into them
-        for cls in [VersionRecord] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, *versioned_classes())
 
     def tearDown(self):
         self.setUp()
@@ -105,9 +104,9 @@ class TestCosmogenicActivation(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (VersionRecord, ActivatedMaterial, VersionSettings, Component,
-                    EmissionSpec, SourceTerm):
-            cls.drop_collection()
+        reset_collections(
+            VersionRecord, ActivatedMaterial, VersionSettings, Component,
+            EmissionSpec, SourceTerm)
         vc.create_version('main')
         self.co60 = CosmogenicIsotope(isotope='Co60',
                                       activationrate='97 +- 10 1/kg/day')

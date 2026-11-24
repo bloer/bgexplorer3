@@ -14,6 +14,7 @@ from bgexplorer.models.sourceterm import SourceTerm, _cached
 from bgexplorer.versioning import control as vc
 from bgexplorer.versioning import maintenance
 from tests import results
+from tests.dbutil import reset_collections
 from tests.test_app_components import AppTestCase
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\0' * 16
@@ -22,7 +23,7 @@ PNG = b'\x89PNG\r\n\x1a\n' + b'\0' * 16
 class TestAdmin(AppTestCase):
     def setUp(self):
         super().setUp()
-        ApplicationSettings.drop_collection()
+        reset_collections(ApplicationSettings)
         vc.create_version('main')
         HitEfficiency(source='Th232', location='c1',
                       scalars=dict(v1='0.1 +- 0.01 dru/mBq')).save()

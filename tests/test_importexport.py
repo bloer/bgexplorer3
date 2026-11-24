@@ -15,7 +15,7 @@ from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.models.importexport import iter_json_documents, \
     import_documents
 from bgexplorer.versioning import control as vc
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 def export(*docs) -> list:
@@ -67,9 +67,9 @@ class TestImport(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (Component, EmissionSpec, HitEfficiency, SourceTerm,
-                    VersionSettings, VersionRecord):
-            cls.drop_collection()
+        reset_collections(
+            Component, EmissionSpec, HitEfficiency, SourceTerm,
+            VersionSettings, VersionRecord)
         vc.create_version('main')
         self.e1 = EmissionSpec(name='e1', sources=[
             EmissionSource(name='K40', rate='1 mBq/kg')]).save()

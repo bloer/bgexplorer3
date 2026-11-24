@@ -6,7 +6,7 @@ from bgexplorer.application.auth import SETUP_TOKEN
 from bgexplorer.models.users import User, Role
 from bgexplorer.versioning import control as vc
 from bgexplorer.models.component import Component
-from tests.dbutil import TEST_MONGODB_URI
+from tests.dbutil import TEST_MONGODB_URI, reset_collections
 from tests.test_app_components import AppTestCase
 
 PASSWORD = 'correct horse'
@@ -18,8 +18,7 @@ class AuthTestCase(AppTestCase):
 
     def setUp(self):
         super().setUp()
-        User.drop_collection()
-        ApplicationSettings.drop_collection()
+        reset_collections(User, ApplicationSettings)
         vc.create_version('main')
 
     def make_user(self, name, role=Role.viewer, **kwargs):

@@ -5,7 +5,7 @@ from bgexplorer.models.component import (Component, Placement, Assembly,
                                          ComponentSpec, LocationMode)
 from bgexplorer.models.common import units
 from bgexplorer.models.emissionspec import EmissionSpec
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 class TestComponent(unittest.TestCase):
     @classmethod
@@ -17,8 +17,7 @@ class TestComponent(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        Component.drop_collection()
-        Assembly.drop_collection()
+        reset_collections(Component, Assembly)
 
     def tearDown(self):
         pass
