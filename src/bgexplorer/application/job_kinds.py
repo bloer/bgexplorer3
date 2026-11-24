@@ -20,6 +20,8 @@ from ..models import signals
 from ..models.component import Component, LocationMode
 from ..models.fields import InlineAttachment
 from ..models.hiteff import HitEfficiency
+from ..models.importexport import (iter_json_documents,
+                                   import_documents as import_docs)
 from ..models.settings import get_settings
 from ..models.sourceterm import SourceTerm
 from ..versioning import archive
@@ -502,6 +504,58 @@ def import_item(params):
     return summarise([item_ok(params['objid'], url)],
                      messages=[[f"Imported {name} from '{source}'",
                                 'success']], redirect=url)
+
+
+def import_report_messages(report) -> list:
+    """ Flash messages for an `ImportReport`, in plain text """
+    messages = []
+    if report.created:
+        messages.append([f"Imported {len(report.created)} documents",
+                         'success'])
+    if report.dropped_refs:
+        messages.append(["Dropped references to documents not in this "
+                         "version: " + '; '.join(f"{label}: {ref}"
+                                                for label, ref in
+                                                report.dropped_refs),
+                         'warning'])
+    if report.errors:
+        messages.append(["Not imported: " + '; '.join(
+            f"{label}: {error}" for label, error in report.errors),
+            'danger'])
+    if not (report.created or report.errors):
+        messages.append(["Nothing to import", 'warning'])
+    return messages
+
+
+@jobs.job_kind('import_documents', label='Importing documents from a file',
+               **EDIT)
+@reported
+def import_documents_file(params):
+    """ `params`: cls, version, path (of the uploaded file, which is
+    removed), filename """
+    version = params['version']
+    cls = DOCUMENT_CLASSES[params['cls']]
+    # everything that can fail is inside, so that the file is removed
+    # (unless the version is only locked, when the job is retried)
+    with consumed_upload(params['path']):
+        check_writable(version)
+        try:
+            with open(params['path'], 'rb') as fileobj:
+                docs = list(iter_json_documents(fileobj, params['filename']))
+        except (ValueError, OSError) as e:
+            raise Reported(f"Can't read {params['filename']}: {e}",
+                           400) from e
+        jobs.progress(0, len(docs), stage='importing')
+        report = import_docs(cls, docs, version)
+    results = [item_ok(doc.original_id,
+                       build_url(f'{cls.__name__.lower()}.view',
+                                 objid=str(doc.original_id),
+                                 active_version=version))
+               for doc in report.created]
+    results += [item_failed(label, error) for label, error in report.errors]
+    return summarise(results, messages=import_report_messages(report),
+                     redirect=build_url(f'{cls.__name__.lower()}.overview',
+                                        active_version=version))
 
 
 @jobs.job_kind('save_settings', label='Saving version settings', **EDIT)

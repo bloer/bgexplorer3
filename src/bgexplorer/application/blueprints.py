@@ -15,7 +15,6 @@ from ..models.component import (Component, Assembly, ComponentSpec,
 from ..models.emissionspec import EmissionSpec
 from ..models.hiteff import HitEfficiency
 from ..models.cosmogenic import ActivatedMaterial, CosmogenicActivation
-from ..models.importexport import iter_json_documents, import_documents
 from ..versioning.verdoc import check_writable
 from ..versioning.diff import compare_document, find_refs
 from ..versioning.control import version_exists
@@ -163,24 +162,6 @@ def format_raw_value(value, refs: dict, version: str, maxlen: int = 200):
     if len(text) > maxlen:
         text = text[:maxlen] + '…'
     return esc(text)
-
-
-def flash_import_report(report) -> None:
-    """ Flash a summary of an ImportReport """
-    if report.created:
-        flask.flash(f"Imported {len(report.created)} documents", 'success')
-    if report.dropped_refs:
-        flask.flash(flask.render_template_string(
-            "Dropped references to documents not in this version:"
-            "<ul>{% for label, ref in refs %}<li>{{ label }}: {{ ref }}</li>"
-            "{% endfor %}</ul>", refs=report.dropped_refs), 'warning')
-    if report.errors:
-        flask.flash(flask.render_template_string(
-            "Not imported:<ul>{% for label, error in errors %}"
-            "<li>{{ label }}: {{ error }}</li>{% endfor %}</ul>",
-            errors=report.errors), 'danger')
-    if not (report.created or report.errors):
-        flask.flash("Nothing to import", 'warning')
 
 
 class CollectionViews(flask.Blueprint):
@@ -491,23 +472,35 @@ class CollectionViews(flask.Blueprint):
 
         @self.route('/import', methods=['GET', 'POST'])
         def import_():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             if flask.request.method == 'POST':
                 upload = flask.request.files.get('file')
                 if not upload or not upload.filename:
                     flask.flash("Choose a file to import", 'danger')
                     return flask.render_template('import.html'), 400
+                version = flask.g.active_version
+                path = appjobs.save_upload(upload)
                 try:
-                    docs = list(iter_json_documents(upload.stream,
-                                                    upload.filename))
-                except (ValueError, OSError) as e:
-                    flask.flash(f"Can't read {upload.filename}: {e}",
-                                'danger')
+                    job = appjobs.submit_and_wait(
+                        'import_documents',
+                        {'cls': self.doc_cls.__name__, 'version': version,
+                         'path': path, 'filename': upload.filename},
+                        version)
+                except BaseException:
+                    # only if submitting failed: after that the job owns it
+                    appjobs.remove_upload(path)
+                    raise
+                target = flask.url_for('.overview')
+                if job.status == 'succeeded':
+                    appjobs.flash_result(job)
+                    return flask.redirect(target)
+                if job.status not in job_models.FINISHED:
+                    return appjobs.waiting_page(job, target)
+                flask.flash(appjobs.failure_text(job), 'danger')
+                if job.status == 'failed' and (job.result or {}
+                                               ).get('status') == 400:
                     return flask.render_template('import.html'), 400
-                report = import_documents(self.doc_cls, docs,
-                                          flask.g.active_version)
-                flash_import_report(report)
-                return flask.redirect(flask.url_for('.overview'))
+                return flask.redirect(target)
             return flask.render_template('import.html')
 
         if self.has_attachments:

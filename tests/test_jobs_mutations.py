@@ -1,5 +1,6 @@
 """ Attachments, specs, spectra and imports as jobs """
 import io
+import json
 import os
 import unittest
 from unittest import mock
@@ -11,6 +12,7 @@ from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.versioning import control as vc
 from bgexplorer.versioning.locks import acquire_lock, release_lock
+from bgexplorer.versioning.verdoc import VersionLockedError
 from tests.test_app_components import AppTestCase
 from tests.test_jobs_app import clear_jobs
 from tests.test_jobs_edits import ThreadedEditCase, only_job
@@ -419,6 +421,128 @@ class TestImportItemInTheBackground(ThreadedEditCase):
         self.assertEqual(self.finish(only_job().id).status, 'succeeded')
         self.assertEqual(Component.select_version('b').get(name='c1')
                          .description, 'newer')
+
+
+class TestImportFile(MutationCase):
+    def upload(self, data, name='docs.json', version='b'):
+        return self.client.post(
+            self.url('component.import_', version),
+            data={'file': (io.BytesIO(data), name)},
+            content_type='multipart/form-data')
+
+    def exported(self):
+        """ The JSON file that the export of c1 downloads """
+        return self.client.get(self.url('component.get_json', 'b',
+                                        object=self.c1)).get_data()
+
+    def test_report_is_flashed_and_the_documents_are_listed_per_item(self):
+        response = self.upload(self.exported())
+        self.assertEqual(response.status_code, 302)
+        job = only_job()
+        self.assertEqual(job.kind, 'import_documents')
+        self.assertEqual((job.result['succeeded'], job.result['failed']),
+                         (1, 0))
+        self.assertEqual(response.headers['Location'],
+                         self.url('component.overview', 'b'))
+        item = job.result['results'][0]
+        self.assertTrue(item['ok'])
+        self.assertEqual(item['url'], self.url('component.view', 'b',
+                                               objid=item['id']))
+        self.assertIn('Imported 1 documents', self.html(self.client.get(
+            response.headers['Location'])))
+        self.assertEqual(Component.select_version('b')(name='c1').count(), 2)
+        self.assertEqual(self.uploads_left(), set())
+
+    def test_the_report_is_plain_text_not_html(self):
+        e2 = EmissionSpec(name='e2', version_tag='main').save()
+        c2 = Component(name='c2', mass='1 kg', specs=[e2],
+                       version_tag='main').save()
+        data = self.client.get(self.url('component.get_json', 'main',
+                                        object=c2)).get_data()
+        # e2 is not in b: the reference to it is dropped
+        response = self.upload(data)
+        self.assertEqual(response.status_code, 302)
+        messages = dict((category, text) for text, category in
+                        only_job().result['messages'])
+        self.assertTrue(messages['warning'].startswith(
+            'Dropped references to documents not in this version: c2: '))
+        self.assertNotIn('<', messages['warning'])
+        html = self.html(self.client.get(response.headers['Location']))
+        self.assertIn('Dropped references to documents not in this version',
+                      html)
+        self.assertNotIn('<ul>Dropped', html)
+
+    def test_an_unreadable_file_is_the_400_page_it_always_was(self):
+        response = self.upload(b'not json')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("Can't read docs.json", self.html(response))
+        self.assertIn('not valid JSON', self.html(response))
+        self.assertEqual(only_job().status, 'failed')
+        self.assertEqual(self.uploads_left(), set())
+
+    def test_a_document_that_cannot_be_imported_is_reported_per_item(self):
+        # a document of another class is refused, the others are imported
+        payload = json.dumps([{'_cls': 'EmissionSpec', 'name': 'bad'},
+                              json.loads(self.exported())])
+        response = self.upload(payload.encode())
+        self.assertEqual(response.status_code, 302)
+        job = only_job()
+        self.assertEqual((job.result['succeeded'], job.result['failed']),
+                         (1, 1))
+        failed = [r for r in job.result['results'] if not r['ok']]
+        self.assertEqual([r['id'] for r in failed], ['bad'])
+        self.assertIn('not a Component', failed[0]['error'])
+        html = self.html(self.client.get(response.headers['Location']))
+        self.assertIn('Imported 1 documents', html)
+        self.assertIn('Not imported: bad: ', html)
+        self.assertEqual(self.uploads_left(), set())
+
+    def test_a_version_that_became_read_only_removes_the_upload(self):
+        """ The version was tagged while the job was queued """
+        vc.create_tag('t', 'main')
+        path = appjobs.save_upload(
+            mock.Mock(save=lambda path: open(path, 'wb').close()))
+        self.assertEqual(len(self.uploads_left()), 1)
+        with self.assertRaises(job_kinds.Reported) as raised:
+            job_kinds.import_documents_file({
+                'cls': 'Component', 'version': 't', 'path': path,
+                'filename': 'docs.json'})
+        self.assertIn('read-only', str(raised.exception))
+        self.assertEqual(self.uploads_left(), set())
+
+    def test_a_locked_version_keeps_the_upload_for_the_retry(self):
+        path = appjobs.save_upload(
+            mock.Mock(save=lambda path: open(path, 'wb').close()))
+        token = acquire_lock('b', 'a merge')
+        try:
+            with self.assertRaises(VersionLockedError):
+                job_kinds.import_documents_file({
+                    'cls': 'Component', 'version': 'b', 'path': path,
+                    'filename': 'docs.json'})
+            self.assertEqual(len(self.uploads_left()), 1)
+        finally:
+            release_lock('b', token)
+            appjobs.remove_upload(path)
+
+    def test_nothing_to_import(self):
+        response = self.upload(b'[]')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(only_job().result['results'], [])
+        self.assertIn('Nothing to import', self.html(self.client.get(
+            response.headers['Location'])))
+        self.assertEqual(self.uploads_left(), set())
+
+    def test_no_file(self):
+        response = self.client.post(self.url('component.import_', 'b'),
+                                    data={})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+    def test_read_only(self):
+        vc.create_tag('t', 'main')
+        self.assertEqual(self.upload(b'[]', version='t').status_code, 403)
+        self.assertEqual(models.Job.objects.count(), 0)
+        self.assertEqual(self.uploads_left(), set())
 
 
 if __name__ == '__main__':
