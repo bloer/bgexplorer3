@@ -15,7 +15,6 @@ from ..models.component import (Component, Assembly, ComponentSpec,
 from ..models.emissionspec import EmissionSpec
 from ..models.hiteff import HitEfficiency
 from ..models.cosmogenic import ActivatedMaterial, CosmogenicActivation
-from ..versioning.verdoc import check_writable
 from ..versioning.diff import compare_document, find_refs
 from ..versioning.control import version_exists
 from ..jobs import models as job_models
@@ -376,7 +375,7 @@ class CollectionViews(flask.Blueprint):
         @self.route('/new', methods=['GET', 'POST'])
         @self.route('/<objid>/edit', methods=['GET', 'POST'])
         def edit():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             req = flask.request
             errors = {}
             owner = None
@@ -429,7 +428,7 @@ class CollectionViews(flask.Blueprint):
 
         @self.route('/<objid>/delete', methods=['GET', 'POST'])
         def delete():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             obj = flask.g.object
             if flask.request.method == 'POST':
                 return appjobs.submit_and_redirect(
@@ -443,7 +442,7 @@ class CollectionViews(flask.Blueprint):
 
         @self.post('/<objid>/clone')
         def clone():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             return appjobs.submit_and_redirect(
                 'clone_document', {
                     'cls': self.doc_cls.__name__,

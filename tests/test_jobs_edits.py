@@ -9,7 +9,7 @@ from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.users import Role
 from bgexplorer.versioning import control as vc
-from bgexplorer.versioning.locks import hold_locks
+from bgexplorer.versioning.locks import acquire_lock, hold_locks, release_lock
 from bgexplorer.versioning.record import get_record
 from tests.dbutil import TEST_MONGODB_URI
 from tests.test_app import reset_database
@@ -263,6 +263,47 @@ class TestEditsInTheBackground(ThreadedEditCase):
         url = self.url('component.edit', 'b', object=self.c1)
         response = self.client.post(url, data={'mass': 'heavy'})
         self.assertEqual(response.status_code, 400)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+    def test_an_edit_waits_for_a_lock_held_by_another_operation(self):
+        """ `hold_locks` lets this thread through; a merge in another
+        process does not, and the edit must queue, not get a 403 """
+        url = self.url('component.edit', 'b', object=self.c1)
+        token = acquire_lock('b', 'a merge')
+        try:
+            response = self.client.post(url, data={'description': 'later'})
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(self.client.get(url).status_code, 200)
+        finally:
+            release_lock('b', token)
+        self.assertEqual(self.finish(only_job().id).status, 'succeeded')
+
+    def test_delete_clone_and_settings_wait_too(self):
+        # in this order: the jobs run in the order they were submitted, and
+        # the clone needs the component the delete removes
+        token = acquire_lock('b', 'a merge')
+        try:
+            for url in (self.url('component.clone', 'b', object=self.c1),
+                        self.url('edit_settings', 'b'),
+                        self.url('component.delete', 'b', object=self.c1)):
+                response = self.client.post(url, data={'description': 'x'})
+                self.assertEqual(response.status_code, 303, url)
+        finally:
+            release_lock('b', token)
+        self.assertEqual(models.Job.objects.count(), 3)
+        for job in models.Job.objects:
+            self.assertEqual(self.finish(job.id).status, 'succeeded')
+
+    def test_a_tag_is_still_a_403_that_says_why(self):
+        """ Read-only is a permission, not a wait: tags are refused at once,
+        in the page and in JSON, and the text says so """
+        vc.create_tag('t', 'b')
+        url = self.url('component.edit', 't', object=self.c1)
+        for headers in ({}, {'Accept': 'application/json'}):
+            response = self.client.post(url, data={'description': 'x'},
+                                        headers=headers)
+            self.assertEqual(response.status_code, 403)
+            self.assertIn(b'permission', response.data)
         self.assertEqual(models.Job.objects.count(), 0)
 
 
