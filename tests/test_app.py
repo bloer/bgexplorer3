@@ -43,6 +43,8 @@ KNOWN_BROKEN = set()
 EXPECTED_STATUS = {'admin.logo': 404,  # no logo is set
                    'auth.setup': 404,  # logins are disabled
                    'api.plan_merge': 400,  # needs a source version
+                   # activated materials have no source terms of their own
+                   'activatedmaterial.sourceterms': 404,
                    # results of these need a component to be relative to
                    **{f'{bp}.{ep}': 400 for bp in ('emissionspec', 'hitefficiency')
                       for ep in ('dashboard_json', 'spectrum_json')}}
