@@ -1,6 +1,7 @@
 """ The JSON API of the documents: serialization (Task 1), writes from a body
 (Task 2), loading helpers (Task 3) and the routes (Task 4 on) """
 import datetime
+import math
 import uuid
 import zlib
 from bson import ObjectId
@@ -68,15 +69,24 @@ def decoded_array(value: dict):
             and isinstance(value['data'], bytes) and 'shape' in value):
         return None
     try:
-        return decode_array(value).tolist()
+        return json_value(decode_array(value).tolist())
     except (ValueError, TypeError, KeyError, zlib.error):
         return None
+
+
+def finite(x):
+    """ `x` as a float, or None if it is infinite or not a number: JSON has
+    no such values (as for `plotting._tolist`) """
+    x = float(x)
+    return x if math.isfinite(x) else None
 
 
 def json_value(value):
     """ `value` (a stored value) made JSON: encoded arrays are lists,
     datetimes ISO strings, ObjectIds and UUIDs strings, raw bytes (in dicts
-    and lists) are dropped """
+    and lists) are dropped, and non-finite floats are None """
+    if isinstance(value, float):
+        return finite(value)
     if isinstance(value, dict):
         decoded = decoded_array(value)
         if decoded is not None:
@@ -112,11 +122,11 @@ def quantity_json(field, stored):
     else:
         magnitude = quantity.m
         if isinstance(magnitude, AsymmetricUncertainty):
-            out = {'value': float(magnitude.nominal_value),
-                   'sigma': float(magnitude.sigma),
-                   'sigmaup': float(magnitude.sigmaup)}
+            out = {'value': finite(magnitude.nominal_value),
+                   'sigma': finite(magnitude.sigma),
+                   'sigmaup': finite(magnitude.sigmaup)}
         else:
-            out = {'value': float(magnitude)}
+            out = {'value': finite(magnitude)}
         out['units'] = utostr(quantity.u)
         out['str'] = stored if isinstance(stored, str) else stored['str']
         if isinstance(stored, dict) and 'id' in stored:

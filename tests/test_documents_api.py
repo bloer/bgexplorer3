@@ -203,6 +203,33 @@ class TestDocumentJson(DocCase):
             {'dtype': '<f8', 'shape': [2],
              'data': np.arange(2.).tobytes()}), [0., 1.])
 
+    def test_non_finite_floats_are_null(self):
+        out = documents_api.json_value({
+            'a': [1.0, float('nan'), float('-inf')], 'b': float('inf'),
+            'c': 2.5, 'd': {'dtype': '<f8', 'shape': [3], 'data': np.array(
+                [1., np.inf, 3.]).tobytes()}})
+        json.dumps(out, allow_nan=False)
+        self.assertEqual(out, {'a': [1.0, None, None], 'b': None, 'c': 2.5,
+                               'd': [1.0, None, 3.0]})
+
+    def test_a_spectrum_with_a_non_finite_bin_is_valid_json(self):
+        h = HitEfficiency(
+            source='Co60', location='c1', spectra=dict(s1=Histogram(
+                AsymmetricUncertainty.fromcounts(
+                    np.array([0., 1., np.inf, 3., 4.])) * units('dru/mBq'),
+                np.array([0., 1., 2., 3., 4., np.inf]) * units.keV))).save()
+        j = documents_api.document_json(self.whole(h))
+        json.dumps(j, allow_nan=False)
+        s1 = j['spectra']['s1']
+        self.assertEqual(s1['value'], [0., 1., None, 3., 4.])
+        self.assertEqual(s1['bins'], [0., 1., 2., 3., 4., None])
+        for key in ('sigma', 'sigmaup'):
+            self.assertEqual(len(s1[key]), 5)
+            self.assertTrue(all(x is None or isinstance(x, float)
+                                for x in s1[key]))
+        self.assertIsNone(s1['sigma'][2])
+        self.assertIsNotNone(s1['sigma'][4])
+
     def test_bytes_in_a_list_are_dropped(self):
         self.assertEqual(documents_api.json_value({'a': [b'x', 1]}),
                          {'a': [1]})
@@ -292,6 +319,21 @@ class TestQuantities(DocCase):
                          {'str': '2 kg'})
         self.assertEqual(documents_api.quantity_key(field, shown), '2 kg')
         self.assertEqual(documents_api.quantity_key(field, '2 kg'), '2 kg')
+
+    def test_non_finite_quantities_are_null(self):
+        mass = documents_api.quantity_json(
+            Component._fields['mass'], {'value': float('inf'), 'units': 'kg'})
+        json.dumps(mass, allow_nan=False)
+        self.assertIsNone(mass['value'])
+        self.assertEqual(mass['units'], 'kg')
+        rate = documents_api.quantity_json(
+            EmissionSource._fields['rate'],
+            {'value': 3.0, 'sigma': float('nan'), 'sigmaup': float('inf'),
+             'units': 'mBq/kg'})
+        json.dumps(rate, allow_nan=False)
+        self.assertEqual((rate['value'], rate['sigma'], rate['sigmaup']),
+                         (3.0, None, None))
+        self.assertEqual(rate['units'], 'mBq/kg')
 
     def test_what_is_shown_can_be_sent_back(self):
         """ For each stored form of a quantity, the JSON shown, put through
