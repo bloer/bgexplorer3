@@ -18,8 +18,8 @@ from ..models.cosmogenic import ActivatedMaterial, CosmogenicActivation
 from ..models.importexport import iter_json_documents, import_documents
 from ..versioning.verdoc import check_writable
 from ..versioning.diff import compare_document, find_refs
-from ..versioning.control import (version_exists, import_document,
-                                     VersionControlError)
+from ..versioning.control import version_exists
+from ..jobs import models as job_models
 from . import jobs as appjobs, job_kinds
 from .api import validation_fields
 from .auth import require_for_changes, Role
@@ -364,28 +364,33 @@ class CollectionViews(flask.Blueprint):
             in `from_version`
             """
             this = flask.g.active_version
-            try:
-                doc = import_document(self.doc_cls, itemid, from_version,
-                                      this)
-            except InvalidId:
-                flask.abort(404, f"No {self.doc_cls.__name__} with id "
-                                 f"{itemid}")
-            except KeyError as e:
-                flask.abort(404, f"Version {e} does not exist")
-            except VersionControlError as e:
-                missing = describe_refs(map(ObjectId, e.problems),
+            appjobs.reject_read_only(this)
+            job = appjobs.submit_and_wait(
+                'import_item',
+                {'cls': self.doc_cls.__name__, 'version': this,
+                 'from_version': from_version, 'objid': itemid}, this)
+            if job.status == 'succeeded':
+                appjobs.flash_result(job)
+                return flask.redirect(
+                    appjobs.safe_next(job.result.get('redirect'))
+                    or flask.url_for('.overview'))
+            if job.status not in job_models.FINISHED:
+                return appjobs.waiting_page(
+                    job, flask.url_for('.view', objid=itemid))
+            data = job.result or {}
+            if job.status == 'failed' and data.get('problems'):
+                missing = describe_refs(map(ObjectId, data['problems']),
                                         from_version)
                 flask.flash(flask.render_template_string(
                     "{{ message }}{% if names %}:<ul>{% for name in names %}"
                     "<li>{{ name }}</li>{% endfor %}</ul>{% endif %}",
-                    message=str(e),
+                    message=job.error,
                     names=[missing.get(ObjectId(p), (None, p))[1]
-                           for p in e.problems]), 'danger')
+                           for p in data['problems']]), 'danger')
                 return flask.redirect(flask.url_for(
                     '.diff', itemid=itemid, other_version=from_version))
-            flask.flash(f"Imported {getattr(doc, 'name', None) or itemid} "
-                        f"from '{from_version}'", 'success')
-            return flask.redirect(flask.url_for('.view', object=doc))
+            flask.abort(data.get('status', 500) if job.status == 'failed'
+                        else 409, appjobs.failure_text(job))
 
         @self.route('/new', methods=['GET', 'POST'])
         @self.route('/<objid>/edit', methods=['GET', 'POST'])

@@ -476,6 +476,34 @@ def delete_spectrum(params):
         [f"Deleted spectrum '{params['name']}'", 'success']])
 
 
+@jobs.job_kind('import_item', label='Importing a document from a version',
+               **EDIT)
+@reported
+def import_item(params):
+    """ `params`: cls, version (the destination), from_version, objid.
+    Replaces the destination's copy with the copy in `from_version` """
+    version, source = params['version'], params['from_version']
+    cls = DOCUMENT_CLASSES[params['cls']]
+    jobs.progress(0, stage='importing')
+    try:
+        doc = vc.import_document(cls, params['objid'], source, version)
+    except InvalidId as e:
+        raise Reported(f"No {cls.__name__} with id {params['objid']}",
+                       404) from e
+    except KeyError as e:
+        raise Reported(f"Version {e} does not exist", 404) from e
+    except vc.VersionControlError as e:
+        if isinstance(e, vc.MergeError):
+            raise
+        raise Reported(str(e), 409, problems=e.problems) from e
+    name = getattr(doc, 'name', None) or params['objid']
+    url = build_url(f'{cls.__name__.lower()}.view',
+                    objid=str(doc.original_id), active_version=version)
+    return summarise([item_ok(params['objid'], url)],
+                     messages=[[f"Imported {name} from '{source}'",
+                                'success']], redirect=url)
+
+
 @jobs.job_kind('save_settings', label='Saving version settings', **EDIT)
 def save_settings(params):
     """ `params`: version, form ({field: [values]}, already limited to the

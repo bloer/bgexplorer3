@@ -363,5 +363,63 @@ class TestSpectraInTheBackground(ThreadedEditCase):
                               .get(source='K40').spectra), ['s'])
 
 
+class TestImportItem(MutationCase):
+    def setUp(self):
+        super().setUp()
+        vc.create_version('e', 'main')
+        c = Component.select_version('e').get(name='c1')
+        c.description = 'newer'
+        c.save()
+
+    def import_url(self, version='b', source='e', objid=None):
+        return self.url('component.import_from', version,
+                        from_version=source,
+                        itemid=objid or str(self.c1.original_id))
+
+    def test_import(self):
+        response = self.client.post(self.import_url())
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(Component.select_version('b').get(name='c1')
+                         .description, 'newer')
+        self.assertEqual(response.headers['Location'],
+                         self.url('component.view', 'b', object=self.c1))
+        self.assertIn("Imported c1 from 'e'",
+                      self.html(self.client.get(response.headers['Location'])))
+        job = only_job()
+        self.assertEqual((job.kind, job.scope), ('import_item', 'b'))
+        self.assertEqual(job.result['succeeded'], 1)
+
+    def test_unknown_item_and_version_are_404s(self):
+        self.assertEqual(self.client.post(
+            self.import_url(objid='nonsense')).status_code, 404)
+        self.assertEqual(self.client.post(
+            self.import_url(source='nope')).status_code, 404)
+
+    def test_read_only(self):
+        vc.create_tag('t', 'main')
+        self.assertEqual(self.client.post(
+            self.import_url('t')).status_code, 403)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+
+class TestImportItemInTheBackground(ThreadedEditCase):
+    def test_waits_for_a_locked_version(self):
+        vc.create_version('e', 'main')
+        c = Component.select_version('e').get(name='c1')
+        c.description = 'newer'
+        c.save()
+        token = acquire_lock('b', 'a merge')
+        try:
+            response = self.client.post(self.url(
+                'component.import_from', 'b', from_version='e',
+                itemid=str(self.c1.original_id)))
+            self.assertEqual(response.status_code, 303)
+        finally:
+            release_lock('b', token)
+        self.assertEqual(self.finish(only_job().id).status, 'succeeded')
+        self.assertEqual(Component.select_version('b').get(name='c1')
+                         .description, 'newer')
+
+
 if __name__ == '__main__':
     unittest.main()
