@@ -31,7 +31,7 @@ from bgexplorer.versioning.locks import acquire_lock, release_lock
 from tests.dbutil import TEST_MONGODB_URI, reset_collections
 from tests.test_app import reset_database
 from tests.test_app_components import AppTestCase
-from tests.test_jobs_edits import ThreadedEditCase, only_job
+from tests.test_jobs_edits import EagerEditCase, only_job
 
 API = '/api/v1'
 
@@ -1386,7 +1386,7 @@ class TestBulkBarsUseTheApi(AppTestCase):
                 self.assertIn(name, documents_api.COLLECTION_OF)
 
 
-class TestInTheBackground(ThreadedEditCase):
+class TestInTheBackground(EagerEditCase):
     def test_a_patch_during_a_lock_is_accepted_and_runs_afterwards(self):
         url = f'{API}/versions/b/component/{self.c1.original_id}'
         token = acquire_lock('b', 'someone else')
