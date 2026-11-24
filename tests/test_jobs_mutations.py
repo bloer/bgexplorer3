@@ -8,6 +8,7 @@ from bgexplorer.application import jobs as appjobs, job_kinds
 from bgexplorer.jobs import models
 from bgexplorer.models.component import Component
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
+from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.versioning import control as vc
 from bgexplorer.versioning.locks import acquire_lock, release_lock
 from tests.test_app_components import AppTestCase
@@ -234,6 +235,132 @@ class TestMakeSpecificInTheBackground(ThreadedEditCase):
         self.assertEqual(self.finish(only_job().id).status, 'succeeded')
         self.assertIsNotNone(Component.select_version('d').get(name='c2')
                              .specs[0].owner)
+
+
+SPECTRUM = b"low,high,value\n0,1,2\n1,2,2\n2,10,2\n"
+SPECTRUM_UNITS = dict(units='dru/mBq/keV', binsunit='keV')
+
+
+class TestSpectra(MutationCase):
+    def setUp(self):
+        super().setUp()
+        self.he = HitEfficiency(source='K40', location='c1',
+                                scalars=dict(v1='0.1 dru/mBq')).save()
+        vc.create_version('h', 'main')
+
+    def post(self, action, **form):
+        upload = form.pop('file', None)
+        data = dict(form)
+        if upload is not None:
+            data['file'] = (io.BytesIO(upload[0]), upload[1])
+        return self.client.post(
+            self.url(f'hitefficiency.{action}_spectrum', 'h', object=self.he),
+            data=data, content_type='multipart/form-data')
+
+    def spectra(self):
+        return HitEfficiency.select_version('h').all_fields().get(
+            source='K40').spectra
+
+    def flashed(self):
+        return self.html(self.client.get(self.url(
+            'hitefficiency.edit', 'h', object=self.he)))
+
+    def test_import_rename_delete(self):
+        response = self.post('import', file=(SPECTRUM, 's.csv'),
+                             name='first', **SPECTRUM_UNITS)
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers['Location'], self.url(
+            'hitefficiency.edit', 'h', object=self.he) + '#spectra')
+        self.assertIn("Imported spectrum 'first'", self.flashed())
+        self.assertEqual(list(self.spectra()), ['first'])
+        self.post('rename', name='first', newname=' second ')
+        self.assertIn("Renamed spectrum 'first' to 'second'", self.flashed())
+        self.assertEqual(list(self.spectra()), ['second'])
+        self.post('delete', name='second')
+        self.assertIn("Deleted spectrum 'second'", self.flashed())
+        self.assertEqual(list(self.spectra()), [])
+        self.assertEqual(sorted(j.kind for j in models.Job.objects),
+                         ['delete_spectrum', 'import_spectrum',
+                          'rename_spectrum'])
+
+    def test_the_name_defaults_to_the_name_of_the_file(self):
+        self.post('import', file=(SPECTRUM, 'mine.csv'), **SPECTRUM_UNITS)
+        self.assertIn("Imported spectrum 'mine'", self.flashed())
+        self.assertEqual(list(self.spectra()), ['mine'])
+
+    def test_each_failure_is_flashed_as_before(self):
+        response = self.post('import', name='x')
+        self.assertIn('Choose a file to import', self.html(
+            self.client.get(response.headers['Location'])))
+        self.assertEqual(models.Job.objects.count(), 0)
+        self.post('rename', name='nope', newname='x')
+        self.assertIn("No spectrum 'nope'", self.flashed())
+        self.post('delete', name='nope')
+        self.assertIn("No spectrum 'nope'", self.flashed())
+        self.post('import', file=(b'0 1 2\n3 4 5\n', 'bad.txt'), name='b')
+        self.assertIn('contiguous', self.flashed())
+        self.assertEqual(models.Job.objects(kind='import_spectrum').get()
+                         .status, 'failed')
+        self.assertEqual(self.uploads_left(), set())
+        self.assertEqual(list(self.spectra()), [])
+
+    def test_overwrite_is_needed_to_replace(self):
+        for _ in range(2):
+            self.post('import', file=(SPECTRUM, 's.csv'), name='s',
+                      **SPECTRUM_UNITS)
+        self.assertIn("Spectrum 's' already exists", self.flashed())
+        self.post('import', file=(SPECTRUM, 's.csv'), name='s',
+                  overwrite='on', **SPECTRUM_UNITS)
+        self.assertIn("Imported spectrum 's'", self.flashed())
+
+    def test_a_version_that_became_read_only_removes_the_upload(self):
+        """ The version was tagged while the job was queued """
+        vc.create_tag('t', 'h')
+        path = appjobs.save_upload(
+            mock.Mock(save=lambda path: open(path, 'wb').close()))
+        self.assertEqual(len(self.uploads_left()), 1)
+        with self.assertRaises(job_kinds.Reported) as raised:
+            job_kinds.import_spectrum({
+                'version': 't', 'objid': str(self.he.original_id),
+                'path': path, 'filename': 's.csv', 'name': 's',
+                'units': '', 'binsunit': '', 'overwrite': False})
+        self.assertIn('read-only', str(raised.exception))
+        self.assertEqual(self.uploads_left(), set())
+
+    def test_read_only(self):
+        vc.create_tag('t', 'h')
+        for action in ('import', 'rename', 'delete'):
+            with self.subTest(action=action):
+                response = self.client.post(self.url(
+                    f'hitefficiency.{action}_spectrum', 't', object=self.he),
+                    data={'name': 'x'})
+                self.assertEqual(response.status_code, 403)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+
+class TestSpectraInTheBackground(ThreadedEditCase):
+    def test_waits_for_a_locked_version_and_keeps_the_file(self):
+        before = upload_names(self.app)
+        he = HitEfficiency(source='K40', location='c1',
+                           scalars=dict(v1='0.1 dru/mBq')).save()
+        vc.create_version('h', 'main')
+        token = acquire_lock('h', 'a merge')
+        try:
+            response = self.client.post(
+                self.url('hitefficiency.import_spectrum', 'h', object=he),
+                data={'file': (io.BytesIO(SPECTRUM), 's.csv'), 'name': 's',
+                      **SPECTRUM_UNITS},
+                content_type='multipart/form-data')
+            self.assertEqual(response.status_code, 303)
+            self.finish(only_job().id, 1.0)
+            self.assertEqual(only_job().status, 'queued')
+            self.assertEqual(len(uploads_left(self.app, before)), 1)
+        finally:
+            release_lock('h', token)
+        self.assertEqual(self.finish(only_job().id).status, 'succeeded')
+        self.assertEqual(uploads_left(self.app, before), set())
+        self.assertEqual(list(HitEfficiency.select_version('h').all_fields()
+                              .get(source='K40').spectra), ['s'])
 
 
 if __name__ == '__main__':

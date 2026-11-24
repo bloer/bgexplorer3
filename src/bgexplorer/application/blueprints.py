@@ -26,10 +26,8 @@ from .auth import require_for_changes, Role
 from .relativeto import TARGETS
 from .documents import REFERENCED_CLASSES, subclass_named
 from .forms import update_object, list_snapshot, edited_rows
-from ..models.histogram import Histogram
 from pint.errors import PintError
 from .plotting import histogram_json, scalar_json, unit_str
-import json
 import math
 import markupsafe
 from bs4 import BeautifulSoup
@@ -848,8 +846,6 @@ class CollectionViews(flask.Blueprint):
         """ Import, rename and delete the spectra of a HitEfficiency. Each
         redirects to the edit page with a flashed result
         """
-        errors = (KeyError, ValueError, me.ValidationError, PintError)
-
         @self.get('/<objid>/spectra.json')
         def spectra_json():
             flask.g.object.reload()
@@ -858,70 +854,47 @@ class CollectionViews(flask.Blueprint):
                 for name, hist in flask.g.object.spectra.items()
                 if hist is not None})
 
-        def done(message=None, error=None):
-            if error is not None:
-                message = error.args[0] if error.args else str(error)
-                flask.flash(str(message), 'danger')
-            else:
-                flask.flash(message, 'success')
-            return flask.redirect(flask.url_for('.edit', object=flask.g.object,
-                                                _anchor='spectra'))
+        def edit_target():
+            return flask.url_for('.edit', object=flask.g.object,
+                                 _anchor='spectra')
+
+        def submit_spectrum(kind, **params):
+            version = flask.g.active_version
+            return appjobs.submit_and_redirect(
+                kind, {'version': version,
+                       'objid': str(flask.g.object.original_id), **params},
+                version, edit_target())
 
         @self.post('/<objid>/spectra/import')
         def import_spectrum():
-            check_writable(flask.g.active_version)
-            flask.g.object.reload()
+            appjobs.reject_read_only(flask.g.active_version)
             form = flask.request.form
             upload = flask.request.files.get('file')
-            name = form.get('name', '').strip()
             if not upload or not upload.filename:
-                return done(error=ValueError("Choose a file to import"))
-            name = name or upload.filename.rsplit('.', 1)[0]
+                flask.flash("Choose a file to import", 'danger')
+                return flask.redirect(edit_target())
+            path = appjobs.save_upload(upload)
             try:
-                hist = parse_spectrum(upload.read(), upload.filename,
-                                      form.get('units') or None,
-                                      form.get('binsunit') or None)
-                flask.g.object.add_spectrum(name, hist,
-                                            overwrite='overwrite' in form)
-            except errors as e:
-                return done(error=e)
-            return done(f"Imported spectrum '{name}'")
+                return submit_spectrum(
+                    'import_spectrum', path=path, filename=upload.filename,
+                    name=form.get('name', ''), units=form.get('units', ''),
+                    binsunit=form.get('binsunit', ''),
+                    overwrite='overwrite' in form)
+            except BaseException:
+                # only if submitting failed: after that the job owns it
+                appjobs.remove_upload(path)
+                raise
 
         @self.post('/<objid>/spectra/rename')
         def rename_spectrum():
-            check_writable(flask.g.active_version)
-            flask.g.object.reload()
+            appjobs.reject_read_only(flask.g.active_version)
             form = flask.request.form
-            try:
-                flask.g.object.rename_spectrum(form.get('name', ''),
-                                               form.get('newname', ''))
-            except errors as e:
-                return done(error=e)
-            return done(f"Renamed spectrum '{form['name']}' to "
-                        f"'{form['newname'].strip()}'")
+            return submit_spectrum('rename_spectrum',
+                                   name=form.get('name', ''),
+                                   newname=form.get('newname', ''))
 
         @self.post('/<objid>/spectra/delete')
         def delete_spectrum():
-            check_writable(flask.g.active_version)
-            flask.g.object.reload()
-            name = flask.request.form.get('name', '')
-            try:
-                flask.g.object.remove_spectrum(name)
-            except errors as e:
-                return done(error=e)
-            return done(f"Deleted spectrum '{name}'")
-
-
-def parse_spectrum(data: bytes, filename: str = '', units=None,
-                   binsunit=None) -> Histogram:
-    """ Read a Histogram from histogram JSON or CSV/TXT columns. `units` and
-    `binsunit` are defaults for JSON and required units for columns
-    """
-    text = data.decode('utf-8-sig')
-    if filename.lower().endswith('.json') or text.lstrip().startswith('{'):
-        try:
-            d = json.loads(text)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Not valid JSON: {e}")
-        return Histogram.from_dict(d, units, binsunit)
-    return Histogram.from_columns(text, units, binsunit)
+            appjobs.reject_read_only(flask.g.active_version)
+            return submit_spectrum(
+                'delete_spectrum', name=flask.request.form.get('name', ''))

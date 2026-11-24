@@ -19,6 +19,7 @@ from .. import jobs
 from ..models import signals
 from ..models.component import Component, LocationMode
 from ..models.fields import InlineAttachment
+from ..models.hiteff import HitEfficiency
 from ..models.settings import get_settings
 from ..models.sourceterm import SourceTerm
 from ..versioning import archive
@@ -29,6 +30,7 @@ from .api import APIError, update_settings, plan_to_json
 from .documents import DOCUMENT_CLASSES, load_document, subclass_named
 from .forms import update_object, list_snapshot, edited_rows
 from .jobs import build_url, export_path, remove_upload
+from .spectrum_files import parse_spectrum
 
 log = logging.getLogger(__name__)
 
@@ -405,6 +407,73 @@ def make_specific(params):
         messages=[[f"{component.name} now has its own copy of {spec.name}",
                    'success']],
         redirect=url)
+
+
+SPECTRUM_ERRORS = (KeyError, ValueError, ValidationError, PintError)
+
+
+@contextlib.contextmanager
+def replying(*errors):
+    """ Make `errors` raised inside a reply to the person who asked, as the
+    spectra pages always showed them """
+    try:
+        yield
+    except errors as e:
+        raise Reported(error_text(e), 400) from e
+
+
+def _spectrum_target(params):
+    """ The hit efficiency with its spectra: the default query leaves them
+    out, and saving a document that was loaded without them would not touch
+    them, so import, rename and delete must load them (`whole=True` is
+    `.all_fields()`) """
+    check_writable(params['version'])
+    return load_document(HitEfficiency, params['version'], params['objid'],
+                         whole=True)
+
+
+@jobs.job_kind('import_spectrum', label='Importing a spectrum', **EDIT)
+@reported
+def import_spectrum(params):
+    """ `params`: version, objid, path (of the uploaded file, which is
+    removed), filename, name ('' for the file's name), units, binsunit
+    ('' for none), overwrite """
+    # everything that can fail is inside, so that the file is removed
+    # (unless the version is only locked, when the job is retried)
+    with consumed_upload(params['path']):
+        doc = _spectrum_target(params)
+        name = params['name'].strip() or params['filename'].rsplit('.', 1)[0]
+        with replying(*SPECTRUM_ERRORS):
+            with open(params['path'], 'rb') as fileobj:
+                hist = parse_spectrum(fileobj.read(), params['filename'],
+                                      params['units'] or None,
+                                      params['binsunit'] or None)
+            doc.add_spectrum(name, hist, overwrite=params['overwrite'])
+    return summarise([item_ok(name)], messages=[
+        [f"Imported spectrum '{name}'", 'success']])
+
+
+@jobs.job_kind('rename_spectrum', label='Renaming a spectrum', **EDIT)
+@reported
+def rename_spectrum(params):
+    """ `params`: version, objid, name, newname """
+    doc = _spectrum_target(params)
+    with replying(*SPECTRUM_ERRORS):
+        doc.rename_spectrum(params['name'], params['newname'])
+    return summarise([item_ok(params['newname'].strip())], messages=[
+        [f"Renamed spectrum '{params['name']}' to "
+         f"'{params['newname'].strip()}'", 'success']])
+
+
+@jobs.job_kind('delete_spectrum', label='Deleting a spectrum', **EDIT)
+@reported
+def delete_spectrum(params):
+    """ `params`: version, objid, name """
+    doc = _spectrum_target(params)
+    with replying(*SPECTRUM_ERRORS):
+        doc.remove_spectrum(params['name'])
+    return summarise([item_ok(params['name'])], messages=[
+        [f"Deleted spectrum '{params['name']}'", 'success']])
 
 
 @jobs.job_kind('save_settings', label='Saving version settings', **EDIT)
