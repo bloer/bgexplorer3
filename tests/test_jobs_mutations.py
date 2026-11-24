@@ -17,7 +17,7 @@ from bgexplorer.versioning.locks import acquire_lock, release_lock
 from bgexplorer.versioning.verdoc import VersionLockedError
 from tests.test_app_components import AppTestCase
 from tests.test_jobs_app import clear_jobs
-from tests.test_jobs_edits import ThreadedEditCase, only_job
+from tests.test_jobs_edits import EagerEditCase, only_job
 from tests.test_radiopurity import fixture
 
 
@@ -150,7 +150,7 @@ class TestAttachments(MutationCase):
         self.assertEqual(models.Job.objects.count(), 0)
 
 
-class TestAttachmentsInTheBackground(ThreadedEditCase):
+class TestAttachmentsInTheBackground(EagerEditCase):
     def test_add_waits_for_a_locked_version_and_keeps_the_file(self):
         before = upload_names(self.app)
         e1 = EmissionSpec(name='e1', sources=[
@@ -236,7 +236,7 @@ class TestMakeSpecific(MutationCase):
         self.assertEqual(job.result['status'], 404)
 
 
-class TestMakeSpecificInTheBackground(ThreadedEditCase):
+class TestMakeSpecificInTheBackground(EagerEditCase):
     def test_waits_for_a_locked_version(self):
         e1 = EmissionSpec(name='e1', sources=[
             EmissionSource(name='K40', rate='1 mBq/kg')]).save()
@@ -356,7 +356,7 @@ class TestSpectra(MutationCase):
         self.assertEqual(models.Job.objects.count(), 0)
 
 
-class TestSpectraInTheBackground(ThreadedEditCase):
+class TestSpectraInTheBackground(EagerEditCase):
     def test_waits_for_a_locked_version_and_keeps_the_file(self):
         before = upload_names(self.app)
         he = HitEfficiency(source='K40', location='c1',
@@ -420,7 +420,7 @@ class TestImportItem(MutationCase):
         self.assertEqual(models.Job.objects.count(), 0)
 
 
-class TestImportItemInTheBackground(ThreadedEditCase):
+class TestImportItemInTheBackground(EagerEditCase):
     def test_waits_for_a_locked_version(self):
         vc.create_version('e', 'main')
         c = Component.select_version('e').get(name='c1')
@@ -630,7 +630,7 @@ class TestImportAssays(StubbedSearch, MutationCase):
         self.assertEqual(models.Job.objects.count(), 0)
 
 
-class TestImportAssaysInTheBackground(StubbedSearch, ThreadedEditCase):
+class TestImportAssaysInTheBackground(StubbedSearch, EagerEditCase):
     def test_waits_for_a_locked_version(self):
         self.stub_search()
         token = acquire_lock('b', 'a merge')
