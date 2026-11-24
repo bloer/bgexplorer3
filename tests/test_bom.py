@@ -329,10 +329,14 @@ class TestBom(AppTestCase):
         self.assertFalse(result.rows[0].has_children)
 
     # the page and its rows
-    def page(self, obj, rows=False, **kwargs):
-        endpoint = 'component.billofmaterials' + ('_rows' if rows else '')
+    def page(self, obj, **kwargs):
         return self.client.get(self.url(
-            endpoint, objid=str(obj.original_id), **kwargs))
+            'component.billofmaterials', objid=str(obj.original_id), **kwargs))
+
+    def rows(self, obj):
+        return self.client.get(
+            f'/api/v1/versions/main/component/{obj.original_id}'
+            '/tabledata/billofmaterials')
 
     def test_page(self):
         response = self.page(self.a2)
@@ -344,44 +348,54 @@ class TestBom(AppTestCase):
         self.assertIn('data-visible="false"', html)
         self.assertIn('buttons.colVis.min.js', html)
         self.assertIn('Bill of Materials', html)
+        self.assertIn(f'/component/{self.a2.original_id}/tabledata/'
+                      'billofmaterials', html)
 
     def test_rows(self):
-        response = self.page(self.a2, rows=True)
+        response = self.rows(self.a2)
         self.assertEqual(response.status_code, 200)
-        html = self.html(response)
-        self.assertEqual(html.count('<tr'), 6)
-        self.assertEqual(html.count('bom-assembly'), 2)
+        data = response.get_json()
+        self.assertEqual(len(data['data']), 6)
+        self.assertEqual(
+            [r['class'] for r in data['data']].count('bom-assembly'), 2)
+        hrefs = {p['href'] for r in data['data'] for c in r['cells']
+                 for p in c.get('parts', []) if 'href' in p}
+        texts = {c['text'] for r in data['data'] for c in r['cells']}
         for obj in (self.a1, self.c1, self.c3):
             self.assertIn(self.url('component.view',
-                                   objid=str(obj.original_id)), html)
+                                   objid=str(obj.original_id)), hrefs)
         self.assertIn(self.url('emissionspec.view',
-                               objid=str(self.assay.original_id)), html)
+                               objid=str(self.assay.original_id)), hrefs)
         self.assertIn(
             self.url('component.sourceterms', objid=str(self.c1.original_id),
-                     relativeto=str(self.a2.original_id)), html)
-        self.assertIn('3 (0 w/o hiteff)', html)
-        self.assertIn('https://example.com/x1', html)
-        self.assertIn('copper assay (Smith 2020)', html)
+                     relativeto=str(self.a2.original_id)), hrefs)
+        self.assertIn('3 (0 w/o hiteff)', texts)
+        self.assertIn('https://example.com/x1', hrefs)
+        self.assertIn('copper assay (Smith 2020)', texts)
 
     def test_unsafe_link(self):
-        # the model rejects these, but the view doesn't rely on that
+        # the model rejects these, but the endpoint doesn't rely on that
         self.c3.purchaseinfo = PurchaseInfo(vendor='Evil')
         self.c3.save()
         Component._get_collection().update_one(
             {'_id': self.c3.id},
             {'$set': {'purchaseinfo.link': 'javascript:alert(1)'}})
-        html = self.html(self.page(self.a2, rows=True))
-        self.assertIn('Evil', html)
-        self.assertNotIn('javascript:', html)
+        text = self.rows(self.a2).get_data(as_text=True)
+        self.assertIn('Evil', text)
+        self.assertNotIn('javascript:', text)
 
-    def test_text_is_escaped(self):
+    def test_text_is_data(self):
+        # markup in a description is sent as text, never as part of a
+        # document; the browser test checks that it is shown as text too
         self.c3.description = '<script>alert(1)</script>'
         self.c3.save()
-        self.assertNotIn('<script>alert',
-                         self.page(self.a2, rows=True).get_data(as_text=True))
+        response = self.rows(self.a2)
+        self.assertEqual(response.mimetype, 'application/json')
+        texts = {c['text'] for r in response.get_json()['data']
+                 for c in r['cells']}
+        self.assertIn('<script>alert(1)</script>', texts)
 
     def test_unknown_component(self):
-        for rows in (False, True):
-            self.assertEqual(
-                self.page(Component(name='x', original_id=ObjectId()),
-                          rows=rows).status_code, 404)
+        unknown = Component(name='x', original_id=ObjectId())
+        self.assertEqual(self.page(unknown).status_code, 404)
+        self.assertEqual(self.rows(unknown).status_code, 404)

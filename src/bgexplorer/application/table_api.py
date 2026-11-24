@@ -73,6 +73,11 @@ def contributions_table(obj, fmt, version):
     return tables.contributions(obj, filters, relative, fmt)
 
 
+@object_table('billofmaterials', ('component',))
+def billofmaterials_table(obj, fmt, version):
+    return tables.bom_table(obj, fmt)
+
+
 def register(api):
     @api.get('/versions/<active_version>/<collection>/<objid:objid>/tabledata/'
              '<table>')

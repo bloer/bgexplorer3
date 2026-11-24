@@ -4,7 +4,7 @@
 
 {% block pagecontent %}
 <table id="bom" class="table table-hover table-bordered table-sm nowrap"
-       width="100%" data-rows-url="{{ url_for('.billofmaterials_rows', object=g.object) }}">
+       width="100%" data-rows-url="{{ object_table_url(g.object, 'billofmaterials', relativeto=None) }}">
     <thead class="table-light">
         <tr>
             {%- for col in columns %}
@@ -34,6 +34,7 @@
 {% block pagescripts %}
 {{ datatable.scripts(initialize=false) }}
 <script src="{{ url_for('static', filename='buttons.colVis.min.js') }}"></script>
+<script src="{{ url_for('static', filename='bgtables.js') }}"></script>
 <script>
 (function () {
     var table = document.getElementById('bom');
@@ -41,15 +42,8 @@
     status.className = 'text-center my-3';
     status.innerHTML = '<div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div>';
     table.before(status);
-    fetch(table.dataset.rowsUrl).then(function (response) {
-        if (!response.ok) {
-            return response.text().then(function (text) {
-                throw new Error(response.status + ' ' + (text || response.statusText));
-            });
-        }
-        return response.text();
-    }).then(function (html) {
-        table.tBodies[0].innerHTML = html;
+    bgtables.fetchJson(table.dataset.rowsUrl, {format: 'plain'}).then(function (data) {
+        bgtables.fill(table.tBodies[0], data.data);
         status.remove();
         var hidden = [];
         table.querySelectorAll('thead th').forEach(function (th, i) {

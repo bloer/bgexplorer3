@@ -13,7 +13,8 @@ from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import PublicationInfo, units
 from bgexplorer.models.component import (Assembly, Component, Placement,
                                          PurchaseInfo)
-from bgexplorer.models.budget import table
+from bgexplorer.models.budget import bom, table
+from bgexplorer.models.budget.bom import Link
 from bgexplorer.models.budget.filters import BudgetFilter
 from bgexplorer.models.cosmogenic import ActivatedMaterial, CosmogenicIsotope
 from bgexplorer.models.emissionspec import (EmissionSource, EmissionSpec,
@@ -333,3 +334,62 @@ class TestContributions(TableFixture):
         self.c3.save()
         changed = self.client.get(path, headers={'If-None-Match': etag})
         self.assertEqual(changed.status_code, 200)
+
+
+class TestBomCell(unittest.TestCase):
+    def test_empty_text_and_numbers(self):
+        for empty in (None, ()):
+            self.assertEqual(tables.bom_cell(empty, 'plain')['text'], '')
+        text = tables.bom_cell('some words', 'plain')
+        self.assertEqual((text['text'], text['class'], text['title']),
+                         ('some words', 'bom-text', 'some words'))
+        number = tables.bom_cell(3.14159, 'plain')
+        self.assertEqual((number['text'], number['class'], number['v']),
+                         ('3.142', 'bom-number', 3.14159))
+
+    def test_links_without_a_page(self):
+        cell = tables.bom_cell((
+            Link('x1', url='https://example.com/x1'),
+            Link('bad', url='javascript:alert(1)'),
+            Link('plain')), 'plain')
+        self.assertEqual(cell['text'], 'x1; bad; plain')
+        self.assertEqual((cell['class'], cell['layout']), ('bom-text', 'lines'))
+        self.assertEqual(cell['parts'], [
+            {'text': 'x1', 'href': 'https://example.com/x1', 'external': True},
+            {'text': 'bad', 'class': 'text-secondary'},
+            {'text': 'plain', 'class': 'text-secondary'}])
+
+
+class TestBomTable(TableFixture):
+    def rows(self, obj=None, **query):
+        return self.table(obj or self.a2, 'billofmaterials', **query)
+
+    def test_rows(self):
+        data = self.rows().get_json()
+        result = bom(self.a2)
+        self.assertEqual(len(data['data']), len(result.rows))
+        self.assertEqual([r['cells'][0]['text'] for r in data['data']],
+                         ['', '1', '1.1', '1.2', '2', '3'])
+        ids = [r['id'] for r in data['data']]
+        self.assertEqual(len(set(ids)), len(ids))
+        self.assertEqual([r['class'] for r in data['data']].count('bom-assembly'),
+                         2)
+        self.assertEqual([c['key'] for c in data['columns']],
+                         [c.key for c in result.columns])
+        self.assertTrue(all(len(r['cells']) == len(data['columns'])
+                            for r in data['data']))
+        self.assertIn(False, [c['visible'] for c in data['columns']])
+        json.dumps(data, allow_nan=False)
+
+    def test_links_follow_the_pages(self):
+        data = self.rows().get_json()
+        hrefs = {p['href'] for r in data['data'] for c in r['cells']
+                 for p in c.get('parts', []) if 'href' in p}
+        for obj in (self.a1, self.c1):
+            self.assertIn(self.url('component.view',
+                                   objid=str(obj.original_id)), hrefs)
+
+    def test_only_components_have_one(self):
+        # the assay is an emission spec: the table is 404 under its collection
+        self.assertEqual(self.table(self.assay, 'billofmaterials').status_code,
+                         404)

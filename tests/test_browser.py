@@ -538,6 +538,19 @@ class TestTablesInBrowser(BrowserTestCase):
             '#resultstable tbody tr:first-child td:nth-child(2)'
             ).inner_text().strip())
 
+    def test_bom(self):
+        self.c1.description = '<script>window.injected = 1</script>'
+        self.c1.save()
+        page = self.open(self.url('component.billofmaterials',
+                                  objid=str(self.a1.original_id)))
+        page.wait_for_selector('#bom tbody tr')
+        self.assertEqual(page.locator('#bom tbody tr').count(), 3)
+        self.assertEqual(page.locator('#bom tbody tr.bom-assembly').count(), 1)
+        link = page.locator('#bom tbody a[href*="/component/"] >> nth=0')
+        self.assertTrue(link.get_attribute('href'))
+        self.assertEqual(page.locator('#bom script').count(), 0)
+        self.assertIsNone(page.evaluate('window.injected'))
+
 
 class TestEmissionSpecEditor(BrowserTestCase):
     def setUp(self):
