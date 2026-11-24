@@ -12,6 +12,8 @@ from ..models.asymmetric import AsymmetricUncertainty
 from ..models.fields import (HistogramField, QuantityField, get_fromstr,
                              utostr)
 from ..models.sourceterm import SourceTerm
+from ..versioning.verdoc import derived_fields
+from .api import APIError, parse_field
 
 # stored keys that are not part of the public document: the public `id` is
 # the `original_id`, and a version's tags are the version's business
@@ -189,3 +191,104 @@ def document_json(doc, fields=None) -> dict:
                 and (fields is None or name in fields)):
             result[name] = son[name]
     return json_value(walk_doc(cls, result, quantity_json))
+
+
+# set by the server, whatever the body says
+SERVER_FIELDS = ('id', 'type', 'revision', 'modified')
+# set by the server or by other endpoints (attachments), not by this body
+SERVER_SET = ('enteredby', 'owner', 'attachments')
+
+
+def read_only_names(cls) -> set:
+    return set(SERVER_FIELDS) | set(SERVER_SET) | set(derived_fields(cls))
+
+
+def writable_names(cls) -> list:
+    """ The public fields of `cls` that a body may set, in the class's order """
+    skip = read_only_names(cls)
+    return [name for name in public_names(cls) if name not in skip]
+
+
+def merge_patch(target, patch):
+    """ RFC 7396: a patch that is not an object replaces the target; in an
+    object, `null` removes a key, an object merges, anything else (lists
+    too) replaces. Returns a new value """
+    if not isinstance(patch, dict):
+        return patch
+    result = dict(target) if isinstance(target, dict) else {}
+    for key, value in patch.items():
+        if value is None:
+            result.pop(key, None)
+        else:
+            result[key] = merge_patch(result.get(key), value)
+    return result
+
+
+def override_state(doc):
+    """ The editable state of the source rows of an emission spec, by the
+    row's id, or None for a document without them """
+    if not hasattr(doc, 'mark_overrides'):
+        return None
+    return {str(source.id): {name: json_value(
+                source.to_mongo().to_dict().get(name))
+                for name in doc.OVERRIDE_FIELDS}
+            for source in doc.sources}
+
+
+def changed_rows(before: dict, after: dict) -> set:
+    """ The ids of the rows in both states whose values differ """
+    return {key for key, row in after.items()
+            if key in before and before[key] != row}
+
+
+def apply_body(doc, body: dict, replace: bool = False) -> bool:
+    """ Set the writable fields of `doc` from `body`, as a merge patch or, if
+    `replace`, as a replacement (what the body leaves out is reset to the
+    class default). `doc` must be loaded with `.all_fields()`. Returns True if
+    anything changed; the caller saves only then. Raises APIError(400) with
+    `fields` for what is read-only, unknown or does not parse. Fields whose
+    JSON (quantities: `str`) is equal to the current one are not assigned, so
+    untouched embedded rows stay as they are """
+    cls = type(doc)
+    if any(left_out(doc, name) for name in public_names(cls)):
+        raise ValueError("apply_body needs a document loaded with "
+                         "all_fields()")
+    current = document_json(doc)
+    writable = writable_names(cls)
+    readonly = (set(public_names(cls)) | set(SERVER_FIELDS)) - set(writable)
+    problems = {}
+    for name, value in body.items():
+        if name in readonly:
+            if value != current.get(name):
+                problems[name] = "read-only"
+        elif name not in writable:
+            problems[name] = "unknown field"
+    if problems:
+        raise APIError("Invalid fields: " + ', '.join(sorted(problems)),
+                       fields=problems)
+    given = {n: body[n] for n in writable if n in body}
+    if replace:
+        wanted = given
+    else:
+        wanted = merge_patch({n: current[n] for n in writable if n in current},
+                             given)
+    now = walk_doc(cls, {n: current[n] for n in writable if n in current},
+                   quantity_key)
+    then = walk_doc(cls, wanted, quantity_key)
+    before = override_state(doc)
+    blank = None
+    changed = False
+    for name in writable:
+        if then.get(name) == now.get(name):
+            continue
+        changed = True
+        if name in wanted:
+            value = parse_field(cls, name, walk(
+                cls._fields[name], wanted[name], quantity_input))
+        else:
+            blank = blank or cls()
+            value = getattr(blank, name)
+        setattr(doc, name, value)
+    if changed and before is not None:
+        doc.mark_overrides(changed_rows(before, override_state(doc)))
+    return changed

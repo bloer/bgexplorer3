@@ -5,6 +5,7 @@ import uuid
 import mongoengine
 import numpy as np
 from bgexplorer.application import documents_api
+from bgexplorer.application.api import APIError
 from bgexplorer.application.app import create_app
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
@@ -363,3 +364,163 @@ class TestQuantities(DocCase):
                                             sort_keys=True),
                                  json.dumps(documents_api.json_value(stored),
                                             sort_keys=True))
+
+
+class TestMergePatch(unittest.TestCase):
+    def test_rfc_7396_examples(self):
+        cases = [
+            ({'a': 'b'}, {'a': 'c'}, {'a': 'c'}),
+            ({'a': 'b'}, {'b': 'c'}, {'a': 'b', 'b': 'c'}),
+            ({'a': 'b'}, {'a': None}, {}),
+            ({'a': 'b', 'b': 'c'}, {'a': None}, {'b': 'c'}),
+            ({'a': ['b']}, {'a': 'c'}, {'a': 'c'}),
+            ({'a': 'c'}, {'a': ['b']}, {'a': ['b']}),
+            ({'a': {'b': 'c'}}, {'a': {'b': 'd', 'c': None}}, {'a': {'b': 'd'}}),
+            ({'a': [{'b': 'c'}]}, {'a': [1]}, {'a': [1]}),
+            (['a', 'b'], ['c', 'd'], ['c', 'd']),
+            ({'a': 'b'}, ['c'], ['c']),
+            ({'a': 'foo'}, None, None),
+            ({'a': 'foo'}, 'bar', 'bar'),
+            ({'e': None}, {'a': 1}, {'e': None, 'a': 1}),
+            ([1, 2], {'a': 'b', 'c': None}, {'a': 'b'}),
+            ({}, {'a': {'bb': {'ccc': None}}}, {'a': {'bb': {}}}),
+        ]
+        for target, patch, expected in cases:
+            with self.subTest(target=target, patch=patch):
+                self.assertEqual(
+                    documents_api.merge_patch(target, patch), expected)
+
+    def test_the_target_is_not_changed(self):
+        target = {'a': {'b': 1}}
+        documents_api.merge_patch(target, {'a': {'b': None}})
+        self.assertEqual(target, {'a': {'b': 1}})
+
+
+class TestApplyBody(DocCase):
+    def roundtrip(self, doc):
+        return json.loads(json.dumps(documents_api.document_json(doc)))
+
+    def test_a_round_trip_changes_nothing_for_every_class(self):
+        for original in (self.spec, self.comp, self.assembly, self.hiteff):
+            for replace in (False, True):
+                with self.subTest(type=type(original).__name__,
+                                  replace=replace):
+                    doc = self.whole(original)
+                    self.assertFalse(documents_api.apply_body(
+                        doc, self.roundtrip(doc), replace=replace))
+
+    def test_a_patch_changes_only_what_it_names(self):
+        c = self.whole(self.comp)
+        self.assertTrue(documents_api.apply_body(
+            c, {'comment': 'hello', 'mass': '3 kg'}))
+        self.assertEqual(c.comment, 'hello')
+        self.assertIn('3', str(c.mass))
+        self.assertEqual(c.name, 'c1')
+
+    def test_a_quantity_is_set_by_its_str_or_a_plain_string(self):
+        for body in ({'mass': {'str': '3 kg'}}, {'mass': '3 kg'},
+                     {'mass': {'str': '3 kg', 'value': 99, 'units': 'g',
+                               'display': 'ignored'}}):
+            with self.subTest(body=body):
+                c = self.whole(self.comp)
+                self.assertTrue(documents_api.apply_body(c, body))
+                self.assertIn('3', str(c.mass))
+                self.assertIn('kg', str(c.mass))
+
+    def test_value_units_and_display_alone_do_not_set_a_quantity(self):
+        c = self.whole(self.comp)
+        self.assertFalse(documents_api.apply_body(
+            c, {'mass': {'value': 99, 'units': 'g', 'display': '99 g'}}))
+        self.assertIn('2', str(c.mass))
+
+    def test_a_derived_quantity_survives_a_round_trip(self):
+        leaf = EmissionSource(name='U238', rate='10 +- 1 mBq/kg')
+        spec = EmissionSpec(name='s2', sources=[
+            leaf, EmissionSource(name='U235', rate=leaf.rate * 2)]).save()
+        doc = self.whole(spec)
+        self.assertFalse(documents_api.apply_body(
+            doc, self.roundtrip(doc), replace=True))
+
+    def test_null_removes_a_field_in_a_patch(self):
+        c = self.whole(self.comp)
+        documents_api.apply_body(c, {'comment': 'hello'})
+        self.assertTrue(documents_api.apply_body(c, {'comment': None}))
+        self.assertFalse(c.comment)
+
+    def test_put_resets_what_the_body_leaves_out(self):
+        c = self.whole(self.comp)
+        c.comment = 'keep me?'
+        self.assertTrue(documents_api.apply_body(
+            c, {'name': 'renamed', 'mass': '2 kg'}, replace=True))
+        self.assertEqual(c.name, 'renamed')
+        self.assertFalse(c.comment)
+
+    def test_bad_values_name_the_field(self):
+        c = self.whole(self.comp)
+        with self.assertRaises(APIError) as caught:
+            documents_api.apply_body(c, {'mass': 'garbage'})
+        self.assertEqual(caught.exception.status, 400)
+        self.assertIn('mass', caught.exception.fields)
+
+    def test_unknown_fields_are_refused(self):
+        with self.assertRaises(APIError) as caught:
+            documents_api.apply_body(self.whole(self.comp), {'bogus': 1})
+        self.assertEqual(caught.exception.fields, {'bogus': 'unknown field'})
+
+    def test_read_only_fields_may_be_echoed_but_not_changed(self):
+        c = self.whole(self.comp)
+        current = self.roundtrip(c)
+        self.assertFalse(documents_api.apply_body(
+            c, {'revision': current['revision'], 'id': current['id'],
+                'type': 'component'}))
+        with self.assertRaises(APIError) as caught:
+            documents_api.apply_body(c, {'revision': 99})
+        self.assertEqual(caught.exception.fields, {'revision': 'read-only'})
+        with self.assertRaises(APIError) as caught:
+            documents_api.apply_body(self.whole(self.hiteff),
+                                     {'scalars_keys': ['x']})
+        self.assertIn('scalars_keys', caught.exception.fields)
+
+    def test_a_document_that_was_not_loaded_whole_is_refused(self):
+        with self.assertRaises(ValueError):
+            documents_api.apply_body(self.fresh(self.hiteff), {'source': 'x'})
+
+    def test_a_blank_document_is_filled_by_a_put(self):
+        c = Component(version_tag='main')
+        self.assertTrue(documents_api.apply_body(
+            c, {'name': 'new', 'mass': '2 kg'}, replace=True))
+        c.save()
+        self.assertEqual(self.fresh(c).name, 'new')
+        h = HitEfficiency(version_tag='main')
+        documents_api.apply_body(
+            h, {'source': 'K40', 'location': 'c1',
+                'scalars': {'v': '1 dru/mBq'}}, replace=True)
+        h.save()
+        self.assertEqual(self.fresh(h).scalars_keys, ['v'])
+
+    def test_scalars_merge_and_delete_by_key(self):
+        h = self.whole(self.hiteff)
+        documents_api.apply_body(h, {'scalars': {'v2': '0.2 dru/mBq'}})
+        h.save()
+        h = self.whole(self.hiteff)
+        self.assertEqual(h.scalars_keys, ['v1', 'v2'])
+        self.assertTrue(documents_api.apply_body(h, {'scalars': {'v1': None}}))
+        self.assertEqual(sorted(h.scalars), ['v2'])
+
+    def test_editing_a_generated_source_makes_it_an_override(self):
+        spec = self.whole(self.spec)
+        generated = [s for s in spec.sources if s.generated_from is not None]
+        self.assertTrue(generated, "the fixture should have a decay chain")
+        body = self.roundtrip(spec)
+        row = next(r for r in body['sources']
+                   if r['name'] == generated[0].name)
+        row['rate'] = {'str': '12 +- 1 mBq/kg'}
+        self.assertTrue(documents_api.apply_body(
+            spec, {'sources': body['sources']}))
+        spec.save()
+        spec = self.fresh(self.spec)
+        edited = next(s for s in spec.sources if s.name == generated[0].name)
+        self.assertIsNone(edited.generated_from)
+        others = [s for s in spec.sources if s.name != generated[0].name
+                  and s.name != 'U238']
+        self.assertTrue(all(s.generated_from is not None for s in others))
