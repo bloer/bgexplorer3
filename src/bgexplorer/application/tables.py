@@ -1,6 +1,7 @@
 """ Computed tables (contributions, bill of materials, source terms), built
 from the models (no blueprints), and the helpers they share """
 import flask
+import mongoengine as me
 import numpy as np
 import pint
 from mongoengine import fields as mf
@@ -8,6 +9,7 @@ from mongoengine.base import BaseField
 from mongoengine.errors import LookUpError
 from ..models.budget import bom, table as budget_table
 from ..models.fields import RawDictField
+from ..models.sourceterm import find_sourceterms, listed_sourceterms
 from . import table_data as td
 from .documents_api import COLLECTIONS
 from .plotting import unit_str
@@ -190,3 +192,103 @@ def bom_table(obj, fmt):
                            cells, css='bom-assembly' if entry.has_children
                            else None))
     return td.envelope(fmt, columns, rows)
+
+
+# the stored fields of a source term the database can order and search by
+SOURCETERM_ORDER = ('assemblyPathStr', 'source.name', 'location')
+
+
+def _path_cell(st, fmt, active_id):
+    root = st.assemblyRoot
+    parts = [td.part(root.name, view_url('component', root),
+                     active=root.original_id == active_id)]
+    for placement in st.assemblyPath:
+        weight = placement.weight
+        parts.append(td.part(
+            placement.name, view_url('component', placement.component),
+            note=f' ({weight:g})' if weight != 1 else None,
+            active=placement.component.original_id == active_id))
+    return td.parts_cell(parts, 'breadcrumb',
+                         ' / '.join(part['text'] for part in parts))
+
+
+def _source_cell(st, fmt, active_id):
+    name = st.source.name
+    return td.cell(name, f'{name}: {td.quantity_text(st.source.rate, fmt)}',
+                   sort=name.lower())
+
+
+def _location_cell(st, fmt, active_id):
+    location = st.location or ''
+    return td.cell(location, location, sort=location.lower(),
+                   css='manual' if st.location_overridden else None,
+                   title=st.location_origin or None)
+
+
+def _hiteffs_cell(st, fmt, active_id):
+    livetimes = list(st.livetimes or [])
+    parts = []
+    for i, hit in enumerate(st.hiteffs):
+        livetime = livetimes[i] if i < len(livetimes) else None
+        parts.append(td.part(
+            f'{hit.source}, {hit.location}', view_url('hiteff', hit),
+            note=(': ' + td.quantity_text(livetime, fmt, unit='year')
+                  if livetime else None)))
+    if not parts:
+        parts = [td.part(f'no match for {st.source.name} at {st.location}',
+                         css='text-secondary')]
+    return td.parts_cell(parts, 'semicolon',
+                         '; '.join(p['text'] + p.get('note', '')
+                                   for p in parts),
+                         css=None if st.hiteffs_auto else 'manual')
+
+
+# what a heading's `data-field` can ask of a source term:
+# path -> builder(listed term, fmt, original_id of the page's object) -> cell
+SOURCETERM_CELLS = {
+    'assemblyPath': _path_cell,
+    'spec': lambda st, fmt, active_id: td.link_cell(
+        st.spec.name, view_url('emission', st.spec)),
+    'source': _source_cell,
+    'emissionrate': lambda st, fmt, active_id: td.format_cell(
+        st.emissionrate, fmt),
+    'location': _location_cell,
+    'hiteffs': _hiteffs_cell}
+
+
+def sourceterms(obj, relativeto, version, fmt, paths, draw=0, start=0,
+                length=100, search='', order=None):
+    """ One page of the source terms of ``obj`` (optionally relative to an
+    assembly), the cells ``paths`` of each, in the shape of DataTables'
+    server-side processing. ``order`` is ``(field, 'asc' | 'desc')``; raises
+    ValueError for a path or an order field the table does not have """
+    for path in paths:
+        if path not in SOURCETERM_CELLS:
+            raise ValueError(f'Source terms have no field {path!r} (they have '
+                             f"{', '.join(SOURCETERM_CELLS)})")
+    keys = ['id']
+    if order is not None:
+        field, direction = order
+        if field not in SOURCETERM_ORDER:
+            raise ValueError(f'Source terms cannot be ordered by {field!r} '
+                             f"(only by {', '.join(SOURCETERM_ORDER)})")
+        if direction not in ('asc', 'desc'):
+            raise ValueError("order[0][dir] must be 'asc' or 'desc'")
+        keys.insert(0, ('-' if direction == 'desc' else '')
+                    + field.replace('.', '__'))
+    terms = find_sourceterms(obj, relativeto, version)
+    total = terms.count()
+    if search:
+        terms = terms.filter(
+            me.Q(assemblyPathStr__icontains=search) |
+            me.Q(source__name__icontains=search) |
+            me.Q(location__icontains=search))
+    filtered = terms.count() if search else total
+    page = listed_sourceterms(terms.order_by(*keys).skip(start).limit(length))
+    active_id = getattr(obj, 'original_id', None)
+    rows = [td.row(str(st.original_id),
+                   {path: SOURCETERM_CELLS[path](st, fmt, active_id)
+                    for path in paths}, css='sourceterm')
+            for st in page]
+    return {'version': version, 'format': fmt, 'draw': draw,
+            'recordsTotal': total, 'recordsFiltered': filtered, 'data': rows}

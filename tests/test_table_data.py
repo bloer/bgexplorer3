@@ -120,6 +120,8 @@ class TestFormatCell(unittest.TestCase):
 
 
 API = '/api/v1'
+# the cells of the source terms table (the other test modules import this)
+SOURCETERM_FIELDS = 'assemblyPath,spec,source,emissionrate,location,hiteffs'
 
 
 class TableFixture(AppTestCase):
@@ -674,3 +676,160 @@ class TestCollectionTabledata(TableFixture):
         changed = self.get('/component/tabledata', fields='name')
         self.assertEqual(changed.status_code, 200)
         self.assertNotEqual(changed.headers['ETag'], etag)
+
+
+class TestSourceTerms(TableFixture):
+    def page(self, obj, **query):
+        query.setdefault('fields', SOURCETERM_FIELDS)
+        response = self.table(obj, 'sourceterms', **query)
+        self.assertEqual(response.status_code, 200,
+                         response.get_data(as_text=True))
+        return response.get_json()
+
+    def test_cells(self):
+        data = self.page(self.c1)
+        self.assertNotIn('columns', data)
+        self.assertEqual((data['draw'], data['recordsTotal'],
+                          data['recordsFiltered'], len(data['data'])),
+                         (0, 3, 3, 3))
+        row = [r for r in data['data']
+               if r['cells']['source']['text'].startswith('Th232: ')][0]
+        self.assertEqual(row['class'], 'sourceterm')
+        self.assertTrue(row['id'])
+        self.assertEqual(set(row['cells']), set(SOURCETERM_FIELDS.split(',')))
+        cells = row['cells']
+        path = cells['assemblyPath']
+        self.assertEqual(path['layout'], 'breadcrumb')
+        self.assertEqual([(p['text'], p.get('active')) for p in path['parts']],
+                         [('c1', True)])
+        self.assertEqual(path['parts'][0]['href'], self.url(
+            'component.view', objid=str(self.c1.original_id)))
+        self.assertEqual(cells['spec']['text'], 'copper assay')
+        self.assertEqual(cells['spec']['href'], self.url(
+            'emissionspec.view', objid=str(self.assay.original_id)))
+        self.assertIn('mBq/kg', cells['source']['text'])
+        # 2 kg of 10 mBq/kg, in the reduced units the old table showed
+        self.assertIn('1/s', cells['emissionrate']['text'])
+        self.assertIsInstance(cells['emissionrate']['sort'], float)
+        self.assertEqual(cells['location']['text'], 'c1')
+        self.assertNotIn('class', cells['location'])
+        hits = cells['hiteffs']
+        self.assertEqual(hits['layout'], 'semicolon')
+        self.assertEqual([p['text'] for p in hits['parts']], ['Th232, c1'])
+        self.assertEqual(hits['parts'][0]['href'], self.url(
+            'hitefficiency.view',
+            objid=str(self.hits[('Th232', 'c1')].original_id)))
+
+    def test_fields_choose_the_cells(self):
+        data = self.page(self.c1, fields='source,location')
+        for row in data['data']:
+            self.assertEqual(set(row['cells']), {'source', 'location'})
+
+    def test_breadcrumbs_relative_to_an_assembly(self):
+        data = self.page(self.c1, relativeto=str(self.a2.original_id))
+        self.assertEqual(data['recordsTotal'], 6)
+        paths = sorted(tuple(p['text'] for p in r['cells']['assemblyPath']
+                             ['parts']) for r in data['data'])
+        self.assertEqual(paths, [('a2', 'a1', 'c1')] * 3 + [('a2', 'c1')] * 3)
+        for r in data['data']:
+            parts = r['cells']['assemblyPath']['parts']
+            self.assertEqual([p['text'] for p in parts if p.get('active')],
+                             ['c1'])
+            if len(parts) == 3:
+                self.assertEqual((parts[1]['note'], parts[2]['note']),
+                                 (' (3)', ' (2)'))
+            else:
+                self.assertEqual(parts[1]['note'], ' (4)')
+
+    def test_no_match_and_labels(self):
+        data = self.page(self.a1)
+        self.assertEqual(data['recordsTotal'], 6)
+        texts = [r['cells']['hiteffs']['text'] for r in data['data']]
+        self.assertIn('no match for K40 at c2', texts)
+        labels = {p['text'] for r in data['data']
+                  for p in r['cells']['assemblyPath']['parts']}
+        self.assertEqual(labels, {'a1', 'c1', 'c2 label'})
+
+    def test_other_collections(self):
+        by_spec = self.page(self.assay)
+        self.assertGreaterEqual(by_spec['recordsTotal'], 6)
+        by_hit = self.page(self.hits[('Th232', 'c1')])
+        self.assertTrue(by_hit['data'])
+        for r in by_hit['data']:
+            self.assertIn('Th232, c1', r['cells']['hiteffs']['text'])
+        response = self.table(self.cu, 'sourceterms', fields='source')
+        self.assertEqual(response.status_code, 404)
+        self.assertIn('error', response.get_json())
+
+    def test_search_and_order(self):
+        found = self.page(self.a1, **{'search[value]': 'k40'})
+        self.assertEqual((found['recordsTotal'], found['recordsFiltered']),
+                         (6, 2))
+        by_source = self.page(self.a1, **{'order[0][field]': 'source.name',
+                                          'order[0][dir]': 'desc'})
+        self.assertEqual(
+            [r['cells']['source']['text'].split(':')[0]
+             for r in by_source['data']],
+            ['Th232', 'Th232', 'K40', 'K40', 'Co60', 'Co60'])
+        by_location = self.page(self.a1, **{'order[0][field]': 'location'})
+        locations = [r['cells']['location']['text']
+                     for r in by_location['data']]
+        self.assertEqual(locations, sorted(locations))
+
+    def test_text_is_data(self):
+        # (a name cannot contain '/')
+        self.c1.name = '<i>c1'
+        self.c1.save()
+        data = self.page(self.c1)
+        self.assertEqual(
+            data['data'][0]['cells']['assemblyPath']['parts'][0]['text'],
+            '<i>c1')
+
+    def test_errors(self):
+        for query, status in (
+                ({'relativeto': 'nonsense'}, 404),
+                ({'relativeto': str(self.c3.original_id) * 2}, 404),
+                ({'format': 'html'}, 400),
+                ({'draw': 'x'}, 400), ({'start': 'x'}, 400),
+                ({'start': -1}, 400),
+                ({'length': 'x'}, 400), ({'length': 0}, 400),
+                ({'length': 1001}, 400),
+                ({'fields': 'nonsense'}, 400),
+                ({'fields': 'source,assemblyPathStr'}, 400),
+                ({'order[0][field]': 'spec'}, 400),
+                ({'order[0][field]': 'nonsense'}, 400),
+                ({'order[0][field]': 'location', 'order[0][dir]': 'up'}, 400)):
+            with self.subTest(query=query):
+                response = self.table(self.c1, 'sourceterms',
+                                      **{'fields': SOURCETERM_FIELDS, **query})
+                self.assertEqual(response.status_code, status)
+                self.assertIn('message', response.get_json()['error'])
+        # no fields at all
+        self.assertEqual(self.table(self.c1, 'sourceterms').status_code, 400)
+
+    def test_page_headings_are_valid(self):
+        """ the page's headings ask for fields the endpoint has, and say how
+        the server may order them """
+        html = self.html(self.client.get(self.url(
+            'component.sourceterms', objid=str(self.a1.original_id))))
+        self.assertIn('data-server-side="1"', html)
+        self.assertIn(
+            f'{API}/versions/main/component/{self.a1.original_id}'
+            '/tabledata/sourceterms', html)
+        paths = header_fields(html)
+        self.assertEqual(set(paths), set(SOURCETERM_FIELDS.split(',')))
+        self.assertEqual(self.page(self.a1, fields=','.join(paths))
+                         ['recordsTotal'], 6)
+        for field in re.findall(r'data-sort-field="([^"]*)"', html):
+            self.assertEqual(
+                self.page(self.a1, **{'order[0][field]': field})
+                ['recordsTotal'], 6, field)
+
+    def test_etag(self):
+        path = (f'{API}/versions/main/component/{self.c1.original_id}'
+                '/tabledata/sourceterms')
+        query = dict(fields=SOURCETERM_FIELDS, draw=1, start=0, length=10)
+        etag = self.client.get(path, query_string=query).headers['ETag']
+        again = self.client.get(path, query_string=query,
+                                headers={'If-None-Match': etag})
+        self.assertEqual(again.status_code, 304)

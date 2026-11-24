@@ -14,8 +14,7 @@ from ..models.component import Component
 BLUEPRINTS = ('component', 'emissionspec', 'hitefficiency')
 # endpoints in those blueprints whose links keep the component
 STICKY = ('overview', 'view', 'sourceterms', 'results',
-          'dashboard_json', 'spectrum_json', 'choose_relativeto',
-          'sourceterm_rows')
+          'dashboard_json', 'spectrum_json', 'choose_relativeto')
 # the pages that a component can be chosen for, and are returned to after
 TARGETS = ('view', 'sourceterms', 'results')
 

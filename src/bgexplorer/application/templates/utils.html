@@ -1,47 +1,20 @@
 {%- import "datatable.html" as datatable -%}
 
-{%- macro print_assemblypath(sourceterm, activecomponent=none) -%}
-<ol class="breadcrumb">
-    <li class="breadcrumb-item {%- if sourceterm.assemblyRoot.id == activecomponent.id %} active{%- endif %}"><a href="{{ url_for('component.view', object=sourceterm.assemblyRoot) }}">{{ sourceterm.assemblyRoot.name }}</a></li>
-    {%- for placement in sourceterm.assemblyPath %}
-    <li class="breadcrumb-item {%- if placement.component is sameas activecomponent %} active{%- endif %}"><a href="{{ url_for('component.view', object=placement.component) }}">{{ placement.name }}</a>{%- if placement.weight != 1 %} ({{ placement.weight }}){%- endif -%}</li>
-    {% endfor -%}
-</ol>
-{%- endmacro -%}
-
-{%- macro print_hiteffs(sourceterm) -%}
-{%- for hiteff in sourceterm.hiteffs -%}
-    {%- if loop.index0 -%}<br> {% endif -%} <a href="{{ url_for('hitefficiency.view', object=hiteff) }}">{{ hiteff.source }}, {{ hiteff.location }}</a> {%- if sourceterm.livetimes[loop.index0] %}: {{ sourceterm.livetimes[loop.index0] | printquantity('year') }}{%- endif -%}
-{%- endfor -%}
-{%- endmacro -%}
-
-{%- macro print_sourceterm(sourceterm, activecomponent=none) -%}
-    <tr class="sourceterm" data-id="{{ sourceterm.id }}" data-original_id="{{ sourceterm.original_id }}">
-        <td><input type="checkbox" class="row-select" value="{{ sourceterm.original_id }}"></td>
-        <td>{{ print_assemblypath(sourceterm, activecomponent=activecomponent) }}</td>
-        <td>{% if sourceterm.spec %}<a href="{{ url_for('emissionspec.view', object=sourceterm.spec) }}">{{ sourceterm.spec.name }}</a>{%- endif -%}</td>
-        <td>{{ sourceterm.source.name }}: {{ sourceterm.source.rate | printquantity }}</td>
-        <td>{{ sourceterm.emissionrate.to_reduced_units() | printquantity }}</td>
-        <td {%- if sourceterm.location_overridden %} class="manual" {%- endif %} title="{{ sourceterm.location_origin or '' }}">{{ sourceterm.location }}</td>
-        <td {%- if not sourceterm.hiteffs_auto %} class="manual" {%- endif -%}>
-            {%- if sourceterm.hiteffs %} {{ print_hiteffs(sourceterm) }}
-            {%- else %}<span class="text-secondary">no match for {{ sourceterm.source.name }} at {{ sourceterm.location }}</span>{% endif -%}
-        </td>
-    </tr>
-{%- endmacro -%}
-
-{%- macro print_sourceterm_rows(sourceterms, activecomponent=none) -%}
-{%- for sourceterm in sourceterms %}
-{{ print_sourceterm(sourceterm, activecomponent=activecomponent) }}
-{%- endfor %}
-{%- endmacro -%}
-
-{#- the server pages, sorts and searches the rows, see `sourceterm_data`. It
-    sorts by path, source and location -#}
+{#- the rows come from the `sourceterms` table endpoint, which also pages,
+    sorts and searches them; each heading says which cell it shows and, for
+    the columns the server can order, the stored field it orders by. The bulk
+    bar acts on the source terms (the rows are source terms, not the
+    documents of the page's blueprint) -#}
 {%- macro print_sourceterms(data_url) -%}
-{% set headers = ['Assembly Path', 'Emission spec', 'Source', 'Emission rate',
-                  'Location', 'Hit Efficiencies'] %}
-{% call datatable.render(headers, bulk='sourceterm', ajax_url=data_url, server_side=true, unsortable=(1, 3, 5)) %}{% endcall %}
+{% set heads %}
+<th data-field="assemblyPath" data-sort="yes" data-sort-field="assemblyPathStr">Assembly Path</th>
+<th data-field="spec">Emission spec</th>
+<th data-field="source" data-sort="yes" data-sort-field="source.name">Source</th>
+<th data-field="emissionrate">Emission rate</th>
+<th data-field="location" data-sort="yes">Location</th>
+<th data-field="hiteffs">Hit Efficiencies</th>
+{% endset %}
+{% call datatable.render(heads, bulk='sourceterm', ajax_url=data_url, server_side=true) %}{% endcall %}
 {%- endmacro -%}
 
 

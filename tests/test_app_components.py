@@ -161,19 +161,23 @@ class TestComponentPages(AppTestCase):
         """ the table is paged, searched and sorted by the server, with no
         row missed or repeated
         """
+        # imported here: tests.test_table_data imports this module
+        from tests.test_table_data import SOURCETERM_FIELDS
         spec = EmissionSpec(name='e3', sources=[
             EmissionSource(name=f'S{i}', rate='1 mBq/kg')
             for i in range(5)]).save()
         c3 = Component(name='c3', mass='1 kg', specs=[spec]).save()
-        url = self.url('component.sourceterm_data', object=c3)
+        url = (f'/api/v1/versions/main/component/{c3.original_id}'
+               '/tabledata/sourceterms')
 
         def data(**query):
+            query.setdefault('fields', SOURCETERM_FIELDS)
             response = self.client.get(url, query_string=query)
             self.assertEqual(response.status_code, 200)
-            return json.loads(response.get_data())
+            return response.get_json()
 
         def ids(page):
-            return [row['DT_RowId'] for row in page['data']]
+            return [row['id'] for row in page['data']]
         everything = data()
         self.assertEqual(len(everything['data']), 5)
         page = data(draw=3, start=0, length=2)
@@ -184,25 +188,28 @@ class TestComponentPages(AppTestCase):
         self.assertEqual(sum(chunks, []), ids(everything))
         self.assertEqual(ids(data(start=5, length=2)), [])
 
-        # the cells are [html, sort value], without the checkbox column
-        cells = everything['data'][0]['c']
+        # the cells are typed, by field
+        cells = everything['data'][0]['cells']
         self.assertEqual(len(cells), 6)
-        self.assertIn('>c3</a>', cells[0][0])
-        self.assertNotIn('<br', json.dumps(cells))
+        self.assertEqual(cells['assemblyPath']['parts'][0]['text'], 'c3')
 
         found = data(**{'search[value]': 's3'})
         self.assertEqual((found['recordsTotal'], found['recordsFiltered']),
                          (5, 1))
-        self.assertTrue(found['data'][0]['c'][2][1].startswith('S3:'))
-        names = [row['c'][2][1].split(':')[0] for row in data(
-            **{'order[0][column]': 3, 'order[0][dir]': 'desc'})['data']]
+        self.assertTrue(
+            found['data'][0]['cells']['source']['text'].startswith('S3:'))
+        names = [row['cells']['source']['text'].split(':')[0] for row in data(
+            **{'order[0][field]': 'source.name',
+               'order[0][dir]': 'desc'})['data']]
         self.assertEqual(names, ['S4', 'S3', 'S2', 'S1', 'S0'])
 
         for query in ({'start': 'x'}, {'draw': 'x'}, {'length': 'x'},
-                      {'order[0][column]': 'x'}):
+                      {'length': 0}, {'order[0][field]': 'spec'}):
             with self.subTest(query=query):
-                self.assertEqual(self.client.get(url, query_string=query)
-                                 .status_code, 400)
+                self.assertEqual(
+                    self.client.get(url, query_string={
+                        'fields': SOURCETERM_FIELDS, **query}).status_code,
+                    400)
 
     def test_overview_data(self):
         """ the overview tables load their rows as json, except in the
@@ -253,13 +260,17 @@ class TestComponentPages(AppTestCase):
         """ the ids the table selects (the row ids) are what the bulk
         API takes
         """
+        # imported here: tests.test_table_data imports this module
+        from tests.test_table_data import SOURCETERM_FIELDS
         spec = EmissionSpec(name='e3', sources=[
             EmissionSource(name=f'S{i}', rate='1 mBq/kg')
             for i in range(3)]).save()
         c3 = Component(name='c3', mass='1 kg', specs=[spec]).save()
-        rows = json.loads(self.client.get(self.url(
-            'component.sourceterm_data', object=c3)).get_data())['data']
-        ids = [row['DT_RowId'] for row in rows]
+        rows = self.client.get(
+            f'/api/v1/versions/main/component/{c3.original_id}'
+            '/tabledata/sourceterms',
+            query_string={'fields': SOURCETERM_FIELDS}).get_json()['data']
+        ids = [row['id'] for row in rows]
         count = SourceTerm.select_version('main').count
         before = count()
         for endpoint, change in (('clone', before + 2), ('delete', before)):
@@ -273,6 +284,8 @@ class TestComponentPages(AppTestCase):
         """ confidence and location are edited with each attached spec, and
         change SourceTerm locations
         """
+        # imported here: tests.test_table_data imports this module
+        from tests.test_table_data import SOURCETERM_FIELDS
         c1url = self.url('component.edit', 'b', object=self.c1)
         html = self.html(self.client.get(c1url))
         self.assertIn('id="spec_entries"', html)
@@ -304,9 +317,12 @@ class TestComponentPages(AppTestCase):
         html = self.html(self.client.get(
             self.url('component.sourceterms', 'b', object=c1)))
         self.assertNotIn('class="sourceterm"', html)  # the rows load later
-        rows = json.loads(self.client.get(self.url(
-            'component.sourceterm_data', 'b', object=c1)).get_data())['data']
-        self.assertIn('title="override on c1"', rows[0]['c'][4][0])
+        rows = self.client.get(
+            f'/api/v1/versions/b/component/{c1.original_id}'
+            '/tabledata/sourceterms',
+            query_string={'fields': SOURCETERM_FIELDS}).get_json()['data']
+        self.assertEqual(rows[0]['cells']['location']['title'],
+                         'override on c1')
 
         # an assembly places the component, and the spec still decides
         a1 = Assembly.select_version('b').get(name='a1')

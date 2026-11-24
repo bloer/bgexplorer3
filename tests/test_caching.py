@@ -6,6 +6,7 @@ from bgexplorer.models.users import Role
 from bgexplorer.versioning import control as vc
 from tests.test_app_components import AppTestCase
 from tests.test_auth import AuthTestCase
+from tests.test_table_data import SOURCETERM_FIELDS
 
 
 class TestPageCaching(AppTestCase):
@@ -40,8 +41,9 @@ class TestPageCaching(AppTestCase):
 
     def test_table_data(self):
         for url in ('/api/v1/versions/main/component/tabledata?fields=name',
-                    self.url('component.sourceterm_data', object=self.c1)
-                    + '?draw=1&start=0&length=10'):
+                    f'/api/v1/versions/main/component/{self.c1.original_id}'
+                    f'/tabledata/sourceterms?fields={SOURCETERM_FIELDS}'
+                    '&draw=1&start=0&length=10'):
             with self.subTest(url=url):
                 response = self.get(url)
                 self.assertEqual(response.status_code, 200)

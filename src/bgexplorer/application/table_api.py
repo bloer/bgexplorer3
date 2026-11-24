@@ -128,6 +128,19 @@ def billofmaterials_table(obj, fmt, version):
     return tables.bom_table(obj, fmt)
 
 
+@object_table('sourceterms', RESULT_COLLECTIONS)
+def sourceterms_table(obj, fmt, version):
+    args = flask.request.args
+    field = args.get('order[0][field]')
+    return tables.sourceterms(
+        obj, relativeto(version), version, fmt,
+        split_fields(args.get('fields')), draw=query_int('draw', 0, 0),
+        start=query_int('start', 0, 0),
+        length=query_int('length', 100, 1, MAX_TABLE_PAGE),
+        search=args.get('search[value]', '').strip(),
+        order=(field, args.get('order[0][dir]', 'asc')) if field else None)
+
+
 def register(api):
     @api.get('/versions/<active_version>/<collection>/tabledata')
     @api_errors

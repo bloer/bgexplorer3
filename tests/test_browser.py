@@ -583,6 +583,37 @@ class TestTablesInBrowser(BrowserTestCase):
         self.assertEqual(page.locator('#bulk-count').inner_text().strip(),
                          '1 selected')
 
+    def test_sourceterms(self):
+        """ the source terms table pages, searches and sorts on the server """
+        page = self.open(self.url('component.sourceterms', object=self.a1))
+        rows = '#dtable tbody tr.sourceterm'
+        page.wait_for_selector(rows)
+        self.assertEqual(page.locator(rows).count(), 4)
+        # the path is a breadcrumb, the assembly of the page is the active one
+        self.assertEqual(page.locator(
+            rows + ':first-child .breadcrumb-item').first.inner_text(), 'a1')
+        self.assertEqual(page.locator(
+            rows + ':first-child .breadcrumb-item.active').count(), 1)
+        page.wait_for_selector('text=no match for K40 at c1')
+        # the server searches and sorts
+        page.fill('#dtable_filter input', 'K40')
+        page.wait_for_function(
+            "document.querySelectorAll('#dtable tbody tr.sourceterm').length"
+            " === 2")
+        page.fill('#dtable_filter input', '')
+        page.wait_for_function(
+            "document.querySelectorAll('#dtable tbody tr.sourceterm').length"
+            " === 4")
+        # (DataTables keeps an invisible copy of the headings for sizing)
+        page.locator('th:visible', has_text='Source').first.click()
+        page.wait_for_function(
+            "document.querySelector('#dtable tbody tr.sourceterm "
+            "td:nth-child(4)').textContent.startsWith('K40')")
+        # selecting a row
+        page.locator('#dtable tbody td.select-checkbox').first.click()
+        self.assertEqual(page.locator('#bulk-count').inner_text().strip(),
+                         '1 selected')
+
 
 class TestEmissionSpecEditor(BrowserTestCase):
     def setUp(self):

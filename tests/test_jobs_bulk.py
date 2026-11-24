@@ -1,5 +1,4 @@
 """ Bulk delete and clone as jobs, through the document API """
-import json
 import threading
 import time
 import unittest
@@ -15,6 +14,7 @@ from bgexplorer.versioning.locks import acquire_lock, release_lock
 from tests.test_app_components import AppTestCase
 from tests.test_jobs_app import clear_jobs
 from tests.test_jobs_edits import ThreadedEditCase, only_job
+from tests.test_table_data import SOURCETERM_FIELDS
 
 API = '/api/v1'
 ASYNC = {'Prefer': 'respond-async'}
@@ -252,10 +252,11 @@ class TestSourceTermBulk(AppTestCase):
             EmissionSource(name=f'S{i}', rate='1 mBq/kg')
             for i in range(3)]).save()
         self.c3 = Component(name='c3', mass='1 kg', specs=[spec]).save()
-        rows = json.loads(self.client.get(self.url(
-            'component.sourceterm_data', 'main', object=self.c3)
-        ).get_data())['data']
-        self.ids = [row['DT_RowId'] for row in rows]
+        rows = self.client.get(
+            f'/api/v1/versions/main/component/{self.c3.original_id}'
+            '/tabledata/sourceterms',
+            query_string={'fields': SOURCETERM_FIELDS}).get_json()['data']
+        self.ids = [row['id'] for row in rows]
         self.count = SourceTerm.select_version('main').count
 
     def post(self, action, ids, version='main'):
@@ -298,9 +299,11 @@ class TestSourceTermBulkInTheBackground(ThreadedEditCase):
             EmissionSource(name='S0', rate='1 mBq/kg')]).save()
         c3 = Component(name='c3', mass='1 kg', specs=[spec]).save()
         vc.create_version('d', 'main')
-        rows = json.loads(self.client.get(self.url(
-            'component.sourceterm_data', 'd', object=c3)).get_data())['data']
-        ids = [row['DT_RowId'] for row in rows]
+        rows = self.client.get(
+            f'/api/v1/versions/d/component/{c3.original_id}'
+            '/tabledata/sourceterms',
+            query_string={'fields': SOURCETERM_FIELDS}).get_json()['data']
+        ids = [row['id'] for row in rows]
         before = SourceTerm.select_version('d').count()
         token = acquire_lock('d', 'a merge')
         try:
