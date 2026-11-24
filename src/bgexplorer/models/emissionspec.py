@@ -8,7 +8,7 @@ from typing import Union
 from .common import units, validate_unique_ids
 from .isotope import (concentration_to_rate, rate_to_concentration,
                       compare_source_names, is_radioactive)
-from .fields import UncertainQuantityField, AttachmentsField
+from .fields import UncertainQuantityField, HasAttachments
 from .hiteff import NormMultiplier
 from ..versioning.verdoc import VersionedDocument, VersionedReferenceField
 from . import settings
@@ -193,9 +193,8 @@ class EmissionSource(EmbeddedDocument):
     def __str__(self):
         return f"EmissionSource({self.name}, {self.rate})"
 
-class EmissionSpec(VersionedDocument):
+class EmissionSpec(HasAttachments, VersionedDocument):
     VERSION_TOUCH_TERMS_ONLY = True
-    VERSION_BULKY_FIELDS = ('attachments.data',)
     name = StringField(required=True)
     description = StringField()
     comment = StringField()
@@ -205,7 +204,6 @@ class EmissionSpec(VersionedDocument):
         help_text="Used for every source without its own, e.g. to choose "
                   "inner or outer surface")
     sources = EmbeddedDocumentListField(EmissionSource)
-    attachments = AttachmentsField()
     # specs belonging to one component, e.g. its own exposure history, are
     # only attached to it and hidden from lists of shared specs
     owner = VersionedReferenceField('Component', endpoint='component',

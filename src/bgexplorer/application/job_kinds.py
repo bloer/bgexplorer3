@@ -20,7 +20,7 @@ from ..versioning import control as vc
 from ..versioning.record import get_record
 from ..versioning.verdoc import check_writable, VersionLockedError
 from .api import APIError, update_settings, plan_to_json
-from .blueprints import CollectionViews, REFERENCED_CLASSES, subclass_named
+from .blueprints import REFERENCED_CLASSES, subclass_named
 from .forms import update_object, list_snapshot, edited_rows
 from .jobs import build_url, export_path
 
@@ -77,11 +77,8 @@ def _load(cls, version: str, objid: str, whole: bool = False):
     """ The document `objid` of `cls` in `version`. Like a request that
     doesn't need them, leave out the large fields unless `whole` """
     queryset = cls.select_version(version)
-    if not whole:
-        skip = [f for f in CollectionViews.DEFERRED_FIELDS
-                if f.split('__')[0] in cls._fields]
-        if skip:
-            queryset = queryset.exclude(*skip)
+    if whole:
+        queryset = queryset.all_fields()
     try:
         return queryset.get(original_id=ObjectId(objid))
     except (cls.DoesNotExist, InvalidId):

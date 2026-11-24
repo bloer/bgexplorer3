@@ -53,8 +53,7 @@ The application plugs in with:
   `models/signals.py` has the application's.
 - Class attributes and methods of `VersionedDocument` subclasses:
   `VERSION_REGISTER`, `VERSION_DERIVED` (the documents are rebuilt from others,
-  so aren't compared, merged or exported), `VERSION_BULKY_FIELDS`,
-  `VERSION_LABEL_FIELDS`, `item_label(son)` and `find_dangling(version_tag)`.
+  so aren't compared, merged or exported), `VERSION_LABEL_FIELDS`, `item_label(son)` and `find_dangling(version_tag)`.
 - `archive.configure(format_name, producer, producer_version)`, which names the
   file format.
 

@@ -146,7 +146,7 @@ class TestComponent(unittest.TestCase):
         c1 = Component(name="c1", specs=[e1, e2]).save()
         c1.find_spec_entry(e2).confidence_rating = 3
         c1.save()
-        c1 = Component.objects.get(name="c1")
+        c1 = Component.objects.all_fields().get(name="c1")
         self.assertEqual([s.name for s in c1.specs], ["e1", "e2"])
         self.assertEqual(c1.find_spec_entry(e2).confidence_rating, 3)
         self.assertIsNone(c1.find_spec_entry(e1).confidence_rating)

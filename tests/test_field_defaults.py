@@ -3,11 +3,14 @@
 import unittest
 from unittest import mock
 import numpy as np
-from mongoengine import disconnect
+import mongoengine
+from mongoengine import disconnect, queryset_manager
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
 from bgexplorer.models.component import Assembly, Component
+from bgexplorer.models.cosmogenic import ActivatedMaterial
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
+from bgexplorer.models.fields import HasAttachments, InlineAttachment
 from bgexplorer.models.hiteff import (HitEfficiency, _check_rois, store_rois,
                                       with_spectra)
 from bgexplorer.models.histogram import Histogram
@@ -19,7 +22,8 @@ from bgexplorer.models.termcalc import TermCalculator
 from bgexplorer.versioning import control as vc
 from bgexplorer.versioning.history import VersionEvent
 from bgexplorer.versioning.record import VersionRecord
-from bgexplorer.versioning.verdoc import derived_fields, versioned_classes
+from bgexplorer.versioning.verdoc import (VersionedDocument, derived_fields,
+                                          versioned_classes)
 from tests.dbutil import connect_test_db
 from tests.test_app_components import AppTestCase
 
@@ -277,3 +281,198 @@ class TestRoiLoads(DbTestCase):
     def test_check_rois_loads_only_the_linked_spectrum(self):
         _check_rois('main', [self.roi])
         self.assertEqual(self.seen, [['s2']])
+
+
+def scalar(value):
+    return AsymmetricUncertainty(value, 0.) * units('dru/mBq')
+
+
+def attachment(data=b'hello'):
+    result = InlineAttachment(data=data, filename='hello.txt',
+                              mimetype='text/plain', description='test')
+    result.clean()
+    return result
+
+
+def all_versioned():
+    """ Every versioned class, including the subclasses """
+    found = {}
+    todo = list(versioned_classes())
+    while todo:
+        cls = todo.pop()
+        if cls.__name__ not in found:
+            found[cls.__name__] = cls
+            todo.extend(cls.__subclasses__())
+    return found
+
+
+class TestDefaultExclusions(DbTestCase):
+    # `_loaded_fields` of each class's default queryset
+    EXPECTED = {
+        'Component': {'attachments.data': 0},
+        'Assembly': {'attachments.data': 0},
+        'EmissionSpec': {'attachments.data': 0},
+        'RadonExposure': {'attachments.data': 0},
+        'Assay': {'attachments.data': 0},
+        'CosmogenicActivation': {'attachments.data': 0},
+        'ActivatedMaterial': {'attachments.data': 0},
+        'HitEfficiency': {'spectra': 0},
+        'VersionSettings': {},
+        'SourceTerm': {},
+    }
+
+    def test_every_versioned_class(self):
+        found = {name: cls.objects._loaded_fields.as_dict()
+                 for name, cls in all_versioned().items()}
+        self.assertEqual(found, self.EXPECTED)
+
+    def test_hitefficiency_leaves_spectra_out(self):
+        make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
+        he = HitEfficiency.select_version('main').get(source='K40')
+        self.assertFalse(he.is_loaded('spectra'))
+        self.assertEqual(he.spectra_keys, ['s1', 's2'])
+
+    def test_mixin_before_versioned_document(self):
+        for cls in (Component, EmissionSpec, ActivatedMaterial):
+            mro = cls.__mro__
+            self.assertLess(mro.index(HasAttachments),
+                            mro.index(VersionedDocument))
+
+    def test_all_fields_loads_everything(self):
+        he = make_hiteff()
+        self.assertEqual(
+            HitEfficiency.objects.all_fields()._loaded_fields.as_dict(), {})
+        self.assertTrue(HitEfficiency.objects.all_fields().get(
+            id=he.id).is_loaded('spectra'))
+        self.assertEqual(he.reload().is_loaded('spectra'), True)
+
+    def test_managers_do_not_chain(self):
+        """ Why HasAttachments' docstring warns: a class's own manager
+        replaces the inherited one instead of adding to it
+        """
+        class ChainBase(mongoengine.Document):
+            meta = {'allow_inheritance': True,
+                    'collection': 'bgx_p2_chain'}
+            a = mongoengine.StringField()
+            b = mongoengine.StringField()
+
+            @queryset_manager
+            def objects(cls, qs):
+                return qs.exclude('a')
+
+        class ChainChild(ChainBase):
+            @queryset_manager
+            def objects(cls, qs):
+                return qs.exclude('b')
+
+        try:
+            self.assertEqual(ChainBase.objects._loaded_fields.as_dict(),
+                             {'a': 0})
+            self.assertEqual(ChainChild.objects._loaded_fields.as_dict(),
+                             {'b': 0})
+        finally:
+            ChainBase.drop_collection()
+
+    def test_only_does_not_load_excluded_fields(self):
+        """ `.only()` on top of a default exclude silently skips the field
+        """
+        he = make_hiteff()
+        partial = HitEfficiency.objects.only('source', 'spectra').get(
+            id=he.id)
+        self.assertFalse(partial.is_loaded('spectra'))
+        full = HitEfficiency.objects.all_fields().only(
+            'source', 'spectra').get(id=he.id)
+        self.assertEqual(list(full.spectra), ['s1'])
+
+    def test_exclude_one_spectrum(self):
+        he = make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
+        part = HitEfficiency.objects.all_fields().exclude('spectra.s2').get(
+            id=he.id)
+        self.assertEqual(list(part.spectra), ['s1'])
+
+    def test_partial_save_keeps_excluded_data(self):
+        he = make_hiteff(scalars=dict(v1='1 dru/mBq'))
+        before = raw(he)
+        part = HitEfficiency.objects.get(id=he.id)
+        part.scalars['v2'] = scalar(2.)
+        part.save()
+        after = raw(he)
+        self.assertEqual(after['scalars_keys'], ['v1', 'v2'])
+        self.assertEqual(after['spectra'], before['spectra'])
+        self.assertEqual(after['spectra_keys'], ['s1'])
+
+    def test_partial_save_keeps_attachment_data(self):
+        c = Component(name='c', mass='1 kg',
+                      attachments=[attachment()]).save()
+        part = Component.objects.get(id=c.id)
+        self.assertFalse(part.is_loaded('attachments'))
+        self.assertEqual(part.attachments[0].filename, 'hello.txt')
+        part.mass = '2 kg'
+        part.save()
+        stored = raw(c)
+        self.assertEqual(stored['attachments'][0]['data'], b'hello')
+        self.assertEqual(stored['attachments'][0]['size'], 5)
+
+    def test_as_pymongo(self):
+        c = Component(name='c', attachments=[attachment()]).save()
+        stored = Component.objects(id=c.id).as_pymongo().get()
+        self.assertNotIn('data', stored['attachments'][0])
+        self.assertIn('etag', stored['attachments'][0])
+        stored = Component.objects(id=c.id).all_fields().as_pymongo().get()
+        self.assertEqual(stored['attachments'][0]['data'], b'hello')
+
+    def test_subclasses_inherit(self):
+        c = Assembly(name='a', attachments=[attachment()]).save()
+        self.assertFalse(Assembly.objects.get(id=c.id).is_loaded(
+            'attachments'))
+        self.assertFalse(Component.objects.get(id=c.id).is_loaded(
+            'attachments'))
+
+
+class TestOwnedSpecClone(DbTestCase):
+    """ Specs reached through a reference are partial, so the copies of
+    their attachments must load them first
+    """
+    def stored_specs(self, name):
+        return list(EmissionSpec._get_collection().find({'name': name}))
+
+    def test_clone_copies_attachment_data(self):
+        c = Component(name='c', mass='1 kg', location='c1').save()
+        spec = c.add_owned_spec(EmissionSpec(name='own', sources=dict(
+            K40='1 mBq/kg')))
+        spec.modify(push__attachments=attachment())
+        partial = Component.select_version('main').get(name='c')
+        with self.assertRaisesRegex(ValueError, 'partly loaded'):
+            partial.clone()
+        fresh = Component.select_version('main').all_fields().get(name='c')
+        copy = fresh.clone(name='c2')
+        copy.save()
+        stored = self.stored_specs('own')
+        self.assertEqual(len(stored), 2)
+        for doc in stored:
+            self.assertEqual(doc['attachments'][0]['data'], b'hello')
+
+    def test_make_specific_copies_attachment_data(self):
+        shared = EmissionSpec(name='shared', sources=dict(
+            K40='1 mBq/kg')).save()
+        shared.modify(push__attachments=attachment())
+        Component(name='c', mass='1 kg', specs=[shared]).save()
+        fresh = Component.select_version('main').get(name='c')
+        copy = fresh.make_specific(fresh.specs[0])
+        self.assertEqual(copy.name, 'shared (c)')
+        stored = self.stored_specs('shared (c)')
+        self.assertEqual(len(stored), 1)
+        self.assertEqual(stored[0]['attachments'][0]['data'], b'hello')
+
+
+class TestBulkClonePage(AppTestCase):
+    def test_bulk_clone_keeps_attachment_data(self):
+        vc.create_version('main')
+        c = Component(name='c', mass='1 kg',
+                      attachments=[attachment()]).save()
+        url = self.url('component.bulk_clone', 'main')
+        response = self.client.post(url, json={'ids': [str(c.original_id)]})
+        self.assertEqual(response.status_code, 200)
+        copies = list(Component._get_collection().find({'name': 'c (copy)'}))
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0]['attachments'][0]['data'], b'hello')

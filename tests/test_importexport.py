@@ -134,7 +134,7 @@ class TestImport(unittest.TestCase):
 
     def test_clone(self):
         vc.create_version('c', 'main')
-        a1 = Assembly.select_version('c').get()
+        a1 = Assembly.select_version('c').all_fields().get()
         copy = a1.clone(name='a1 copy')
         self.assertIsNone(copy.original_id)
         copy.save()
@@ -146,7 +146,7 @@ class TestImport(unittest.TestCase):
             {p.id for p in a1.children}))
         self.assertEqual(Assembly.select_version('c').count(), 2)
         self.assertEqual(Assembly.select_version('main').count(), 1)
-        c1 = Component.select_version('c').get(name='c1')
+        c1 = Component.select_version('c').all_fields().get(name='c1')
         copy = c1.clone()
         copy.save()
         self.assertEqual(copy.specs, c1.specs)

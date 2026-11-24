@@ -95,7 +95,7 @@ class TestOwnedSpecs(unittest.TestCase):
     def test_clone(self):
         c1 = self.get(Component, 'c1')
         own = c1.make_specific(self.nominal)
-        c1 = self.get(Component, 'c1')
+        c1 = Component.select_version('main').all_fields().get(name='c1')
         c1.find_spec_entry(own).location = 'c1 surface'
         c1.save()
         copy = c1.clone(name='c1 copy')

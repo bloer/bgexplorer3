@@ -378,9 +378,7 @@ def plan_merge(source: str, target: str,
     merged_ids = {i.original_id for c in classes for i in c.adopted}
     refs = set()
     for cls, ids in adopted.items():
-        bulky = {key: 0 for key in cls.VERSION_BULKY_FIELDS}
-        for son in cls._get_collection().find({'_id': {'$in': ids}},
-                                              bulky or None):
+        for son in cls.objects(id__in=ids).as_pymongo():
             refs.update(find_refs(strip_identity(son)))
     if missing := missing_refs(refs - merged_ids, target):
         problems.append(f"Merged documents refer to {len(missing)} items "

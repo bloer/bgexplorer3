@@ -2,7 +2,7 @@ from mongoengine.fields import (StringField, MapField, UUIDField, ListField,
                                 SortedListField, IntField, DynamicField,
                                 EnumField, FloatField, DictField)
 from mongoengine.errors import ValidationError
-from mongoengine import signals
+from mongoengine import queryset_manager, signals
 from pymongo import UpdateOne
 from .. import jobs
 from ..versioning.verdoc import DynamicVersionedDocument, check_writable
@@ -89,6 +89,12 @@ class HitEfficiency(DynamicVersionedDocument):
     Multiple responses are grouped by (primary_particle, primary_spectrum).
     """
     VERSION_LABEL_FIELDS = ('source', 'location')
+
+    @queryset_manager
+    def objects(cls, qs):
+        """ The spectra are large: load them with `.all_fields()` """
+        return qs.exclude('spectra')
+
     # required metadata and results
     source = StringField(required=True)
     location = StringField(required=True)

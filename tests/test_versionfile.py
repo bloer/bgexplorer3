@@ -163,12 +163,12 @@ class TestVersionFile(unittest.TestCase):
         self.assertEqual(sourceterm_signature('copy'),
                          sourceterm_signature('src'))
         # the documents work as usual
-        c1 = Component.select_version('copy').get(name='c1')
+        c1 = Component.select_version('copy').all_fields().get(name='c1')
         self.assertEqual([s.name for s in c1.specs],
                          ['assay', 'Cu activation'])
         self.assertEqual(c1.attachments[0].data, b'\x00binary\xff')
-        he = HitEfficiency.select_version('copy').get()
-        src_he = HitEfficiency.select_version('src').get()
+        he = HitEfficiency.select_version('copy').all_fields().get()
+        src_he = HitEfficiency.select_version('src').all_fields().get()
         self.assertEqual(str(he.spectra['s1'].integrate()),
                          str(src_he.spectra['s1'].integrate()))
         c1.mass = '5 kg'

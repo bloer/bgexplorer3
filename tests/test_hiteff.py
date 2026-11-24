@@ -48,8 +48,8 @@ class TestHitEFficiency(unittest.TestCase):
         self.assertEqual(len(set(ids)), 3)
         h.save()
         # they're the same variables whenever they're loaded
-        for loaded in (HitEfficiency.objects.get(),
-                       HitEfficiency.objects.get()):
+        for loaded in (HitEfficiency.objects.all_fields().get(),
+                       HitEfficiency.objects.all_fields().get()):
             self.assertEqual([loaded.scalars['v1'].m.id,
                               loaded.scalars['v2'].m.id,
                               loaded.spectra['v1'].hist.m.id], ids)
@@ -318,7 +318,7 @@ class TestPartialLoad(unittest.TestCase):
         create_version('b', 'main')
 
     def check_intact(self, tag):
-        h = HitEfficiency.select_version(tag).get()
+        h = HitEfficiency.select_version(tag).all_fields().get()
         self.assertEqual(list(h.spectra), ['v1'])
         self.assertEqual(h.spectra_keys, ['v1'])
         (roi,) = h.rois.values()
@@ -332,7 +332,7 @@ class TestPartialLoad(unittest.TestCase):
         h = HitEfficiency.select_version('main').only('source').get()
         self.assertTrue(h.is_loaded('source'))
         self.assertFalse(h.is_loaded('scalars'))
-        h = HitEfficiency.select_version('main').first()
+        h = HitEfficiency.select_version('main').all_fields().first()
         self.assertTrue(h.is_loaded('spectra'))
         h = HitEfficiency.select_version('main').exclude('spectra').get()
         h.reload()
@@ -422,27 +422,29 @@ class TestSpectrumEditing(TestPartialLoad):
         return roi
 
     def test_add_rename_remove(self):
-        h = HitEfficiency.select_version('b').get()
+        def get():
+            return HitEfficiency.select_version('b').all_fields().get()
+        h = get()
         h.add_spectrum('v2', self.spectrum())
-        h = HitEfficiency.select_version('b').get()
+        h = get()
         self.assertEqual(sorted(h.spectra_keys), ['v1', 'v2'])
         with self.assertRaises(KeyError):
             h.add_spectrum('v2', self.spectrum())
         # the ROI uses spectrum v1; replacing it changes the ROI
         h.add_spectrum('v1', self.spectrum(2), overwrite=True)
-        h = HitEfficiency.select_version('b').get()
+        h = get()
         self.assertAlmostEqual(self.roi_of(h).m.nominal_value, 10)
         with self.assertRaises(KeyError):
             h.rename_spectrum('v1', 'v2')
         with self.assertRaises(KeyError):
             h.rename_spectrum('nope', 'x')
         h.rename_spectrum('v1', 'renamed')
-        h = HitEfficiency.select_version('b').get()
+        h = get()
         self.assertEqual(sorted(h.spectra_keys), ['renamed', 'v2'])
         self.assertIsNone(self.roi_of(h))
         h.rename_spectrum('v2', 'v1')
         h.remove_spectrum('renamed')
-        h = HitEfficiency.select_version('b').get()
+        h = get()
         self.assertEqual(h.spectra_keys, ['v1'])
         self.assertAlmostEqual(self.roi_of(h).m.nominal_value, 5)
         with self.assertRaises(KeyError):
@@ -455,7 +457,7 @@ class TestSpectrumEditing(TestPartialLoad):
         config.hiteffdbconfig.display_spectra = dict(
             v2=HitEffConfig(display_unit='dru/mBq'))
         config.save()
-        h = HitEfficiency.select_version('b').get()
+        h = HitEfficiency.select_version('b').all_fields().get()
         with self.assertRaises(ValidationError):
             h.add_spectrum('v2', self.spectrum(unit='keV'))
         h = HitEfficiency.select_version('b').exclude('spectra').get()

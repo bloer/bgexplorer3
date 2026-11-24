@@ -360,9 +360,6 @@ class VersionedDocument(Document):
     # Whether the documents are computed from those of other classes, so that
     # comparing, merging and exporting versions leave them out
     VERSION_DERIVED = False
-    # Fields (dotted paths) that are too large to load when comparing or
-    # merging versions
-    VERSION_BULKY_FIELDS = ()
     # Fields that name a document when listing the differences between
     # versions, see `item_label`
     VERSION_LABEL_FIELDS = ('name',)

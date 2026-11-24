@@ -341,7 +341,7 @@ def relativeto_choices(obj: Union[Component, EmissionSpec, HitEfficiency],
                         {'$gt': [{'$size': {'$ifNull': ['$hiteffs', []]}}, 0]},
                         1, 0]}}}}])}
     components = Component.select_version(active_version)(
-        original_id__in=list(counts)).exclude('attachments__data')
+        original_id__in=list(counts))
     choices = [dict(component=component, nterms=counts[component.original_id]['nterms'],
                     nhiteffs=counts[component.original_id]['nhiteffs'])
                for component in components]
@@ -692,7 +692,7 @@ class HitEffIndex:
         # TODO: this query will load all hiteffs with the same source, which
         #       could be hundreds of times more than we need.
         #       key the query on location, material, and norm too
-        query = HitEfficiency.select_version(self.version).exclude('spectra')
+        query = HitEfficiency.select_version(self.version)
         newkeys = set(keys) - set(self._by_key.keys())
         newkeyparts = list(zip(*newkeys))
         if newkeys:

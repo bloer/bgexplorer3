@@ -195,10 +195,6 @@ def flash_import_report(report) -> None:
 
 
 class CollectionViews(flask.Blueprint):
-    # large fields that are left out of queries unless an endpoint asks for
-    # them with `loads`
-    DEFERRED_FIELDS = ('attachments__data', 'spectra')
-
     # fields to load for the overview table — only what the template renders
     # (defined once here; new model fields are excluded automatically)
     OVERVIEW_FIELDS = {
@@ -213,34 +209,15 @@ class CollectionViews(flask.Blueprint):
         self.doc_cls = doc_cls
         self.clsname = doc_cls.__name__.lower()
         self.has_attachments = hasattr(self.doc_cls, 'attachments')
-        self.deferred_fields = [f for f in self.DEFERRED_FIELDS
-                                if f.split('__')[0] in doc_cls._fields]
-        # endpoint name: deferred fields it needs
-        self._endpoint_fields = {}
         super().__init__(f'{self.clsname}', __name__, **kwargs)
         self.doc_cls.objects.__class__.get_or_404 = get_or_404
         self._setup_processing()
         self._create_endpoints()
 
-    def loads(self, *fields):
-        """ Decorator: the endpoint needs the given DEFERRED_FIELDS. Apply it
-        below the route decorator.
-        """
-        def decorator(func):
-            self._endpoint_fields[f'{self.name}.{func.__name__}'] = set(fields)
-            return func
-        return decorator
-
     @property
     def queryset(self):
-        """ The active version, without the deferred fields that the
-        current endpoint doesn't need
-        """
-        qs = self.doc_cls.select_version(flask.g.active_version)
-        needed = self._endpoint_fields.get(flask.request.endpoint, ())
-        if skip := [f for f in self.deferred_fields if f not in needed]:
-            qs = qs.exclude(*skip)
-        return qs
+        """ The active version, with the class's default fields """
+        return self.doc_cls.select_version(flask.g.active_version)
 
     def new_document(self, type_: str = None):
         """ A new, unsaved document in the active version. `type_` selects
@@ -348,8 +325,8 @@ class CollectionViews(flask.Blueprint):
             return flask.jsonify(data=table_rows(html))
 
         @self.get('/api/<objid>')
-        @self.loads(*self.deferred_fields)
         def get_json():
+            flask.g.object.reload()
             return flask.Response(flask.g.object.to_json(),
                                   mimetype='application/json')
 
@@ -519,13 +496,12 @@ class CollectionViews(flask.Blueprint):
             return flask.jsonify(deleted=len(ids))
 
         @self.post('/bulk/clone')
-        @self.loads(*self.deferred_fields)
         def bulk_clone():
             check_writable(flask.g.active_version)
             ids = flask.request.json.get('ids', [])
             for objid in ids:
                 try:
-                    obj = self.queryset.get_or_404(objid)
+                    obj = self.queryset.all_fields().get_or_404(objid)
                     copy = obj.clone()
                     if hasattr(copy, 'name'):
                         copy.name = f"{obj.name} (copy)"
@@ -901,8 +877,8 @@ class CollectionViews(flask.Blueprint):
         errors = (KeyError, ValueError, me.ValidationError, PintError)
 
         @self.get('/<objid>/spectra.json')
-        @self.loads('spectra')
         def spectra_json():
+            flask.g.object.reload()
             return flask.jsonify({
                 name: histogram_json(hist)
                 for name, hist in flask.g.object.spectra.items()
@@ -918,9 +894,9 @@ class CollectionViews(flask.Blueprint):
                                                 _anchor='spectra'))
 
         @self.post('/<objid>/spectra/import')
-        @self.loads('spectra')
         def import_spectrum():
             check_writable(flask.g.active_version)
+            flask.g.object.reload()
             form = flask.request.form
             upload = flask.request.files.get('file')
             name = form.get('name', '').strip()
@@ -938,9 +914,9 @@ class CollectionViews(flask.Blueprint):
             return done(f"Imported spectrum '{name}'")
 
         @self.post('/<objid>/spectra/rename')
-        @self.loads('spectra')
         def rename_spectrum():
             check_writable(flask.g.active_version)
+            flask.g.object.reload()
             form = flask.request.form
             try:
                 flask.g.object.rename_spectrum(form.get('name', ''),
@@ -951,9 +927,9 @@ class CollectionViews(flask.Blueprint):
                         f"'{form['newname'].strip()}'")
 
         @self.post('/<objid>/spectra/delete')
-        @self.loads('spectra')
         def delete_spectrum():
             check_writable(flask.g.active_version)
+            flask.g.object.reload()
             name = flask.request.form.get('name', '')
             try:
                 flask.g.object.remove_spectrum(name)

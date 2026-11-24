@@ -1,4 +1,5 @@
-from mongoengine import (EmbeddedDocument, EmbeddedDocumentListField)
+from mongoengine import (EmbeddedDocument, EmbeddedDocumentListField,
+                         queryset_manager)
 from mongoengine.fields import (BaseField, StringField, BinaryField, IntField,
                                 DictField, ObjectIdField, MapField)
 import bson
@@ -43,6 +44,26 @@ class InlineAttachment(EmbeddedDocument):
 
 def AttachmentsField(**kwargs):
     return EmbeddedDocumentListField(InlineAttachment, **kwargs)
+
+
+class HasAttachments:
+    """ Mixin for versioned documents that carry attachments: declares the
+    `attachments` field and makes the default queryset leave out the (large)
+    attachment data. Load it with `.all_fields()`.
+
+    WARNING: MongoEngine managers do not chain. A class that uses this mixin
+    AND wants another default exclude must define its own `objects` that
+    excludes both; a manager on the class replaces this one silently. The
+    expected-exclusions test in tests/test_field_defaults.py covers every
+    versioned class, so update its table when you do.
+
+    List it before `VersionedDocument` in the bases.
+    """
+    attachments = AttachmentsField()
+
+    @queryset_manager
+    def objects(cls, qs):
+        return qs.exclude('attachments__data')
 
 
 def compress(doc: dict) -> dict:

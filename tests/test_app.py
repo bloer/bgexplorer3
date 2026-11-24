@@ -181,18 +181,21 @@ class TestAppSmall(AppSmokeTest, unittest.TestCase):
             return flask.g.object.is_loaded(field)
 
     def test4_deferred_fields(self):
-        """ Large fields are only loaded by endpoints that need them """
+        """ Large fields are left out of the default queries, so pages that
+        don't need them don't load them, and endpoints that do reload them
+        """
         hiteff = HitEfficiency.select_version(self.version).get(source='Th232')
         c1 = Component.select_version(self.version).get(name='c1')
         self.assertFalse(self.loaded('hitefficiency.view', hiteff, 'spectra'))
-        self.assertTrue(self.loaded('hitefficiency.get_json', hiteff,
-                                    'spectra'))
         self.assertFalse(self.loaded('component.view', c1, 'attachments'))
-        self.assertTrue(self.loaded('component.get_json', c1, 'attachments'))
         with self.app.test_request_context():
             flask.g.active_version = self.version
-            url = flask.url_for('hitefficiency.get_json', object=hiteff)
-        self.assertIn('s1', self.client.get(url).get_json()['spectra'])
+            hiteff_url = flask.url_for('hitefficiency.get_json', object=hiteff)
+            c1_url = flask.url_for('component.get_json', object=c1)
+        self.assertIn('s1', self.client.get(hiteff_url).get_json()['spectra'])
+        # populate() attached b'hello'
+        self.assertIn('aGVsbG8=',
+                      self.client.get(c1_url).get_data(as_text=True))
 
     def relativeto_url(self, endpoint, obj, **values):
         with self.app.test_request_context():

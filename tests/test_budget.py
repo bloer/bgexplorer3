@@ -458,7 +458,7 @@ class TestDashboard(AppTestCase):
         table of all of them, and is for that spectrum only
         """
         from bgexplorer.models.budget import terms as budget_terms
-        for hiteff in HitEfficiency.select_version('main'):
+        for hiteff in HitEfficiency.select_version('main').all_fields():
             for name, scale in (('s1', 1), ('s2', 2)):
                 # c3 has no s2
                 if name == 's2' and hiteff.location == 'c3':
