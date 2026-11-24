@@ -354,10 +354,12 @@ def fields_query(qs, fields):
     """ `qs` loading only `fields` (the names a client asked for) and the
     `original_id` that ids come from; `qs` itself if `fields` is None. The
     `.all_fields()` first matters: under a default exclude a bare
-    `.only('spectra')` silently loads nothing for `spectra` """
+    `.only('spectra')` silently loads nothing for `spectra`. The
+    `version_tags` are loaded too: a document is given its active version
+    when loaded, which fails for any version but the default without them """
     if fields is None:
         return qs
-    names = (set(fields) - {'id', 'type'}) | {'original_id'}
+    names = (set(fields) - {'id', 'type'}) | {'original_id', 'version_tags'}
     return qs.all_fields().only(*sorted(names))
 
 

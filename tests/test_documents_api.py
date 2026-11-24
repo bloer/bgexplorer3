@@ -599,6 +599,14 @@ class TestFieldsQuery(DocCase):
         self.assertEqual(str(c.original_id), self.pid(self.comp))
         self.assertTrue(documents_api.left_out(c, 'mass'))
 
+    def test_a_branch_loads_with_its_version_tags(self):
+        vc.create_version('b', 'main')
+        c = documents_api.fields_query(
+            Component.select_version('b'), {'name'}).get(
+                original_id=self.comp.original_id)
+        self.assertEqual(c.name, 'c1')
+        self.assertEqual(c.active_version, 'b')
+
     def test_a_subclass_field_can_be_asked_of_the_base(self):
         a = documents_api.fields_query(
             Component.select_version('main'), {'children'}).get(
@@ -763,6 +771,17 @@ class TestList(DocCase):
         row = next(r for r in rows if r['name'] == 'c1')
         self.assertEqual(row['id'], self.pid(self.comp))
         self.assertNotIn(str(copy.id), json.dumps(rows))
+
+    def test_fields_in_a_branch(self):
+        """ a document loaded under a version other than the default needs
+        its version_tags, which `fields` must not leave out """
+        self.diverge(self.comp)
+        response = self.client.get(self.url('component', version='b'),
+                                   query_string={'fields': 'name'})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        rows = response.get_json()['items']
+        self.assertEqual(sorted(r['name'] for r in rows), ['a1', 'c1'])
+        self.assertTrue(all(sorted(r) == ['id', 'name'] for r in rows))
 
 
 class TestRead(DocCase):

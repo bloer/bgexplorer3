@@ -566,9 +566,11 @@ class TestTablesInBrowser(BrowserTestCase):
         # sorting by mass is by value, in kg
         # (DataTables keeps an invisible copy of the headings for sizing)
         page.locator('th:visible', has_text='Mass').first.click()
+        # c2 (1 kg) comes first once the table is sorted
         page.wait_for_function(
-            """() => { const rows = document.querySelectorAll(
-                '#dtable tbody tr'); return rows.length > 0; }""")
+            """() => { const link = document.querySelector(
+                '#dtable tbody td:nth-child(2) a');
+                return link && link.textContent === 'c2'; }""")
         masses = [units(text).to('kg').m for text in page.locator(
             '#dtable tbody td:nth-child(6)').all_inner_texts()]
         self.assertEqual(masses, sorted(masses))

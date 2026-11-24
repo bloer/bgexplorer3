@@ -424,6 +424,16 @@ class TestCollectionTabledata(TableFixture):
         data = self.tabledata(collection, 'name', **query)
         return [r['cells']['name']['text'] for r in data['data']]
 
+    def test_a_version_other_than_main(self):
+        """ documents loaded under a branch need their version tags """
+        vc.create_version('b', 'main')
+        response = self.get('/component/tabledata', version='b', fields='name')
+        self.assertEqual(response.status_code, 200,
+                         response.get_data(as_text=True))
+        self.assertEqual(response.get_json()['version'], 'b')
+        self.assertIn('c1', [r['cells']['name']['text']
+                             for r in response.get_json()['data']])
+
     def test_component(self):
         paths = ['name', 'description', 'material', 'mass',
                  'purchaseinfo.vendor', 'purchaseinfo.partnum',

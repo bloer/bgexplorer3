@@ -132,8 +132,8 @@ def register(api):
     @api.get('/versions/<active_version>/<collection>/tabledata')
     @api_errors
     def collection_tabledata(collection):
-        cls = collection_class(collection)
-        _, version = resolve(collection)       # a 404 for an unknown version
+        collection_class(collection)           # a 404 if it has no tables
+        cls, version = resolve(collection)     # a 404 for an unknown version
         fmt = requested_format()
         paths, resolved = parse_fields(cls, flask.request.args.get('fields'))
         name = flask.request.args.get('type')
@@ -171,9 +171,7 @@ def register(api):
         docs = docs.skip(start)
         if length:
             docs = docs.limit(length)
-        # version_tags too: loading a document under a version other than
-        # the default needs them to set its active version
-        docs = fields_query(docs, ['original_id', 'version_tags', *paths])
+        docs = fields_query(docs, paths)
         return flask.jsonify({
             'version': version, 'format': fmt, 'draw': draw,
             'recordsTotal': total, 'recordsFiltered': filtered,
