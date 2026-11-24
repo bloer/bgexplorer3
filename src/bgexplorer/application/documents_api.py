@@ -17,7 +17,8 @@ from ..models.fields import (HistogramField, QuantityField, get_fromstr,
                              utostr)
 from ..models.sourceterm import SourceTerm
 from ..versioning.verdoc import derived_fields
-from .api import APIError, get_json_object, get_version_record, parse_field
+from .api import (APIError, check_editable, get_json_object,
+                  get_version_record, parse_field, submit_for_api)
 from .documents import DOCUMENT_CLASSES, subclass_named
 from .etag import add_validators, check_preconditions
 
@@ -456,6 +457,43 @@ def document_response(doc, status: int = 200):
     return response if doc.VERSION_DERIVED else add_validators(response, doc)
 
 
+def writable(collection: str):
+    """ (class, version tag) for a request that changes documents: a 403 for
+    a tag, a 405 for the derived source terms """
+    cls, tag = resolve(collection)
+    if cls.VERSION_DERIVED:
+        raise APIError(f"{collection} documents are derived from the "
+                       "components and can't be changed one by one", 405,
+                       headers={'Allow': 'GET, HEAD, OPTIONS'})
+    check_editable(tag)
+    return cls, tag
+
+
+def created(collection, cls, tag, objid):
+    doc = fetch_document(cls, tag, objid, whole=True)
+    response = document_response(doc, 201)
+    response.headers['Location'] = flask.url_for(
+        'api.get_document', active_version=tag, collection=collection,
+        objid=objid)
+    return response
+
+
+def change(collection, objid, mode):
+    """ A PATCH or PUT: check the preconditions against the current document
+    now (a fast 412 that carries the current ETag), then submit the job, which
+    checks them again when it runs """
+    cls, tag = writable(collection)
+    body = get_json_object()
+    doc = fetch_document(cls, tag, objid, whole=True)
+    check_preconditions(doc, flask.request)
+    job, early = submit_for_api('save_json', {
+        'cls': cls.__name__, 'version': tag, 'mode': mode, 'objid': objid,
+        'type': None, 'body': body,
+        'if_match': flask.request.headers.get('If-Match')}, tag)
+    return early or document_response(
+        fetch_document(cls, tag, objid, whole=True))
+
+
 def add_document_routes(api):
     """ Add the routes of the documents to the API blueprint `api`. Call
     before the blueprint is registered, and after the `objid` converter is """
@@ -489,3 +527,29 @@ def add_document_routes(api):
         if not cls.VERSION_DERIVED:
             check_preconditions(doc, flask.request)
         return document_response(doc)
+
+    @api.post(base)
+    def create_document(collection):
+        cls, tag = writable(collection)
+        body = get_json_object()
+        if 'id' in body:
+            raise APIError("A new document gets its id from the server",
+                           fields={'id': "not allowed when creating"})
+        typename = body.pop('type', None)
+        if typename is not None and not isinstance(typename, str):
+            raise APIError("type must be a string",
+                           fields={'type': "must be a string"})
+        resolve_type(cls, typename)
+        job, early = submit_for_api('save_json', {
+            'cls': cls.__name__, 'version': tag, 'mode': 'create',
+            'objid': None, 'type': typename, 'body': body,
+            'if_match': None}, tag)
+        return early or created(collection, cls, tag, job.result['id'])
+
+    @api.patch(one)
+    def patch_document(collection, objid):
+        return change(collection, objid, 'patch')
+
+    @api.put(one)
+    def put_document(collection, objid):
+        return change(collection, objid, 'put')

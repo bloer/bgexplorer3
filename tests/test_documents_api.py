@@ -3,6 +3,7 @@ import datetime
 import json
 import unittest
 import uuid
+from unittest import mock
 import mongoengine
 import numpy as np
 from bson import ObjectId
@@ -861,3 +862,215 @@ class TestRouting(DocCase):
             with self.subTest(segment=segment):
                 self.assertError(self.client.get(
                     self.url('component', segment)), 404)
+
+
+class TestCreate(DocCase):
+    def post(self, collection, body, **kw):
+        return self.client.post(self.url(collection), json=body, **kw)
+
+    def test_creates_an_assembly_through_the_component_collection(self):
+        r = self.post('component', {'type': 'assembly', 'name': 'a2'})
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual((body['type'], body['name']), ('assembly', 'a2'))
+        self.assertTrue(r.headers['Location'].endswith(
+            f"/versions/main/component/{body['id']}"))
+        self.assertTrue(r.headers['ETag'].startswith('W/"'))
+        self.assertEqual(Assembly.select_version('main').get(
+            original_id=ObjectId(body['id'])).name, 'a2')
+
+    def test_creates_a_component_and_a_hit_efficiency(self):
+        r = self.post('component', {'name': 'c9', 'mass': '3 kg'})
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['type'], 'component')
+        r = self.post('hiteff',
+                      {'source': 'Th232', 'location': 'c9',
+                       'scalars': {'v1': '0.3 dru/mBq'}})
+        self.assertEqual(r.status_code, 201, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['scalars_keys'], ['v1'])
+
+    def test_a_missing_required_field_is_400_with_the_field(self):
+        self.assertError(self.post('hiteff', {}), 400, 'source')
+        self.assertError(self.post('component', {'mass': '1 kg'}), 400,
+                         'name')
+        self.assertEqual(Component.select_version('main').count(), 2)
+
+    def test_the_client_does_not_choose_the_id(self):
+        self.assertError(self.post('component', {
+            'id': str(ObjectId()), 'name': 'x', 'mass': '1 kg'}), 400, 'id')
+        self.assertEqual(Component.select_version('main').count(), 2)
+
+    def test_the_type_must_belong_to_the_collection(self):
+        self.assertError(self.post('component', {
+            'type': 'hitefficiency', 'name': 'x'}), 400, 'type')
+        self.assertError(self.post('component', {
+            'type': 3, 'name': 'x'}), 400, 'type')
+
+    def test_a_tag_is_403_and_a_source_term_collection_405(self):
+        vc.create_tag('v1', 'main')
+        r = self.client.post(self.url('component', version='v1'),
+                             json={'name': 'x', 'mass': '1 kg'})
+        self.assertError(r, 403)
+        r = self.post('sourceterm', {})
+        self.assertError(r, 405)
+        self.assertEqual(r.headers['Allow'], 'GET, HEAD, OPTIONS')
+
+    def test_a_body_that_is_not_json_is_415_and_not_an_object_400(self):
+        r = self.client.post(self.url('component'), data='name=x')
+        self.assertEqual(r.status_code, 415)
+        self.assertError(self.client.post(
+            self.url('component'), json=['name']), 400)
+
+
+class TestPatch(DocCase):
+    def patch(self, body, doc=None, **kw):
+        doc = doc or self.comp
+        return self.client.patch(self.url('component', self.pid(doc)),
+                                 json=body, **kw)
+
+    def test_a_patch_changes_only_what_it_names(self):
+        got = self.client.get(self.url('component', self.pid(self.comp)))
+        before, etag_before = got.get_json(), got.headers['ETag']
+        r = self.patch({'comment': 'hi'})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual((body['comment'], body['name']), ('hi', 'c1'))
+        self.assertEqual(body['revision'], before['revision'] + 1)
+        self.assertNotEqual(r.headers['ETag'], etag_before)
+        self.assertEqual(self.fresh(self.comp).comment, 'hi')
+
+    def test_a_patch_that_changes_nothing_does_not_save(self):
+        url = self.url('component', self.pid(self.comp))
+        got = self.client.get(url)
+        r = self.client.patch(url, json=got.get_json())
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.headers['ETag'], got.headers['ETag'])
+        self.assertEqual(r.get_json()['revision'],
+                         got.get_json()['revision'])
+        self.assertEqual(self.fresh(self.comp).revision,
+                         got.get_json()['revision'])
+        r = self.patch({'name': 'c1'})
+        self.assertEqual(r.headers['ETag'], got.headers['ETag'])
+
+    def test_a_quantity_is_patched_by_its_str(self):
+        r = self.patch({'mass': {'str': '3 kg', 'value': 99, 'units': 'g'}})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual((r.get_json()['mass']['value'],
+                          r.get_json()['mass']['str']), (3.0, '3 kg'))
+
+    def test_value_units_and_display_alone_change_nothing(self):
+        got = self.client.get(self.url('component', self.pid(self.comp)))
+        r = self.patch({'mass': {'value': 99, 'units': 'g'}})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.headers['ETag'], got.headers['ETag'])
+
+    def test_null_removes_a_field(self):
+        self.patch({'comment': 'hi'})
+        r = self.patch({'comment': None})
+        self.assertEqual(r.status_code, 200)
+        self.assertNotIn('comment', r.get_json())
+        self.assertFalse(self.fresh(self.comp).comment)
+
+    def test_a_patch_in_a_branch_forks_the_document_and_keeps_its_id(self):
+        vc.create_version('b', 'main')
+        r = self.client.patch(self.url('component', self.pid(self.comp),
+                                       version='b'), json={'comment': 'b'})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['id'], self.pid(self.comp))
+        self.assertEqual(self.fresh(self.comp, 'b').comment, 'b')
+        self.assertFalse(self.fresh(self.comp, 'main').comment)
+
+    def test_validation_errors_are_400_with_fields(self):
+        self.assertError(self.patch({'mass': 'garbage'}), 400, 'mass')
+        self.assertError(self.patch({'bogus': 1}), 400, 'bogus')
+        self.assertError(self.patch({'revision': 99}), 400, 'revision')
+        self.assertError(self.patch({'name': None}), 400, 'name')
+        self.assertEqual(self.fresh(self.comp).name, 'c1')
+
+    def test_if_match_with_a_stale_etag_is_412_with_the_current_etag(self):
+        url = self.url('component', self.pid(self.comp))
+        stale = self.client.get(url).headers['ETag']
+        self.patch({'comment': 'one'})
+        current = self.client.get(url).headers['ETag']
+        r = self.patch({'comment': 'two'}, headers={'If-Match': stale})
+        self.assertError(r, 412)
+        self.assertEqual(r.headers['ETag'], current)
+        self.assertEqual(self.fresh(self.comp).comment, 'one')
+        r = self.patch({'comment': 'two'}, headers={'If-Match': current})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.fresh(self.comp).comment, 'two')
+
+    def test_without_if_match_a_patch_is_accepted(self):
+        r = self.patch({'comment': 'free'})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.fresh(self.comp).comment, 'free')
+
+    def test_if_match_is_checked_again_inside_the_job(self):
+        before = self.fresh(self.comp).revision
+        with mock.patch.object(documents_api, 'check_preconditions',
+                               side_effect=[None, APIError("changed", 412)]):
+            r = self.patch({'comment': 'late'},
+                           headers={'If-Match': 'W/"anything"'})
+        self.assertError(r, 412)
+        self.assertEqual(self.fresh(self.comp).revision, before)
+
+    def test_unknown_documents_are_404_and_tags_403(self):
+        self.assertError(self.client.patch(self.url(
+            'component', str(ObjectId())), json={'comment': 'x'}), 404)
+        vc.create_tag('v1', 'main')
+        r = self.client.patch(self.url('component', self.pid(self.comp),
+                                       version='v1'), json={'comment': 'x'})
+        self.assertError(r, 403)
+
+    def test_a_source_term_cannot_be_patched(self):
+        term = SourceTerm.select_version('main').first()
+        r = self.client.patch(self.url('sourceterm', str(term.original_id)),
+                              json={'name': 'x'})
+        self.assertError(r, 405)
+
+    def test_attachments_survive_a_patch(self):
+        c = Component(name='f', mass='1 kg', attachments=[InlineAttachment(
+            filename='a.txt', data=b'\x00binary\xff')]).save()
+        r = self.patch({'comment': 'x'}, doc=c)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.whole(c).attachments[0].data, b'\x00binary\xff')
+
+    def test_a_hit_efficiency_scalar_is_merged(self):
+        r = self.client.patch(
+            self.url('hiteff', self.pid(self.hiteff)),
+            json={'scalars': {'v2': '0.2 dru/mBq'}})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['scalars_keys'], ['v1', 'v2'])
+
+
+class TestPut(DocCase):
+    def put(self, body, doc=None, **kw):
+        doc = doc or self.comp
+        return self.client.put(self.url('component', self.pid(doc)),
+                               json=body, **kw)
+
+    def test_put_resets_what_the_body_leaves_out(self):
+        c = self.whole(self.comp)
+        c.comment = 'bye'
+        c.save()
+        r = self.put({'name': 'c1', 'mass': '2 kg'})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertNotIn('comment', r.get_json())
+        self.assertFalse(self.fresh(self.comp).comment)
+
+    def test_the_body_of_a_get_is_a_valid_put(self):
+        url = self.url('component', self.pid(self.comp))
+        got = self.client.get(url)
+        r = self.client.put(url, json=got.get_json())
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.headers['ETag'], got.headers['ETag'])
+
+    def test_a_put_without_the_required_fields_is_400_and_changes_nothing(
+            self):
+        self.assertError(self.put({'comment': 'x'}), 400, 'name')
+        self.assertEqual(self.fresh(self.comp).name, 'c1')
+
+    def test_a_source_term_cannot_be_replaced(self):
+        term = SourceTerm.select_version('main').first()
+        self.assertError(self.client.put(
+            self.url('sourceterm', str(term.original_id)), json={}), 405)

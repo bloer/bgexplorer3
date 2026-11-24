@@ -28,8 +28,10 @@ from ..versioning import archive
 from ..versioning import control as vc
 from ..versioning.record import get_record
 from ..versioning.verdoc import check_writable, VersionLockedError
-from .api import APIError, update_settings, plan_to_json
+from .api import APIError, update_settings, plan_to_json, validation_fields
 from .documents import DOCUMENT_CLASSES, load_document, subclass_named
+from .documents_api import (apply_body, fetch_document, require_current,
+                            resolve_type)
 from .forms import update_object, list_snapshot, edited_rows
 from .jobs import build_url, export_path, remove_upload
 from .spectrum_files import parse_spectrum
@@ -615,6 +617,33 @@ def save_settings(params):
     record.save()
     return {'messages': [['Settings saved', 'success']],
             'redirect': build_url('overview', active_version=tag)}
+
+
+@jobs.job_kind('save_json', label='Saving a document', **EDIT)
+@reported
+def save_json(params):
+    """ `params`: cls, version, mode ('create', 'patch' or 'put'), objid (not
+    for create), type (create only; a subclass name or None), body (the JSON
+    object), if_match (the `If-Match` header or None). A document that the
+    body leaves as it is is not saved, because a save is a new revision """
+    version = params['version']
+    cls = DOCUMENT_CLASSES[params['cls']]
+    check_writable(version)
+    jobs.progress(0, stage='saving')
+    if params['mode'] == 'create':
+        doc = resolve_type(cls, params.get('type'))(version_tag=version)
+    else:
+        doc = fetch_document(cls, version, params['objid'], whole=True)
+        require_current(doc, params.get('if_match'))
+    changed = apply_body(doc, params['body'],
+                         replace=params['mode'] != 'patch')
+    if params['mode'] == 'create' or changed:
+        try:
+            doc.save()
+        except ValidationError as e:
+            raise Reported("Invalid document", 400,
+                           validation_fields(e)) from e
+    return {'id': str(doc.original_id), 'changed': changed}
 
 
 @jobs.job_kind('update_version', label='Updating a version', **EDIT)
