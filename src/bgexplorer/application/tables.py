@@ -22,6 +22,10 @@ TABLE_COLLECTIONS = ('component', 'emission', 'hiteff', 'activation')
 VIEW_ENDPOINTS = {'component': 'component', 'emission': 'emissionspec',
                   'hiteff': 'hitefficiency', 'activation': 'activatedmaterial'}
 
+# endpoint (blueprint name) -> collection: what a reference field's `endpoint=` shows
+ENDPOINT_COLLECTIONS = {endpoint: collection
+                        for collection, endpoint in VIEW_ENDPOINTS.items()}
+
 
 def collection_of(doc_or_cls):
     """ ``'component'`` for a Component or Assembly, ``'emission'`` for any

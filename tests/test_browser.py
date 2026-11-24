@@ -614,6 +614,29 @@ class TestTablesInBrowser(BrowserTestCase):
         self.assertEqual(page.locator('#bulk-count').inner_text().strip(),
                          '1 selected')
 
+    def test_reference_picker_table(self):
+        cu = ActivatedMaterial(name='Cu', material='copper').save()
+        page = self.open(self.url('emissionspec.edit',
+                                  type='cosmogenicactivation'))
+        page.click('button.referenceSelector')
+        link = '#selectReferenceModalBody tbody td a'
+        page.wait_for_selector(link)
+        self.assertEqual(page.locator(link).all_inner_texts(), ['Cu'])
+        page.click(link)
+        page.wait_for_selector('#selectReferenceModal', state='hidden')
+        self.assertEqual(page.input_value('#material input'),
+                         str(cu.original_id))
+
+    def test_reference_picker_error(self):
+        page = self.open(self.url('emissionspec.edit',
+                                  type='cosmogenicactivation'))
+        page.evaluate("document.querySelector('button.referenceSelector')"
+                      ".dataset.url = '/api/v1/versions/main/nonsense/tabledata'")
+        page.click('button.referenceSelector')
+        page.wait_for_selector('#selectReferenceModalBody:has-text("Could not load")')
+        # the console reports the failed request
+        self.errors[:] = [e for e in self.errors if '(NOT FOUND)' not in e]
+
 
 class TestEmissionSpecEditor(BrowserTestCase):
     def setUp(self):

@@ -128,8 +128,9 @@ class TestCosmogenicActivationPages(AppTestCase):
         html = self.html(self.client.get(url))
         # the material is chosen with a reference picker
         self.assertIn('id="material"', html)
-        self.assertIn(self.url('activatedmaterial.overview', 'b',
-                               embedded=1), html)
+        self.assertIn('data-collection="activation" '
+                      'data-url="/api/v1/versions/b/activation/tabledata"',
+                      html)
         form = mainform(html)
         self.assertEqual(form['category'], 'activation')
         self.assertEqual(form['multiplier'], 'mass')
@@ -173,13 +174,6 @@ class TestCosmogenicActivationPages(AppTestCase):
         main = self.get(CosmogenicActivation, 'Cu nominal', 'main')
         self.assertAlmostEqual(
             main.sources[0].rate.to('Bq/kg').m.nominal_value, before)
-
-    def test_embedded_overview(self):
-        html = self.html(self.client.get(
-            self.url('activatedmaterial.overview', 'b', embedded=1)))
-        self.assertNotIn('<nav', html)
-        self.assertIn('class="table', html)
-        self.assertIn(f'data-original_id="{self.cu.original_id}"', html)
 
     def test_delete(self):
         html = self.html(self.client.get(

@@ -1,6 +1,5 @@
 {% extends "versionbase.html" %}
 {% import "datatable.html" as datatable %}
-{%- import "overview_rows.html" as rows with context -%}
 {%- import "overview_heads.html" as heads with context -%}
 
 {% block pageheader %}
@@ -14,7 +13,7 @@
 {% endblock %}
 
 {% block pagecontent %}
-{{ datatable.overview('hiteff', heads.hiteff(), rows.hitefficiency(data)) }}
+{{ datatable.overview('hiteff', heads.hiteff()) }}
 {% endblock %}
 
 {% block pagestyle %}

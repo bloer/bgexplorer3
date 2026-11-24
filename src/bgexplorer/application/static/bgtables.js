@@ -437,9 +437,48 @@ var bgtables = window.bgtables || (function(){
         return dt;
     }
 
+    /* The table of a collection as a plain, unattached table for the
+     * reference picker: its headings are the `<th>` of the page's
+     * `<template id="pickerheads-<collection>">`, its rows come from the
+     * collection's table endpoint `url`, drawn with the renderers (so a cell
+     * is text, never markup). Each row carries its id as `data-original_id`
+     * and each cell its sort key as `data-order`. The caller attaches the
+     * table and makes it a DataTable. Rejects with the API's message. */
+    function pickerTable(collection, url){
+        const heads = document.getElementById('pickerheads-' + collection);
+        if(!heads)
+            return Promise.reject(new Error(`no headings for ${collection}`));
+        const table = heads.content.querySelector('table').cloneNode(true);
+        table.className = 'table table-hover table-sm nowrap';
+        const specs = headerSpecs(table);
+        // DataTables reads `data-render`, `data-sort`.. of a heading as options
+        // of its column; they are only for the specs above
+        for(const th of table.tHead.rows[0].cells)
+            for(const key of Object.keys(th.dataset))
+                delete th.dataset[key];
+        return fetchJson(url, {fields: tableFields(specs).join(','),
+                               format: 'plain'}).then(data => {
+            const body = table.appendChild(node('tbody'));
+            for(const row of data.data){
+                const tr = body.appendChild(node('tr'));
+                tr.dataset.original_id = row.id;
+                for(const spec of specs){
+                    const cell = renderers[spec.render](row, spec);
+                    const td = tr.appendChild(node('td'));
+                    styleCell(td, cell);
+                    if(cell.sort !== null && cell.sort !== undefined)
+                        td.dataset.order = cell.sort;
+                    td.appendChild(cellNode(cell));
+                }
+            }
+            return table;
+        });
+    }
+
     return {esc: esc, fetchJson: fetchJson, cellNode: cellNode,
             cellText: cellText, styleCell: styleCell, fill: fill,
             typeset: typeset, showContributions: showContributions,
             contributionsError: contributionsError,
-            dataTable: dataTable, state: state, renderers: renderers};
+            dataTable: dataTable, pickerTable: pickerTable,
+            state: state, renderers: renderers};
 })();

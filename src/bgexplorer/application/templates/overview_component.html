@@ -1,8 +1,5 @@
 {%- import "datatable.html" as datatable -%}
-{%- import "overview_rows.html" as rows with context -%}
 {%- import "overview_heads.html" as heads with context -%}
-{%- set embedded = request.args.embedded | default(false) -%}
-{%- if not embedded -%}
 {% extends "versionbase.html" %}
 
 {% block pagestyle %}
@@ -29,8 +26,7 @@
     {%- endif %}
 </div>
 {% endblock %}
-{%- endif -%}
 
 {% block pagecontent %}
-{{ datatable.overview('component', heads.component(), rows.component(data)) }}
+{{ datatable.overview('component', heads.component()) }}
 {% endblock %}

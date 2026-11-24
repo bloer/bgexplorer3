@@ -151,13 +151,7 @@
 </table>
 {% endmacro %}
 
-{#- an overview table of `collection`. In a reference picker (`embedded`) its
-    rows are in the page, otherwise they come from the collection's
-    `tabledata` endpoint -#}
-{% macro overview(collection, heads, rows) %}
-{%- if request.args.get('embedded') %}
-{%- call render(heads, bulk=true) %}{{ rows }}{% endcall %}
-{%- else %}
+{#- an overview table; its rows come from the collection's `tabledata` endpoint -#}
+{% macro overview(collection, heads) %}
 {%- call render(heads, bulk=true, ajax_url=collection_table_url(collection, owned=request.args.get('owned'))) %}{% endcall %}
-{%- endif %}
 {% endmacro %}

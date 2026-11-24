@@ -1,6 +1,7 @@
 """ Typed table cells and the table data endpoints """
 import datetime
 import json
+import pathlib
 import re
 import unittest
 from unittest import mock
@@ -833,3 +834,50 @@ class TestSourceTerms(TableFixture):
         again = self.client.get(path, query_string=query,
                                 headers={'If-None-Match': etag})
         self.assertEqual(again.status_code, 304)
+
+
+class TestReferencePicker(TableFixture):
+    def test_reference_endpoints_are_collections(self):
+        """ every `endpoint=` of a reference field is a collection with table
+        data, so every reference picker has data to show """
+        models = pathlib.Path(tables.__file__).parents[1] / 'models'
+        endpoints = set()
+        for path in models.rglob('*.py'):
+            endpoints |= set(re.findall(r"endpoint='(\w+)'", path.read_text()))
+        self.assertTrue(endpoints)
+        self.assertLessEqual(endpoints, set(tables.ENDPOINT_COLLECTIONS))
+
+    def test_edit_pages_carry_the_picker(self):
+        for url, collection in (
+                (self.url('emissionspec.edit', type='cosmogenicactivation'),
+                 'activation'),
+                (self.url('component.edit'), 'emission')):
+            with self.subTest(url=url):
+                html = self.html(self.client.get(url))
+                self.assertIn(
+                    f'data-collection="{collection}" '
+                    f'data-url="{API}/versions/main/{collection}/tabledata"',
+                    html)
+                for name in tables.TABLE_COLLECTIONS:
+                    self.assertIn(f'<template id="pickerheads-{name}">', html)
+
+    def test_picker_headings_are_valid_fields(self):
+        html = self.html(self.client.get(self.url('component.edit')))
+        for collection in tables.TABLE_COLLECTIONS:
+            with self.subTest(collection):
+                segment = re.search(
+                    rf'<template id="pickerheads-{collection}">(.*?)</template>',
+                    html, re.DOTALL).group(1)
+                paths = header_fields(segment)
+                self.assertTrue(paths)
+                self.assertEqual(self.get(f'/{collection}/tabledata',
+                                          fields=','.join(paths)).status_code,
+                                 200)
+
+    def test_overview_pages_ignore_embedded(self):
+        for endpoint in tables.VIEW_ENDPOINTS.values():
+            with self.subTest(endpoint):
+                html = self.html(self.client.get(
+                    self.url(f'{endpoint}.overview', embedded=1)))
+                self.assertIn('data-ajax-url="', html)
+                self.assertNotIn('<tr class=', html)

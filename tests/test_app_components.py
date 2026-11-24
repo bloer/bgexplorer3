@@ -212,8 +212,8 @@ class TestComponentPages(AppTestCase):
                     400)
 
     def test_overview_data(self):
-        """ the overview tables load their rows as json, except in the
-        reference picker
+        """ the overview tables load their rows from the collection's table
+        endpoint
         """
         # imported here: tests.test_table_data imports this module
         from tests.test_table_data import header_fields
@@ -240,9 +240,6 @@ class TestComponentPages(AppTestCase):
                 self.assertTrue(any(
                     name in [cell['text'] for cell in row['cells'].values()]
                     for row in rows))
-                picker = self.html(self.client.get(url + '?embedded=1'))
-                self.assertIn('<tr class=', picker)
-                self.assertNotIn('data-ajax-url="', picker)
         # the sort value of a mass is in kg, of a rate in base units
         mass = self.client.get('/api/v1/versions/main/component/tabledata',
                                query_string={'fields': 'name,mass'})
@@ -404,8 +401,6 @@ class TestComponentPages(AppTestCase):
                 'fields': 'name', **query}).get_json()
             return [row['cells']['name']['text'] for row in data['data']]
         self.assertNotIn('c1 own', listed())
-        self.assertNotIn('>c1 own</a>', self.html(self.client.get(
-            self.url('emissionspec.overview', 'b', embedded=1))))
         self.assertIn('c1 own', listed(owned=1))
 
         # editing the component keeps them, and marks them

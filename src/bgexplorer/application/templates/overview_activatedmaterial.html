@@ -1,8 +1,5 @@
 {%- import "datatable.html" as datatable -%}
-{%- import "overview_rows.html" as rows with context -%}
 {%- import "overview_heads.html" as heads with context -%}
-{%- set embedded = request.args.embedded | default(false) -%}
-{%- if not embedded -%}
 {% extends "versionbase.html" %}
 
 {% block pageheader %}
@@ -22,8 +19,7 @@
 {{ super() }}
 {{ datatable.scripts() }}
 {% endblock %}
-{%- endif -%}
 
 {% block pagecontent %}
-{{ datatable.overview('activation', heads.activation(), rows.activatedmaterial(data)) }}
+{{ datatable.overview('activation', heads.activation()) }}
 {% endblock %}

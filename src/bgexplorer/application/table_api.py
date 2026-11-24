@@ -221,3 +221,8 @@ def register(api):
         return flask.url_for(
             'api.collection_tabledata', active_version=flask.g.active_version,
             collection=collection, **query)
+
+    @api.app_template_global()
+    def picker_collection(endpoint):
+        """ The collection a reference field's `endpoint=` lists """
+        return tables.ENDPOINT_COLLECTIONS[endpoint]

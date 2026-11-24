@@ -200,28 +200,11 @@ class CollectionViews(flask.Blueprint):
                         has_attachments=self.has_attachments)
 
     def _create_endpoints(self):
-        def overview_queryset():
-            data = self.queryset
-            # specs belonging to one component are only listed on request
-            if (self.clsname == 'emissionspec' and
-                    not flask.request.args.get('owned')):
-                data = data(owner=None)
-            if self.clsname == 'component':
-                # only what the overview table renders
-                data = data.only(
-                    'name', 'hierarchy_level', 'description', 'material',
-                    'mass', 'confidence_rating', 'purchaseinfo', 'modified',
-                    'original_id', 'version_tags')
-            return data
-
         @self.get('/')
         def overview():
-            # the table loads its rows from the collection's `tabledata`
-            # endpoint, unless it is embedded in a form's reference picker
-            return flask.render_template(
-                f'overview_{self.clsname}.html', cls=self.doc_cls,
-                data=overview_queryset()
-                if flask.request.args.get('embedded') else ())
+            # the table loads its rows from the collection's `tabledata` endpoint
+            return flask.render_template(f'overview_{self.clsname}.html',
+                                         cls=self.doc_cls)
 
         @self.get('/api/<objid>')
         def get_json():
