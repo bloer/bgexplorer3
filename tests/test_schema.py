@@ -1,12 +1,17 @@
 """ Tests of the schema version, migrations and index synchronisation """
+import datetime
+import threading
 import unittest
+from unittest import mock
 
 import mongoengine
 from mongoengine import Document, StringField
 
 from bgexplorer.models import schema
 from bgexplorer.models.schema import (
-    SchemaError, declared_indexes, ensure_schema, owned_classes)
+    BASELINE_VERSION, SCHEMA_VERSION, MigrationPendingError, SchemaError,
+    SchemaTooNewError, declared_indexes, ensure_schema, owned_classes,
+    require_current_schema)
 from tests.dbutil import check_test_db, connect_test_db
 
 
@@ -14,6 +19,10 @@ class _ScratchDoc(Document):
     """ Not part of bgexplorer, so its collection must be left alone """
     name = StringField()
     meta = {'collection': 'scratch_doc', 'indexes': ['name']}
+
+
+def _info(db):
+    return db['version_info'].find_one({'_id': 'schema'})
 
 
 class SchemaTestCase(unittest.TestCase):
@@ -29,6 +38,7 @@ class SchemaTestCase(unittest.TestCase):
         self.addCleanup(mongoengine.disconnect)
         self.db = mongoengine.get_db()
         self.db.client.drop_database(self.db.name)
+        self.calls = []
 
     def make_old_database(self):
         """ What a database from before `version_info` looks like: data, and
@@ -47,6 +57,30 @@ class SchemaTestCase(unittest.TestCase):
     def all_indexes(self):
         return {name: self.index_names(name)
                 for name in self.db.list_collection_names()}
+
+    def at_version(self, version, **extra):
+        self.db['version_info'].replace_one(
+            {'_id': 'schema'},
+            {'_id': 'schema', 'version': version, 'lock': None, **extra},
+            upsert=True)
+
+    def with_migrations(self, *from_versions):
+        """ Make the schema as many versions newer as there are migrations,
+        each one recording in `self.calls` that it ran and inserting a
+        document into the collection `migrated`
+        """
+        def make(v):
+            def run(db):
+                self.calls.append(v)
+                db['migrated'].insert_one({'from': v})
+            return run
+        for patch in (
+                mock.patch.dict(schema._migrations,
+                                {v: make(v) for v in from_versions}),
+                mock.patch.object(schema, 'SCHEMA_VERSION',
+                                  max(from_versions) + 1)):
+            patch.start()
+            self.addCleanup(patch.stop)
 
 
 class TestDeclaredIndexes(SchemaTestCase):
@@ -152,3 +186,180 @@ class TestEnsureSchema(SchemaTestCase):
         self.assertIn('version_record.version_tag_1', report.created)
         self.assertTrue(self.db['version_record'].index_information()
                         ['version_tag_1']['unique'])
+
+
+class TestSchemaVersion(SchemaTestCase):
+    def test_new_database_is_marked_current(self):
+        report = ensure_schema()
+        self.assertTrue(report.fresh)
+        self.assertIsNone(report.found)
+        self.assertEqual(report.version, SCHEMA_VERSION)
+        self.assertEqual(report.migrations, [])
+        self.assertEqual(_info(self.db)['version'], SCHEMA_VERSION)
+        self.assertIsNone(_info(self.db)['lock'])
+
+    def test_database_with_data_and_no_version_is_taken_as_the_baseline(self):
+        stale = self.make_old_database()
+        report = ensure_schema()
+        self.assertFalse(report.fresh)
+        self.assertIsNone(report.found)
+        self.assertTrue(report.changed)
+        self.assertTrue(any('baseline' in line for line in report.lines()))
+        self.assertEqual(_info(self.db)['version'], BASELINE_VERSION)
+        self.assertFalse(set(stale) & self.index_names('source_term'))
+
+    def test_second_run_changes_nothing(self):
+        self.make_old_database()
+        ensure_schema()
+        before = _info(self.db)
+        report = ensure_schema()
+        self.assertFalse(report.changed)
+        self.assertEqual(report.found, SCHEMA_VERSION)
+        self.assertEqual(report.lines(), [
+            f"Database schema version: {SCHEMA_VERSION}; "
+            f"this bgexplorer: {SCHEMA_VERSION}"])
+        self.assertEqual(_info(self.db), before)
+
+    def test_servers_starting_together_on_an_old_database(self):
+        stale = self.make_old_database()
+        errors = []
+
+        def run():
+            try:
+                ensure_schema()
+            except Exception as e:  # reported by the assertion below
+                errors.append(e)
+        threads = [threading.Thread(target=run) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(_info(self.db)['version'], BASELINE_VERSION)
+        self.assertFalse(set(stale) & self.index_names('source_term'))
+        self.assertIn('assemblyRoot_1', self.index_names('source_term'))
+
+
+class TestNewerDatabase(SchemaTestCase):
+    def setUp(self):
+        super().setUp()
+        self.make_old_database()
+        self.newer = {'_id': 'schema', 'version': SCHEMA_VERSION + 1,
+                      'lock': None}
+        self.db['version_info'].insert_one(dict(self.newer))
+
+    def test_is_refused_and_not_changed(self):
+        before = self.all_indexes()
+        with self.assertRaises(SchemaTooNewError) as caught:
+            ensure_schema()
+        message = str(caught.exception)
+        self.assertIn(str(SCHEMA_VERSION + 1), message)
+        self.assertIn(str(SCHEMA_VERSION), message)
+        self.assertEqual(caught.exception.found, SCHEMA_VERSION + 1)
+        self.assertEqual(_info(self.db), self.newer)
+        self.assertEqual(self.all_indexes(), before)
+
+
+class TestPendingMigration(SchemaTestCase):
+    """ The server never migrates; it refuses and says what to run """
+    def assert_refused_and_unchanged(self):
+        before = self.all_indexes()
+        info = _info(self.db)
+        with self.assertRaises(MigrationPendingError) as caught:
+            ensure_schema()
+        self.assertEqual(caught.exception.found, 1)
+        self.assertEqual(caught.exception.expected, 2)
+        self.assertIn('bgexplorer-schema upgrade', str(caught.exception))
+        self.assertIn('version 1', str(caught.exception))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(_info(self.db), info)
+        self.assertEqual(self.all_indexes(), before)
+        self.assertNotIn('migrated', self.db.list_collection_names())
+
+    def test_database_with_a_recorded_version_is_refused(self):
+        self.make_old_database()
+        self.at_version(1)
+        self.with_migrations(1)
+        self.assert_refused_and_unchanged()
+
+    def test_database_with_no_version_is_refused_and_not_stamped(self):
+        self.make_old_database()
+        self.with_migrations(1)
+        self.assert_refused_and_unchanged()
+        self.assertIsNone(_info(self.db))
+
+    def test_says_when_a_migration_is_running(self):
+        self.at_version(1, lock={'owner': 'other', 'at': schema._now()})
+        self.with_migrations(1)
+        with self.assertRaises(MigrationPendingError) as caught:
+            ensure_schema()
+        self.assertTrue(caught.exception.running)
+        self.assertIn('in progress', str(caught.exception))
+
+    def test_an_expired_lock_is_not_a_running_migration(self):
+        long_ago = schema._now() - datetime.timedelta(
+            seconds=schema.LOCK_TIMEOUT + 60)
+        self.at_version(1, lock={'owner': 'dead', 'at': long_ago})
+        self.with_migrations(1)
+        with self.assertRaises(MigrationPendingError) as caught:
+            ensure_schema()
+        self.assertFalse(caught.exception.running)
+
+    def test_a_version_without_a_migration_is_a_registry_error(self):
+        with mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+            with self.assertRaisesRegex(SchemaError, r'No migration.*\[1\]'):
+                ensure_schema()
+
+    def test_migration_cannot_be_registered_twice(self):
+        with mock.patch.dict(schema._migrations, {}, clear=True):
+            schema.migration(1)(lambda db: None)
+            with self.assertRaises(ValueError):
+                schema.migration(1)(lambda db: None)
+
+
+class TestRequireCurrentSchema(SchemaTestCase):
+    """ What the command-line tools check: the same refusals as
+    `ensure_schema`, and never a change """
+    def snapshot(self):
+        return self.db.list_collection_names(), self.all_indexes()
+
+    def assert_unchanged(self, before):
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(self.calls, [])
+
+    def test_new_database_passes_and_is_left_alone(self):
+        before = self.snapshot()
+        require_current_schema()
+        self.assert_unchanged(before)
+        self.assertIsNone(_info(self.db))
+
+    def test_current_database_passes(self):
+        ensure_schema()
+        before = self.snapshot()
+        require_current_schema()
+        self.assert_unchanged(before)
+
+    def test_unversioned_data_passes_while_no_migration_is_needed(self):
+        self.make_old_database()
+        before = self.snapshot()
+        with mock.patch.object(schema, 'SCHEMA_VERSION', BASELINE_VERSION):
+            require_current_schema()
+        self.assert_unchanged(before)
+        self.assertIsNone(_info(self.db))
+
+    def test_pending_migration_is_refused_and_nothing_runs(self):
+        self.make_old_database()
+        self.at_version(1)
+        self.with_migrations(1)
+        before = self.snapshot()
+        with self.assertRaisesRegex(MigrationPendingError,
+                                    'bgexplorer-schema upgrade'):
+            require_current_schema()
+        self.assert_unchanged(before)
+
+    def test_newer_database_is_refused(self):
+        self.at_version(SCHEMA_VERSION + 1)
+        before = self.snapshot()
+        with self.assertRaises(SchemaTooNewError):
+            require_current_schema()
+        self.assert_unchanged(before)

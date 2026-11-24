@@ -149,7 +149,8 @@ class SchemaReport:
 
     @property
     def changed(self) -> bool:
-        return bool(self.fresh or self.migrations or self.created
+        # a database with no recorded version gets one
+        return bool(self.found is None or self.migrations or self.created
                     or self.replaced or self.dropped)
 
     def lines(self) -> List[str]:
@@ -162,6 +163,10 @@ class SchemaReport:
             lines.append(say("The database is new, so is marked as current",
                              "The database is new, so would be marked as "
                              "current"))
+        elif self.found is None:
+            lines.append(
+                f"No version was recorded, so the database is taken to be "
+                f"at the baseline version {BASELINE_VERSION}")
         lines += [f"{say('Ran', 'Would run')} migration {v} -> {v + 1}"
                   for v in self.migrations]
         for items, past, future in ((self.created, 'Created', 'Would create'),
@@ -236,14 +241,156 @@ def _apply_indexes(db, plans: List[_IndexPlan], drop_stale: bool) -> None:
                 _drop_index(collection, name)
 
 
+# ----------------------------------------------------------------- version
+
+class SchemaTooNewError(SchemaError):
+    """ The database was written by a newer bgexplorer than this one """
+    def __init__(self, found: int, expected: int):
+        super().__init__(
+            f"The database is at schema version {found}, but this bgexplorer "
+            f"only knows versions up to {expected}. Run the bgexplorer that "
+            "wrote it, or upgrade this one. The database has not been "
+            "changed.")
+        self.found = found
+        self.expected = expected
+
+
+class MigrationPendingError(SchemaError):
+    """ The database is older than this bgexplorer needs, and only
+    `bgexplorer-schema upgrade` migrates data
+    """
+    def __init__(self, found: int, expected: int, running: bool = False):
+        if running:
+            how = ("A migration is in progress. Wait for "
+                   "`bgexplorer-schema upgrade` to finish, then start again.")
+        else:
+            how = ("Servers don't migrate data. Stop them, back up the "
+                   "database, run `bgexplorer-schema upgrade` (with the same "
+                   "--uri) and start them again.")
+        super().__init__(
+            f"The database is at schema version {found}, but this bgexplorer "
+            f"needs version {expected}. {how} The database has not been "
+            "changed.")
+        self.found = found
+        self.expected = expected
+        self.running = running
+
+
+Migration = Callable[[Any], None]
+_migrations: Dict[int, Migration] = {}
+
+
+def migration(from_version: int) -> Callable[[Migration], Migration]:
+    """ Register `func(db)`, which moves the data of the pymongo database
+    `db` from schema version `from_version` to `from_version + 1`. It may be
+    run again after being interrupted, so it must leave the data right if
+    it finds some of its work already done.
+    """
+    def register(func: Migration) -> Migration:
+        if from_version in _migrations:
+            raise ValueError(f"There is already a migration from version "
+                             f"{from_version}")
+        _migrations[from_version] = func
+        return func
+    return register
+
+
+def _check_registry() -> None:
+    missing = [v for v in range(BASELINE_VERSION, SCHEMA_VERSION)
+               if v not in _migrations]
+    if missing:
+        raise SchemaError(f"No migration from schema version(s) {missing}")
+
+
+def _now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
+
+
+def _lock_is_live(lock: Optional[dict]) -> bool:
+    return bool(lock) and lock['at'] >= _now() - datetime.timedelta(
+        seconds=LOCK_TIMEOUT)
+
+
+def _has_data(db, owned: Dict[str, List[type]]) -> bool:
+    return any(db[name].find_one({}, {'_id': 1}) is not None
+               for name in owned)
+
+
+def _record_version(db) -> Optional[int]:
+    doc = db[INFO_COLLECTION].find_one({'_id': SCHEMA_ID})
+    return None if doc is None else doc['version']
+
+
+def _read_state(db, owned: Dict[str, List[type]]
+                ) -> Tuple[Optional[int], int, bool]:
+    """ (the recorded version or None, the version the database is to be
+    taken as, whether it is new). Changes nothing.
+    """
+    found = _record_version(db)
+    if found is not None:
+        return found, found, False
+    has_data = _has_data(db, owned)
+    # Data without a version is only older than the version if it was there
+    # before any process wrote one, so look again, after looking at the data
+    found = _record_version(db)
+    if found is not None:
+        return found, found, False
+    return None, (BASELINE_VERSION if has_data else SCHEMA_VERSION), \
+        not has_data
+
+
+def _stamp(db, version: int) -> None:
+    try:
+        db[INFO_COLLECTION].insert_one(
+            {'_id': SCHEMA_ID, 'version': version, 'lock': None,
+             'updated': _now()})
+    except DuplicateKeyError:
+        pass  # another process did
+
+
+def _require_current(db, version: int) -> None:
+    if version > SCHEMA_VERSION:
+        raise SchemaTooNewError(version, SCHEMA_VERSION)
+    if version < SCHEMA_VERSION:
+        doc = db[INFO_COLLECTION].find_one({'_id': SCHEMA_ID}) or {}
+        raise MigrationPendingError(
+            version, SCHEMA_VERSION, running=_lock_is_live(doc.get('lock')))
+
+
 def ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport:
     """ Create the indexes that the models declare in the connected database
     and, if `drop_stale_indexes`, drop the ones that no model declares from
-    the collections that the models own.
+    the collections that the models own. Records the version of a database
+    that has none. Never changes data, and is safe to call in several
+    processes at once and cheap when there is nothing to do.
+
+    Raises, before changing anything, SchemaTooNewError if the database is
+    newer than this code and MigrationPendingError if it is older; and
+    SchemaError if an index can't be built.
     """
+    _check_registry()
     db = mongoengine.get_db()
-    report = SchemaReport()
-    plans = _plan_indexes(db, owned_classes())
+    owned = owned_classes()
+    found, version, fresh = _read_state(db, owned)
+    _require_current(db, version)
+    if found is None:
+        _stamp(db, version)
+    report = SchemaReport(found=found, version=SCHEMA_VERSION, fresh=fresh)
+    plans = _plan_indexes(db, owned)
     _record(plans, report, drop_stale_indexes)
     _apply_indexes(db, plans, drop_stale_indexes)
     return report
+
+
+def require_current_schema() -> None:
+    """ Raise what `ensure_schema` would raise if the connected database is
+    newer than this code or needs a migration, and otherwise return. Changes
+    nothing, not even to record a version, so it is safe for the tools that
+    open the database without starting the application (`bgexplorer-users`,
+    `-versions`, `-jobs`): writing with this code into a layout it doesn't
+    expect is what the refusal prevents.
+    """
+    _check_registry()
+    db = mongoengine.get_db()
+    _, version, _ = _read_state(db, owned_classes())
+    _require_current(db, version)
