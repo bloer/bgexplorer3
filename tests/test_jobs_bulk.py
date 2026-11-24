@@ -13,7 +13,7 @@ from bgexplorer.versioning import control as vc
 from bgexplorer.versioning.locks import acquire_lock, release_lock
 from tests.test_app_components import AppTestCase
 from tests.test_jobs_app import clear_jobs
-from tests.test_jobs_edits import ThreadedEditCase, only_job
+from tests.test_jobs_edits import EagerEditCase, ThreadedEditCase, only_job
 from tests.test_table_data import SOURCETERM_FIELDS
 
 API = '/api/v1'
@@ -300,7 +300,7 @@ class TestSourceTermBulk(AppTestCase):
         self.assertEqual(models.Job.objects.count(), 0)
 
 
-class TestSourceTermBulkInTheBackground(ThreadedEditCase):
+class TestSourceTermBulkInTheBackground(EagerEditCase):
     def test_a_locked_version_makes_the_job_wait(self):
         spec = EmissionSpec(name='e3', sources=[
             EmissionSource(name='S0', rate='1 mBq/kg')]).save()
