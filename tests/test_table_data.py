@@ -352,6 +352,12 @@ class TestBomCell(unittest.TestCase):
         self.assertEqual((number['text'], number['class'], number['v']),
                          ('3.142', 'bom-number', 3.14159))
 
+    def test_non_finite_numbers_are_empty_cells_not_nan(self):
+        for value in (float('nan'), float('inf'), -float('inf')):
+            cell = tables.bom_cell(value, 'plain')
+            self.assertEqual((cell['v'], cell['text']), (None, ''))
+            json.dumps(cell, allow_nan=False)
+
     def test_links_without_a_page(self):
         cell = tables.bom_cell((
             Link('x1', url='https://example.com/x1'),
@@ -385,6 +391,17 @@ class TestBomTable(TableFixture):
                             for r in data['data']))
         self.assertIn(False, [c['visible'] for c in data['columns']])
         json.dumps(data, allow_nan=False)
+
+    def test_a_row_id_is_the_placement_path_to_its_component(self):
+        data = self.rows().get_json()
+        ids = [r['id'] for r in data['data']]
+        ids_re = re.compile(r'[0-9a-f]{24}(\.[0-9a-f]{24})*')
+        self.assertTrue(all(ids_re.fullmatch(i) for i in ids), ids)
+        # the root's id is the document's, a part's is its path down from it
+        self.assertEqual(ids[0], str(self.a2.original_id))
+        self.assertTrue(any('.' in i for i in ids))
+        self.assertIn(str(self.c1.original_id),
+                      {i.split('.')[-1] for i in ids})
 
     def test_links_follow_the_pages(self):
         data = self.rows().get_json()

@@ -318,6 +318,10 @@ var bgtables = window.bgtables || (function(){
             || (xhr.status + ' ' + (error || status));
         const alert = node('div', 'alert alert-danger',
                            'Could not load the table: ' + message);
+        // one alert, not one more for every failed draw
+        if(table.errorAlert)
+            table.errorAlert.remove();
+        table.errorAlert = alert;
         table.before(alert);
     }
 

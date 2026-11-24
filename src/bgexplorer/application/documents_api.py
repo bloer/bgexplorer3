@@ -2,6 +2,7 @@
 (Task 2), loading helpers (Task 3) and the routes (Task 4 on) """
 import datetime
 import math
+import re
 import uuid
 import zlib
 import flask
@@ -261,31 +262,31 @@ def apply_body(doc, body: dict, replace: bool = False) -> bool:
         raise ValueError("apply_body needs a document loaded with "
                          "all_fields()")
     current = document_json(doc)
-    writable = writable_names(cls)
-    readonly = (set(public_names(cls)) | set(SERVER_FIELDS)) - set(writable)
+    allowed = writable_names(cls)
+    readonly = (set(public_names(cls)) | set(SERVER_FIELDS)) - set(allowed)
     problems = {}
     for name, value in body.items():
         if name in readonly:
             if value != current.get(name):
                 problems[name] = "read-only"
-        elif name not in writable:
+        elif name not in allowed:
             problems[name] = "unknown field"
     if problems:
         raise APIError("Invalid fields: " + ', '.join(sorted(problems)),
                        fields=problems)
-    given = {n: body[n] for n in writable if n in body}
+    given = {n: body[n] for n in allowed if n in body}
     if replace:
         wanted = given
     else:
-        wanted = merge_patch({n: current[n] for n in writable if n in current},
+        wanted = merge_patch({n: current[n] for n in allowed if n in current},
                              given)
-    now = walk_doc(cls, {n: current[n] for n in writable if n in current},
+    now = walk_doc(cls, {n: current[n] for n in allowed if n in current},
                    quantity_key)
     then = walk_doc(cls, wanted, quantity_key)
     before = override_state(doc)
     blank = None
     changed = False
-    for name in writable:
+    for name in allowed:
         if then.get(name) == now.get(name):
             continue
         changed = True
@@ -293,7 +294,8 @@ def apply_body(doc, body: dict, replace: bool = False) -> bool:
             value = parse_field(cls, name, walk(
                 cls._fields[name], wanted[name], quantity_input))
         else:
-            blank = blank or cls()
+            if blank is None:
+                blank = cls()
             value = getattr(blank, name)
         setattr(doc, name, value)
     if changed and before is not None:
@@ -345,7 +347,7 @@ def fetch_document(cls, version: str, objid: str, whole: bool = False):
         query = query.all_fields()
     try:
         return query.get(original_id=ObjectId(objid))
-    except (cls.DoesNotExist, InvalidId, TypeError):
+    except (cls.DoesNotExist, InvalidId):
         raise APIError(f"No such {cls.__name__.lower()}: {objid}",
                        404) from None
 
@@ -389,10 +391,8 @@ def query_int(name: str, default: int, minimum: int, maximum: int = None
     raw = flask.request.args.get(name)
     if raw is None:
         return default
-    try:
-        value = int(raw)
-    except ValueError:
-        value = None
+    # int() alone would take ' 5' and '1_000'
+    value = int(raw) if re.fullmatch(r'-?[0-9]+', raw) else None
     if value is None or value < minimum or (
             maximum is not None and value > maximum):
         bound = (f"between {minimum} and {maximum}" if maximum is not None

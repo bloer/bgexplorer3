@@ -712,6 +712,13 @@ class TestList(DocCase):
         self.assertEqual(rows[self.pid(self.comp)],
                          {'id': self.pid(self.comp)})
 
+    def test_an_integer_parameter_is_digits_only(self):
+        for raw in (' 5', '1_000', '5 ', '+5', '1.0', ''):
+            with self.subTest(limit=raw):
+                self.assertEqual(self.get('component', limit=raw)
+                                 .status_code, 400)
+        self.assertEqual(self.get('component', limit='5').status_code, 200)
+
     def test_paging_and_sort(self):
         c3 = Component(name='c3', mass='1 kg').save()
         # explicit stamps: saves in a row can share a millisecond
@@ -806,6 +813,19 @@ class TestRead(DocCase):
         c.save()
         self.assertEqual(self.client.get(
             url, headers={'If-None-Match': etag}).status_code, 200)
+
+    def test_a_stale_if_match_on_a_get_is_412_with_the_current_etag(self):
+        url = self.url('component', self.pid(self.comp))
+        stale = self.client.get(url).headers['ETag']
+        c = self.whole(self.comp)
+        c.comment = 'x'
+        c.save()
+        current = self.client.get(url).headers['ETag']
+        r = self.client.get(url, headers={'If-Match': stale})
+        self.assertError(r, 412)
+        self.assertEqual(r.headers['ETag'], current)
+        self.assertEqual(self.client.get(
+            url, headers={'If-Match': current}).status_code, 200)
 
     def test_spectra_are_inline(self):
         body = self.client.get(self.url(
@@ -1089,6 +1109,23 @@ class TestPut(DocCase):
         self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
         self.assertEqual(r.headers['ETag'], got.headers['ETag'])
 
+    def test_a_stale_if_match_on_a_put_is_412_and_changes_nothing(self):
+        url = self.url('component', self.pid(self.comp))
+        stale = self.client.get(url).headers['ETag']
+        c = self.whole(self.comp)
+        c.comment = 'first'
+        c.save()
+        current = self.client.get(url).headers['ETag']
+        r = self.put({'name': 'c1', 'mass': '2 kg', 'comment': 'second'},
+                     headers={'If-Match': stale})
+        self.assertError(r, 412)
+        self.assertEqual(r.headers['ETag'], current)
+        self.assertEqual(self.fresh(self.comp).comment, 'first')
+        r = self.put({'name': 'c1', 'mass': '2 kg', 'comment': 'second'},
+                     headers={'If-Match': current})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(self.fresh(self.comp).comment, 'second')
+
     def test_a_put_without_the_required_fields_is_400_and_changes_nothing(
             self):
         self.assertError(self.put({'comment': 'x'}), 400, 'name')
@@ -1238,6 +1275,11 @@ class TestBulk(DocCase):
                     self.url('component', 'bulk', '/delete'), json=body),
                     400, 'ids')
 
+    def test_exactly_max_bulk_ids_are_accepted(self):
+        r = self.bulk('component', 'delete', ['x'] * documents_api.MAX_BULK)
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['failed'], documents_api.MAX_BULK)
+
     def test_bulk_on_a_tag_is_403_and_makes_no_job(self):
         vc.create_tag('v1', 'main')
         before = job_models.Job.objects.count()
@@ -1358,6 +1400,29 @@ class TestInTheBackground(ThreadedEditCase):
             original_id=self.c1.original_id).comment, 'late')
         self.assertIsNone(Component.select_version('main').get(
             original_id=self.c1.original_id).comment)
+
+    def test_a_create_and_a_put_during_a_lock_are_accepted_too(self):
+        url = f'{API}/versions/b/component'
+        token = acquire_lock('b', 'someone else')
+        try:
+            r = self.client.post(url, json={'name': 'new', 'mass': '1 kg'},
+                                 headers={'Prefer': 'respond-async'})
+            self.assertEqual(r.status_code, 202, r.get_data(as_text=True))
+            self.assertIn('/jobs/', r.headers['Location'])
+            r = self.client.put(f'{url}/{self.c1.original_id}',
+                                json={'name': 'renamed', 'mass': '1 kg'},
+                                headers={'Prefer': 'respond-async'})
+            self.assertEqual(r.status_code, 202, r.get_data(as_text=True))
+            self.assertIn('/jobs/', r.headers['Location'])
+            self.assertEqual(
+                sorted(c.name for c in Component.select_version('b')), ['c1'])
+        finally:
+            release_lock('b', token)
+        for job in job_models.Job.objects:
+            self.assertEqual(self.finish(job.id).status, 'succeeded')
+        self.assertEqual(
+            sorted(c.name for c in Component.select_version('b')),
+            ['new', 'renamed'])
 
     def test_a_bulk_during_a_lock_is_accepted_too(self):
         token = acquire_lock('b', 'someone else')
