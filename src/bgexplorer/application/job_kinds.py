@@ -374,6 +374,39 @@ def delete_attachment(params):
         [f"Removed attachment {attachment.filename}", 'success']])
 
 
+def shared_spec(component, specid: str):
+    """ The spec of `component` with original id `specid`, if it can be
+    replaced by a copy of the component's own; `Reported` 404 or 400 if not """
+    spec = next((s for s in component.specs
+                 if str(getattr(s, 'original_id', '')) == specid), None)
+    if spec is None:
+        raise Reported("No such spec on this component", 404)
+    if spec.owner is not None:
+        raise Reported(f"{spec.name} already belongs to {component.name}",
+                       400)
+    return spec
+
+
+@jobs.job_kind('make_specific', label='Copying a spec for a component',
+               **EDIT)
+@reported
+def make_specific(params):
+    """ `params`: version, objid (of the component), specid """
+    version = params['version']
+    check_writable(version)
+    component = load_document(Component, version, params['objid'],
+                              whole=True)
+    spec = shared_spec(component, params['specid'])
+    copy = component.make_specific(spec)
+    url = build_url('emissionspec.edit', objid=str(copy.original_id),
+                    active_version=version)
+    return summarise(
+        [item_ok(params['specid'], url)],
+        messages=[[f"{component.name} now has its own copy of {spec.name}",
+                   'success']],
+        redirect=url)
+
+
 @jobs.job_kind('save_settings', label='Saving version settings', **EDIT)
 def save_settings(params):
     """ `params`: version, form ({field: [values]}, already limited to the

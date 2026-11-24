@@ -156,5 +156,85 @@ class TestAttachmentsInTheBackground(ThreadedEditCase):
             name='e1').attachments), 1)
 
 
+class TestMakeSpecific(MutationCase):
+    def url_for_spec(self, version='b', specid=None):
+        return self.url('component.make_specific', version, object=self.c1,
+                        specid=specid or str(self.e1.original_id))
+
+    def test_the_component_gets_its_own_copy(self):
+        response = self.client.post(self.url_for_spec())
+        self.assertEqual(response.status_code, 302)
+        c1 = Component.select_version('b').get(name='c1')
+        copy = c1.specs[0]
+        self.assertEqual(copy.owner.original_id, c1.original_id)
+        self.assertEqual(response.headers['Location'],
+                         self.url('emissionspec.edit', 'b', object=copy))
+        self.assertIn('c1 now has its own copy of e1',
+                      self.html(self.client.get(response.headers['Location'])))
+        job = only_job()
+        self.assertEqual((job.kind, job.scope), ('make_specific', 'b'))
+        self.assertEqual(job.result['succeeded'], 1)
+
+    def test_the_copy_keeps_the_attachments_of_the_spec(self):
+        EmissionSpec.select_version('b').get(name='e1').modify(
+            push__attachments=job_kinds.InlineAttachment(
+                data=b'hello', filename='note.txt', mimetype='text/plain',
+                description='a note'))
+        self.assertEqual(self.client.post(self.url_for_spec()).status_code,
+                         302)
+        copy = Component.select_version('b').get(name='c1').specs[0]
+        self.assertEqual([(a.filename, a.data) for a in
+                          EmissionSpec.select_version('b').all_fields().get(
+                              original_id=copy.original_id).attachments],
+                         [('note.txt', b'hello')])
+
+    def test_unknown_spec_is_a_404_and_makes_no_job(self):
+        response = self.client.post(self.url_for_spec(
+            specid=str(ObjectId())))
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+    def test_an_owned_spec_is_a_400(self):
+        self.client.post(self.url_for_spec())
+        c1 = Component.select_version('b').get(name='c1')
+        response = self.client.post(self.url_for_spec(
+            specid=str(c1.specs[0].original_id)))
+        self.assertEqual(response.status_code, 400)
+
+    def test_read_only(self):
+        vc.create_tag('t', 'main')
+        self.assertEqual(self.client.post(self.url_for_spec('t')).status_code,
+                         403)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+    def test_a_spec_deleted_before_the_job_runs_fails_the_job_with_a_404(self):
+        job_id = self.app.extensions['jobs'].submit(
+            'make_specific',
+            {'version': 'b', 'objid': str(self.c1.original_id),
+             'specid': str(ObjectId())}, scope='b')
+        job = models.get(job_id)
+        self.assertEqual(job.status, 'failed')
+        self.assertEqual(job.result['status'], 404)
+
+
+class TestMakeSpecificInTheBackground(ThreadedEditCase):
+    def test_waits_for_a_locked_version(self):
+        e1 = EmissionSpec(name='e1', sources=[
+            EmissionSource(name='K40', rate='1 mBq/kg')]).save()
+        c2 = Component(name='c2', mass='1 kg', specs=[e1]).save()
+        vc.create_version('d', 'main')
+        token = acquire_lock('d', 'a merge')
+        try:
+            response = self.client.post(self.url(
+                'component.make_specific', 'd', object=c2,
+                specid=str(e1.original_id)))
+            self.assertEqual(response.status_code, 303)
+        finally:
+            release_lock('d', token)
+        self.assertEqual(self.finish(only_job().id).status, 'succeeded')
+        self.assertIsNotNone(Component.select_version('d').get(name='c2')
+                             .specs[0].owner)
+
+
 if __name__ == '__main__':
     unittest.main()

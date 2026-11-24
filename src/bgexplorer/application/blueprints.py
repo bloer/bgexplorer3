@@ -20,7 +20,7 @@ from ..versioning.verdoc import check_writable
 from ..versioning.diff import compare_document, find_refs
 from ..versioning.control import (version_exists, import_document,
                                      VersionControlError)
-from . import jobs as appjobs
+from . import jobs as appjobs, job_kinds
 from .api import validation_fields
 from .auth import require_for_changes, Role
 from .relativeto import TARGETS
@@ -602,21 +602,19 @@ class CollectionViews(flask.Blueprint):
             @self.post('/<objid>/makespecific/<specid>')
             def make_specific(specid):
                 """ Replace a shared spec with a copy of our own """
-                check_writable(flask.g.active_version)
-                component = flask.g.object
-                spec = next((s for s in component.specs
-                             if str(getattr(s, 'original_id', '')) == specid),
-                            None)
-                if spec is None:
-                    flask.abort(404, "No such spec on this component")
-                if spec.owner is not None:
-                    flask.abort(400, f"{spec.name} already belongs to "
-                                     f"{component.name}")
-                copy = component.make_specific(spec)
-                flask.flash(f"{component.name} now has its own copy of "
-                            f"{spec.name}", 'success')
-                return flask.redirect(flask.url_for('emissionspec.edit',
-                                                    object=copy))
+                appjobs.reject_read_only(flask.g.active_version)
+                try:
+                    job_kinds.shared_spec(flask.g.object, specid)
+                except job_kinds.Reported as e:
+                    flask.abort(e.job_data['status'], str(e))
+                version = flask.g.active_version
+                return appjobs.submit_and_redirect(
+                    'make_specific',
+                    {'version': version,
+                     'objid': str(flask.g.object.original_id),
+                     'specid': specid},
+                    version,
+                    flask.url_for('.view', object=flask.g.object))
 
         @self.get('/<objid>/sourceterms')
         def sourceterms():
