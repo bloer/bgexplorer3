@@ -23,8 +23,12 @@ from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.histogram import Histogram
 from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.versioning import control as vc
+from bgexplorer.versioning.history import VersionEvent
+from bgexplorer.versioning.record import VersionRecord
+from bgexplorer.versioning.verdoc import versioned_classes
+from bgexplorer.models.settings import VersionSettings
 from bgexplorer.versioning.locks import acquire_lock, release_lock
-from tests.dbutil import TEST_MONGODB_URI, connect_test_db
+from tests.dbutil import TEST_MONGODB_URI, reset_collections
 from tests.test_app import reset_database
 from tests.test_app_components import AppTestCase
 from tests.test_jobs_edits import ThreadedEditCase, only_job
@@ -36,14 +40,18 @@ class DocCase(unittest.TestCase):
     """ An app, a database and one document of each class, in `main` """
     @classmethod
     def setUpClass(cls):
-        connect_test_db()
+        reset_database()
+        cls.app = create_app(config={'MONGODB_URI': TEST_MONGODB_URI,
+                                     'TESTING': True, 'LOGIN_DISABLED': True,
+                                     'WTF_CSRF_ENABLED': False})
+
+    @classmethod
+    def tearDownClass(cls):
         mongoengine.disconnect()
 
     def setUp(self):
-        reset_database()
-        self.app = create_app(config={'MONGODB_URI': TEST_MONGODB_URI,
-                                      'TESTING': True, 'LOGIN_DISABLED': True,
-                                      'WTF_CSRF_ENABLED': False})
+        reset_collections(VersionRecord, VersionSettings, VersionEvent,
+                          job_models.Job, *versioned_classes())
         self.client = self.app.test_client()
         self.spec = EmissionSpec(name='s1', sources=[
             EmissionSource(name='U238', rate='10 +- 1 mBq/kg')]).save()
@@ -56,9 +64,6 @@ class DocCase(unittest.TestCase):
             spectra=dict(s1=Histogram(
                 AsymmetricUncertainty.fromcounts(np.arange(5.))
                 * units('dru/mBq'), np.arange(6.) * units.keV))).save()
-
-    def tearDown(self):
-        mongoengine.disconnect()
 
     def url(self, collection, objid=None, tail='', version='main'):
         base = f'{API}/versions/{version}/{collection}'
