@@ -1,4 +1,5 @@
 """ Bulk delete and clone as jobs """
+import json
 import threading
 import time
 import unittest
@@ -7,6 +8,8 @@ from bson import ObjectId
 from bgexplorer.application import job_kinds
 from bgexplorer.jobs import models
 from bgexplorer.models.component import Component
+from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
+from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.versioning import control as vc
 from bgexplorer.versioning.locks import acquire_lock, release_lock
 from tests.test_app_components import AppTestCase
@@ -240,6 +243,81 @@ class TestBulkInTheBackground(ThreadedEditCase):
                 self.finish(job.id, 10)
         self.assertEqual(events, [('delete start', 'c1'),
                                   ('delete end', 'c1'), ('clone', 'c2')])
+
+
+class TestSourceTermBulk(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        clear_jobs()
+        vc.create_version('main')
+        spec = EmissionSpec(name='e3', sources=[
+            EmissionSource(name=f'S{i}', rate='1 mBq/kg')
+            for i in range(3)]).save()
+        self.c3 = Component(name='c3', mass='1 kg', specs=[spec]).save()
+        rows = json.loads(self.client.get(self.url(
+            'component.sourceterm_data', 'main', object=self.c3)
+        ).get_data())['data']
+        self.ids = [row['DT_RowId'] for row in rows]
+        self.count = SourceTerm.select_version('main').count
+
+    def post(self, action, ids):
+        return self.client.post(self.url(
+            f'component.sourceterms_bulk_{action}', 'main', object=self.c3),
+            json={'ids': ids})
+
+    def test_clone_and_delete_report_each_item(self):
+        before = self.count()
+        body = self.post('clone', self.ids[:2]).get_json()
+        self.assertEqual((body['succeeded'], body['failed']), (2, 0))
+        self.assertEqual(self.count(), before + 2)
+        body = self.post('delete', self.ids[:2]).get_json()
+        self.assertEqual((body['succeeded'], body['failed']), (2, 0))
+        self.assertEqual(self.count(), before)
+        self.assertEqual([j.kind for j in models.Job.objects.order_by('created')],
+                         ['sourceterms_bulk_clone', 'sourceterms_bulk_delete'])
+
+    def test_one_failing_item_does_not_stop_the_others(self):
+        before = self.count()
+        missing = str(ObjectId())
+        body = self.post('delete', [self.ids[0], missing, self.ids[1]]
+                         ).get_json()
+        self.assertEqual([r['ok'] for r in body['results']],
+                         [True, False, True])
+        self.assertEqual(self.count(), before - 2)
+        self.assertIn(f'Could not delete {missing}', self.html(
+            self.client.get(self.url('component.sourceterms', 'main',
+                                     object=self.c3))))
+
+    def test_a_read_only_version_is_refused(self):
+        vc.create_tag('t', 'main')
+        response = self.client.post(self.url(
+            'component.sourceterms_bulk_delete', 't', object=self.c3),
+            json={'ids': self.ids})
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+
+class TestSourceTermBulkInTheBackground(ThreadedEditCase):
+    def test_a_locked_version_makes_the_job_wait(self):
+        spec = EmissionSpec(name='e3', sources=[
+            EmissionSource(name='S0', rate='1 mBq/kg')]).save()
+        c3 = Component(name='c3', mass='1 kg', specs=[spec]).save()
+        vc.create_version('d', 'main')
+        rows = json.loads(self.client.get(self.url(
+            'component.sourceterm_data', 'd', object=c3)).get_data())['data']
+        ids = [row['DT_RowId'] for row in rows]
+        before = SourceTerm.select_version('d').count()
+        token = acquire_lock('d', 'a merge')
+        try:
+            response = self.client.post(self.url(
+                'component.sourceterms_bulk_clone', 'd', object=c3),
+                json={'ids': ids})
+            self.assertEqual(response.status_code, 202)
+        finally:
+            release_lock('d', token)
+        self.assertEqual(self.finish(only_job().id).status, 'succeeded')
+        self.assertEqual(SourceTerm.select_version('d').count(),
+                         before + len(ids))
 
 
 if __name__ == '__main__':

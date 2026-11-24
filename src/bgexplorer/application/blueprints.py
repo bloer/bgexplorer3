@@ -4,7 +4,7 @@ from bson import ObjectId
 from bson.errors import InvalidId
 from io import BytesIO
 from ..models.sourceterm import (find_sourceterms, relativeto_choices,
-                                 listed_sourceterms, SourceTerm)
+                                 listed_sourceterms)
 from ..models.budget import (available_scalars, GROUPBY, dashboard, table,
                              bom, bom_columns,
                              table_headings, spectrum_breakdown,
@@ -654,28 +654,19 @@ class CollectionViews(flask.Blueprint):
 
         @self.post('/<objid>/sourceterms/bulk/delete')
         def sourceterms_bulk_delete():
-            check_writable(flask.g.active_version)
-            ids = flask.request.json.get('ids', [])
-            qs = SourceTerm.select_version(flask.g.active_version)
-            for stid in ids:
-                try:
-                    get_or_404(qs, stid).delete()
-                except Exception:
-                    pass
-            return flask.jsonify(deleted=len(ids))
+            appjobs.reject_read_only(flask.g.active_version)
+            return appjobs.submit_for_json(
+                'sourceterms_bulk_delete',
+                {'version': flask.g.active_version, 'ids': request_ids()},
+                flask.g.active_version)
 
         @self.post('/<objid>/sourceterms/bulk/clone')
         def sourceterms_bulk_clone():
-            check_writable(flask.g.active_version)
-            ids = flask.request.json.get('ids', [])
-            qs = SourceTerm.select_version(flask.g.active_version)
-            for stid in ids:
-                try:
-                    copy = get_or_404(qs, stid).clone()
-                    copy.save()
-                except Exception:
-                    pass
-            return flask.jsonify(cloned=len(ids))
+            appjobs.reject_read_only(flask.g.active_version)
+            return appjobs.submit_for_json(
+                'sourceterms_bulk_clone',
+                {'version': flask.g.active_version, 'ids': request_ids()},
+                flask.g.active_version)
 
     def render_picker(self, target: str):
         """ The page to choose what results for the active object are shown

@@ -10,6 +10,7 @@ import functools
 import logging
 import os
 from typing import Optional
+from bson import ObjectId
 from bson.errors import InvalidId
 from mongoengine import ValidationError
 from pint.errors import PintError
@@ -18,6 +19,7 @@ from .. import jobs
 from ..models import signals
 from ..models.component import Component, LocationMode
 from ..models.settings import get_settings
+from ..models.sourceterm import SourceTerm
 from ..versioning import archive
 from ..versioning import control as vc
 from ..versioning.record import get_record
@@ -293,6 +295,42 @@ def bulk_clone(params):
     results = run_items(version, params['ids'], clone, 'copying')
     return summarise(results, messages=report_messages(
         'clone', 'Cloned', results, 'document'))
+
+
+def _load_sourceterm(version: str, stid: str):
+    try:
+        return SourceTerm.select_version(version).get(
+            original_id=ObjectId(stid))
+    except SourceTerm.DoesNotExist:
+        raise LookupError(f"No SourceTerm with id {stid}") from None
+
+
+@jobs.job_kind('sourceterms_bulk_delete', label='Deleting source terms',
+               **EDIT)
+@reported
+def sourceterms_bulk_delete(params):
+    """ `params`: version, ids (original ids of source terms) """
+    version = params['version']
+
+    def delete(stid):
+        _delete_one(_load_sourceterm(version, stid))
+    results = run_items(version, params['ids'], delete, 'deleting')
+    return summarise(results, messages=report_messages(
+        'delete', 'Deleted', results, 'source term'))
+
+
+@jobs.job_kind('sourceterms_bulk_clone', label='Copying source terms',
+               **EDIT)
+@reported
+def sourceterms_bulk_clone(params):
+    """ `params`: version, ids """
+    version = params['version']
+
+    def clone(stid):
+        _load_sourceterm(version, stid).clone().save()
+    results = run_items(version, params['ids'], clone, 'copying')
+    return summarise(results, messages=report_messages(
+        'clone', 'Cloned', results, 'source term'))
 
 
 @jobs.job_kind('save_settings', label='Saving version settings', **EDIT)
