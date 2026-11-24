@@ -119,3 +119,131 @@ def _existing_indexes(collection) -> Dict[Key, Tuple[str, tuple]]:
     return {_key(info['key']): (name, _options(info))
             for name, info in collection.index_information().items()
             if name != '_id_'}
+
+
+class SchemaError(RuntimeError):
+    """ The database can't be brought up to this version of the schema """
+
+
+@dataclass
+class SchemaReport:
+    """ What `ensure_schema` or `upgrade_schema` did, or what `check_schema`
+    says they would do
+    """
+    # the version the database recorded, None if it recorded none
+    found: Optional[int] = None
+    # the version it is at afterwards
+    version: Optional[int] = None
+    # it had no data, so was marked as current
+    fresh: bool = False
+    # the `from_version` of each migration run, or still to run
+    migrations: List[int] = field(default_factory=list)
+    # '<collection>.<index name>' of each index
+    created: List[str] = field(default_factory=list)
+    replaced: List[str] = field(default_factory=list)
+    dropped: List[str] = field(default_factory=list)
+    # no model declares them, but they were not dropped
+    kept: List[str] = field(default_factory=list)
+    # False for `check_schema`, which changes nothing
+    applied: bool = True
+
+    @property
+    def changed(self) -> bool:
+        return bool(self.fresh or self.migrations or self.created
+                    or self.replaced or self.dropped)
+
+    def lines(self) -> List[str]:
+        def say(past, future):
+            return past if self.applied else future
+        found = 'none recorded' if self.found is None else self.found
+        lines = [f"Database schema version: {found}; "
+                 f"this bgexplorer: {SCHEMA_VERSION}"]
+        if self.fresh:
+            lines.append(say("The database is new, so is marked as current",
+                             "The database is new, so would be marked as "
+                             "current"))
+        lines += [f"{say('Ran', 'Would run')} migration {v} -> {v + 1}"
+                  for v in self.migrations]
+        for items, past, future in ((self.created, 'Created', 'Would create'),
+                                    (self.replaced, 'Replaced', 'Would replace'),
+                                    (self.dropped, 'Dropped', 'Would drop')):
+            lines += [f"{say(past, future)} index {name}" for name in items]
+        lines += [f"Kept index {name}, which no model declares"
+                  for name in self.kept]
+        return lines
+
+
+@dataclass
+class _IndexPlan:
+    collection: str
+    classes: List[type]
+    create: List[str] = field(default_factory=list)
+    replace: List[str] = field(default_factory=list)
+    stale: List[str] = field(default_factory=list)
+
+
+def _plan_indexes(db, owned: Dict[str, List[type]]) -> List[_IndexPlan]:
+    plans = []
+    for name, classes in owned.items():
+        declared = declared_indexes(classes)
+        existing = _existing_indexes(db[name])
+        plan = _IndexPlan(name, classes)
+        for key, options in declared.items():
+            if key not in existing:
+                plan.create.append(_name(key))
+            elif existing[key][1] != options:
+                plan.replace.append(existing[key][0])
+        plan.stale = [index for key, (index, _) in existing.items()
+                      if key not in declared]
+        plans.append(plan)
+    return plans
+
+
+def _record(plans: List[_IndexPlan], report: SchemaReport,
+            drop_stale: bool) -> None:
+    for plan in plans:
+        report.created += [f'{plan.collection}.{n}' for n in plan.create]
+        report.replaced += [f'{plan.collection}.{n}' for n in plan.replace]
+        (report.dropped if drop_stale else report.kept).extend(
+            f'{plan.collection}.{n}' for n in plan.stale)
+
+
+def _drop_index(collection, name: str) -> None:
+    try:
+        collection.drop_index(name)
+    except OperationFailure as e:
+        # another process dropped it first
+        if e.code != INDEX_NOT_FOUND:
+            raise
+
+
+def _apply_indexes(db, plans: List[_IndexPlan], drop_stale: bool) -> None:
+    for plan in plans:
+        collection = db[plan.collection]
+        for name in plan.replace:
+            _drop_index(collection, name)
+        if plan.create or plan.replace:
+            try:
+                for cls in plan.classes:
+                    cls.ensure_indexes()
+            except OperationFailure as e:
+                raise SchemaError(
+                    f"Can't create the indexes of collection "
+                    f"'{plan.collection}': {e}") from e
+        # after creating, so that there is never a time without an index
+        if drop_stale:
+            for name in plan.stale:
+                _drop_index(collection, name)
+
+
+def ensure_schema(*, drop_stale_indexes: bool = True) -> SchemaReport:
+    """ Create the indexes that the models declare in the connected database
+    and, if `drop_stale_indexes`, drop the ones that no model declares from
+    the collections that the models own.
+    """
+    db = mongoengine.get_db()
+    report = SchemaReport()
+    plans = _plan_indexes(db, owned_classes())
+    _record(plans, report, drop_stale_indexes)
+    _apply_indexes(db, plans, drop_stale_indexes)
+    return report

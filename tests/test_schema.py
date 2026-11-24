@@ -5,7 +5,8 @@ import mongoengine
 from mongoengine import Document, StringField
 
 from bgexplorer.models import schema
-from bgexplorer.models.schema import declared_indexes, owned_classes
+from bgexplorer.models.schema import (
+    SchemaError, declared_indexes, ensure_schema, owned_classes)
 from tests.dbutil import check_test_db, connect_test_db
 
 
@@ -82,3 +83,72 @@ class TestDeclaredIndexes(SchemaTestCase):
         self.assertEqual(jobs[(('expires_at', 1),)], (False, False, 0))
         records = declared_indexes(owned_classes()['version_record'])
         self.assertEqual(records[(('version_tag', 1),)], (True, False, None))
+
+
+class TestEnsureSchema(SchemaTestCase):
+    def test_stale_indexes_are_dropped_and_declared_ones_created(self):
+        stale = self.make_old_database()
+        report = ensure_schema()
+        self.assertCountEqual(
+            report.dropped, [f'source_term.{name}' for name in stale])
+        names = self.index_names('source_term')
+        for name in stale:
+            self.assertNotIn(name, names)
+        self.assertIn('assemblyRoot_1', names)
+        self.assertIn('version_tags_1_original_id_1', names)
+        self.assertIn('version_record.version_tag_1', report.created)
+        self.assertTrue(self.db['version_record'].index_information()
+                        ['version_tag_1']['unique'])
+        self.assertEqual(self.db['source_term'].count_documents({}), 1)
+
+    def test_second_run_changes_nothing(self):
+        self.make_old_database()
+        ensure_schema()
+        indexes = self.all_indexes()
+        report = ensure_schema()
+        self.assertFalse(report.changed)
+        self.assertEqual(len(report.lines()), 1)
+        self.assertEqual(self.all_indexes(), indexes)
+
+    def test_assembly_index_is_kept_and_id_index_and_foreign_collections_untouched(self):
+        self.make_old_database()
+        self.db['component'].create_index(
+            [('_cls', 1), ('children.component', 1)])
+        self.db['scratch_doc'].insert_one({'name': 'a'})
+        self.db['scratch_doc'].create_index('name')
+        self.db['scratch_doc'].create_index('other')
+        ensure_schema()
+        self.assertIn('_cls_1_children.component_1',
+                      self.index_names('component'))
+        self.assertEqual(self.index_names('scratch_doc'),
+                         {'_id_', 'name_1', 'other_1'})
+        for name in self.db.list_collection_names():
+            self.assertIn('_id_', self.index_names(name))
+
+    def test_stale_indexes_can_be_kept(self):
+        stale = self.make_old_database()
+        report = ensure_schema(drop_stale_indexes=False)
+        self.assertEqual(report.dropped, [])
+        self.assertCountEqual(report.kept,
+                              [f'source_term.{name}' for name in stale])
+        self.assertLessEqual(set(stale), self.index_names('source_term'))
+        self.assertIn('assemblyRoot_1', self.index_names('source_term'))
+
+    def test_index_with_other_options_is_replaced(self):
+        self.db['version_record'].insert_one({'version_tag': 'a'})
+        self.db['version_record'].create_index('version_tag')
+        report = ensure_schema()
+        self.assertEqual(report.replaced, ['version_record.version_tag_1'])
+        self.assertTrue(self.db['version_record'].index_information()
+                        ['version_tag_1']['unique'])
+
+    def test_index_that_cannot_be_built_is_reported_and_retried(self):
+        self.db['version_record'].insert_many(
+            [{'version_tag': 'same'}, {'version_tag': 'same'}])
+        with self.assertRaisesRegex(SchemaError, 'version_record'):
+            ensure_schema()
+        self.db['version_record'].delete_one({'version_tag': 'same'})
+        report = ensure_schema()
+        self.assertIn('version_record.version_tag_1', report.created)
+        self.assertTrue(self.db['version_record'].index_information()
+                        ['version_tag_1']['unique'])
