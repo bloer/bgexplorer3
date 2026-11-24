@@ -541,4 +541,6 @@ def create_api() -> flask.Blueprint:
         response.status_code = 200 if outcome == 'cancelled' else 202
         return response
 
+    from . import table_api
+    table_api.register(api)
     return api

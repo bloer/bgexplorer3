@@ -9,7 +9,8 @@ FORBIDDEN = {'save', 'delete', 'clone', 'modify', 'add_spectrum',
              'import_document', 'import_documents', 'check_writable'}
 ROOT = pathlib.Path(__file__).resolve().parent.parent / 'src' / 'bgexplorer'
 FILES = ['application/blueprints.py', 'application/radiopurity.py',
-         'application/versions.py', 'application/documents_api.py']
+         'application/versions.py', 'application/documents_api.py',
+         'application/table_api.py']
 
 
 class TestNoRequestMutations(unittest.TestCase):

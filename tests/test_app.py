@@ -32,7 +32,9 @@ RUN_EXAMPLES = bool(os.environ.get('BGEXPLORER_TEST_EXAMPLES'))
 
 # endpoints that aren't pages, or need a job (see test_jobs_app)
 SKIP_ENDPOINTS = {'static', 'jobs.status', 'jobs.status_json', 'jobs.download',
-                  'api.get_job'}
+                  'api.get_job',
+                  # data endpoints with their own tests (test_table_data.py)
+                  'api.collection_tabledata', 'api.object_tabledata'}
 
 # pages that don't work yet. These are expected to fail so that fixing them
 # is noticed.
