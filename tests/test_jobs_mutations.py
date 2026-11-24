@@ -7,6 +7,8 @@ from unittest import mock
 from bson import ObjectId
 from bgexplorer.application import jobs as appjobs, job_kinds
 from bgexplorer.jobs import models
+from bgexplorer.models import radiopurity as rp
+from bgexplorer.models.assay import Assay
 from bgexplorer.models.component import Component
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
 from bgexplorer.models.hiteff import HitEfficiency
@@ -16,6 +18,7 @@ from bgexplorer.versioning.verdoc import VersionLockedError
 from tests.test_app_components import AppTestCase
 from tests.test_jobs_app import clear_jobs
 from tests.test_jobs_edits import ThreadedEditCase, only_job
+from tests.test_radiopurity import fixture
 
 
 def upload_names(app) -> set:
@@ -543,6 +546,91 @@ class TestImportFile(MutationCase):
         self.assertEqual(self.upload(b'[]', version='t').status_code, 403)
         self.assertEqual(models.Job.objects.count(), 0)
         self.assertEqual(self.uploads_left(), set())
+
+
+def stubbed_records():
+    """ Two radiopurity records with the ids r1 and r2, from the fixture """
+    records, _ = rp.parse_results(fixture('mumetal'))
+    for record, recid in zip(records, ['r1', 'r2']):
+        record.raw = {**record.raw, '_id': recid}
+    return records[:2]
+
+
+class StubbedSearch:
+    """ `rp.search` returns two records, or raises, without the network """
+    def stub_search(self):
+        patcher = mock.patch.object(rp, 'search', return_value=(
+            stubbed_records(), []))
+        self.search = patcher.start()
+        self.addCleanup(patcher.stop)
+
+
+class TestImportAssays(StubbedSearch, MutationCase):
+    def setUp(self):
+        super().setUp()
+        self.stub_search()
+
+    def post(self, selected, version='b'):
+        return self.client.post(self.url('radiopurity.import_selected',
+                                         version),
+                                data={'q': 'copper', 'id': selected})
+
+    def test_each_selected_record_is_a_result(self):
+        response = self.post(['r1', 'missing', 'r2'])
+        self.assertEqual(response.status_code, 302)
+        job = only_job()
+        self.assertEqual(job.kind, 'import_assays')
+        self.assertEqual([r['ok'] for r in job.result['results']],
+                         [True, False, True])
+        self.assertEqual(Assay.select_version('b').count(), 2)
+        text = self.html(self.client.get(response.headers['Location']))
+        self.assertIn('Imported 2 assays', text)
+        self.assertIn('Could not import missing: no longer in the search '
+                      'results', text)
+
+    def test_a_search_failure_is_flashed_and_goes_back(self):
+        self.search.side_effect = rp.RadiopurityError('down')
+        response = self.post(['r1'])
+        self.assertEqual(only_job().status, 'failed')
+        self.assertEqual(Assay.select_version('b').count(), 0)
+        self.assertIn('down', self.html(self.client.get(
+            response.headers['Location'])))
+
+    def test_nothing_selected_makes_no_job(self):
+        self.post([])
+        self.assertEqual(models.Job.objects.count(), 0)
+        self.search.assert_not_called()
+
+    def test_the_search_page_stays_synchronous(self):
+        """ GET reads only: it renders the results at once, makes no job
+        and saves nothing """
+        response = self.client.get(self.url('radiopurity.search', 'b',
+                                            q='copper'))
+        self.assertEqual(response.status_code, 200)
+        self.search.assert_called_once()
+        self.assertEqual(models.Job.objects.count(), 0)
+        self.assertEqual(Assay.select_version('b').count(), 0)
+
+    def test_read_only(self):
+        vc.create_tag('t', 'main')
+        self.assertEqual(self.post(['r1'], 't').status_code, 403)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+
+class TestImportAssaysInTheBackground(StubbedSearch, ThreadedEditCase):
+    def test_waits_for_a_locked_version(self):
+        self.stub_search()
+        token = acquire_lock('b', 'a merge')
+        try:
+            response = self.client.post(
+                self.url('radiopurity.import_selected', 'b'),
+                data={'q': 'copper', 'id': ['r1', 'r2']})
+            self.assertEqual(response.status_code, 303)
+            self.assertEqual(Assay.select_version('b').count(), 0)
+        finally:
+            release_lock('b', token)
+        self.assertEqual(self.finish(only_job().id).status, 'succeeded')
+        self.assertEqual(Assay.select_version('b').count(), 2)
 
 
 if __name__ == '__main__':

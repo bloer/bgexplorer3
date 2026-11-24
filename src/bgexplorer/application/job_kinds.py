@@ -16,7 +16,7 @@ from mongoengine import ValidationError
 from pint.errors import PintError
 from werkzeug.datastructures import MultiDict
 from .. import jobs
-from ..models import signals
+from ..models import radiopurity as rp, signals
 from ..models.component import Component, LocationMode
 from ..models.fields import InlineAttachment
 from ..models.hiteff import HitEfficiency
@@ -556,6 +556,41 @@ def import_documents_file(params):
     return summarise(results, messages=import_report_messages(report),
                      redirect=build_url(f'{cls.__name__.lower()}.overview',
                                         active_version=version))
+
+
+@jobs.job_kind('import_assays', label='Importing assays from radiopurity.org',
+               **EDIT)
+@reported
+def import_assays(params):
+    """ `params`: version, term, synonyms, selected (record ids). The search
+    is made again here rather than trusting values sent by the client """
+    version = params['version']
+    check_writable(version)
+    jobs.progress(0, stage='searching')
+    try:
+        records, _ = rp.search(params['term'], params['synonyms'])
+    except rp.RadiopurityError as e:
+        raise Reported(str(e), 502) from e
+    byid = {r.id: r for r in records}
+    names = []
+
+    def one(recid):
+        record = byid.get(recid)
+        if record is None:
+            raise LookupError("no longer in the search results")
+        assay = record.to_assay(version)
+        assay.save()
+        names.append(assay.name)
+        return build_url('emissionspec.view', objid=str(assay.original_id),
+                         active_version=version)
+    results = run_items(version, params['selected'], one, 'importing')
+    messages = report_messages('import', 'Imported', results, 'assay')
+    if names and messages and messages[0][1] == 'success':
+        messages[0][0] += ': ' + ', '.join(names)
+    return summarise(results, messages=messages,
+                     redirect=build_url('emissionspec.overview',
+                                        active_version=version)
+                     if names else None)
 
 
 @jobs.job_kind('save_settings', label='Saving version settings', **EDIT)
