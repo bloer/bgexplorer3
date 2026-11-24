@@ -8,6 +8,7 @@ import flask
 from mongoengine import Q
 from mongoengine import fields as mf
 from ..models.budget import BudgetFilter
+from ..models.common import UnitMismatchError
 from ..models.component import Component
 from . import tables
 from .api import APIError
@@ -27,11 +28,15 @@ def object_table(name, collections):
 
 
 def api_errors(view):
-    """ A ValueError (bad parameter, unit mismatch) is the client's fault """
+    """ A ValueError (a bad parameter) is the client's fault; a unit mismatch
+    in the saved data is not, and goes on to the app's 500 handler
+    """
     @functools.wraps(view)
     def wrapper(*args, **kwargs):
         try:
             return view(*args, **kwargs)
+        except UnitMismatchError:
+            raise
         except ValueError as error:
             raise APIError(str(error), status=400) from error
     return wrapper

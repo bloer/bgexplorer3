@@ -3,7 +3,8 @@
 A cell is ``{'v': typed value, 'text': display text, 'sort': sort key,
 'href': link or None}``; ``format='latex'`` wraps maths in ``\\(...\\)`` for
 MathJax, ``'plain'`` is text only.  Builders may add optional keys (``class``,
-``title``, ``note``, ``badge``, ``parts``, ``layout``, ``unit``).
+``title``, ``items``, ``parts``, ``layout``, ``unit``); ``note`` is a key of
+the entries of ``parts``, not of a cell.
 """
 import datetime
 import enum

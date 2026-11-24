@@ -426,7 +426,8 @@ class TestAudit(UnitTestCase):
         response = self.client.get(f'/api/v1/versions/main/component/'
                                    f'{self.comp.original_id}'
                                    '/tabledata/contributions')
-        self.assertEqual(response.status_code, 400)
+        # saved data that does not fit together is not the client's fault
+        self.assertEqual(response.status_code, 500)
         self.assertIn('not the display unit',
                       response.get_json()['error']['message'])
         response = self.client.get(self.url('component.dashboard_json',

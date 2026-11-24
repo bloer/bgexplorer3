@@ -437,8 +437,10 @@ Bulk works on `sourceterm` too, which is the only write that collection has.
 | `403` | the version is a tag, i.e. read-only: no write is possible. For a bulk request this is answered before anything is done |
 | `404` | no such version, collection or document |
 | `405` | a write to `sourceterm` other than bulk, with an `Allow` header |
+| `409` | a job that you waited for was cancelled, or a merge can't be done |
 | `412` | `If-Match` does not match the document (below) |
 | `415` | a `POST`, `PUT` or `PATCH` without `Content-Type: application/json` |
+| `500` | a job failed unexpectedly, or the saved data has units that don't fit together |
 
 ### Concurrency and background jobs
 
@@ -587,9 +589,12 @@ and `data`:
   searchable, visible}`, the first the component and the others one per result
   shown by the version's settings. Each row is `{id, class, cells}`, `cells` a
   list in the order of `columns`, and the response also has `count`, `ntotal`
-  and `filtered`.
+  and `filtered`. A row's `id` is `null` (a contribution is not a document)
+  and its `class` a CSS string such as `component depth0`.
 - `billofmaterials` has the same shape; its columns also have `group` and
-  `units`, and an assembly's rows `class: "bom-assembly"`.
+  `units`, and an assembly's rows `class: "bom-assembly"`. A row's `id` is its
+  placement path: the ids of the placements from the root, then the id of the
+  component, joined by dots.
 - `sourceterms` is paged and ordered by the server like a collection, and
   answers the same envelope (`draw`, `recordsTotal`, `recordsFiltered`,
   `data`), with `cells` by path as above. It takes `relativeto`, `start`,
@@ -598,7 +603,7 @@ and `data`:
   `emissionrate`, `location` and `hiteffs`. The only fields to order by are
   `assemblyPathStr`, `source.name` and `location`, and the search is in those
   three. A row's `id` is the id of the source term (the one the
-  [bulk](#bulk) endpoints take).
+  [bulk](#bulk) endpoints take) and its `class` is `sourceterm`.
 
 ### Errors
 
@@ -609,6 +614,7 @@ a bad `start`, `length` or `draw`).
 |--------|------|
 | `400` | `fields` missing, empty, with more than 40 paths or naming no field; a `format`, `type`, `start`, `length`, `draw` or order that is not allowed; a `search` without a text field; `filters` that are not valid JSON or name a placement that does not exist; `contributions` of a spec or hit efficiency without `relativeto` |
 | `404` | no such version, collection (or one without tables), document or table, a table that the collection does not have (`billofmaterials` of `emission`), or a `relativeto` that is not a component of the version |
+| `500` | the saved data has units that don't fit together (the message says which); fix the data and ask again |
 
 ```sh
 curl -b cookies.txt \
