@@ -8,7 +8,8 @@ import unittest
 
 NEEDS_NO_VIEWS = ('bgexplorer.application.job_kinds',
                   'bgexplorer.application.api',
-                  'bgexplorer.application.documents')
+                  'bgexplorer.application.documents',
+                  'bgexplorer.application.etag')
 
 
 def loaded_after_import(module: str) -> set:
