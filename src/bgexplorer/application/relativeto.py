@@ -13,7 +13,7 @@ from ..models.component import Component
 # blueprints whose pages show things relative to a component
 BLUEPRINTS = ('component', 'emissionspec', 'hitefficiency')
 # endpoints in those blueprints whose links keep the component
-STICKY = ('overview', 'view', 'sourceterms', 'results', 'results_table',
+STICKY = ('overview', 'view', 'sourceterms', 'results',
           'dashboard_json', 'spectrum_json', 'choose_relativeto',
           'sourceterm_rows')
 # the pages that a component can be chosen for, and are returned to after

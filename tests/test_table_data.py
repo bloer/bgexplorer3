@@ -4,6 +4,7 @@ import json
 import unittest
 from unittest import mock
 import numpy as np
+from bson import ObjectId
 from bgexplorer.application import table_api, table_data, tables
 from bgexplorer.application.table_data import format_cell
 from bgexplorer.application.tables import collection_of
@@ -12,6 +13,8 @@ from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import PublicationInfo, units
 from bgexplorer.models.component import (Assembly, Component, Placement,
                                          PurchaseInfo)
+from bgexplorer.models.budget import table
+from bgexplorer.models.budget.filters import BudgetFilter
 from bgexplorer.models.cosmogenic import ActivatedMaterial, CosmogenicIsotope
 from bgexplorer.models.emissionspec import (EmissionSource, EmissionSpec,
                                             SourceCategory)
@@ -256,3 +259,77 @@ class TestTableApi(TableFixture):
             self.assertTrue(
                 self.url(f'{endpoint}.view', objid='x')
                 .startswith(f'/explore/main/{collection}/'), collection)
+
+
+class TestContributions(TableFixture):
+    def test_rows_match_the_model(self):
+        data = self.table(self.a2, 'contributions').get_json()
+        expected = table(self.a2, BudgetFilter.from_json(None))
+        self.assertEqual([r['cells'][0]['text'] for r in data['data']],
+                         [r['label'] for r in expected['rows']])
+        self.assertEqual([r['class'] for r in data['data']],
+                         [f"component depth{r['depth']}"
+                          for r in expected['rows']])
+        self.assertEqual([c['title'] for c in data['columns']][:2],
+                         ['Component', 'Value [mdru]'])
+        self.assertEqual(len(data['columns']), len(data['data'][0]['cells']))
+        self.assertEqual((data['count'], data['ntotal'], data['filtered']),
+                         (expected['count'], expected['ntotal'], False))
+        json.dumps(data, allow_nan=False)
+
+    def test_format(self):
+        def values(**query):
+            data = self.table(self.a2, 'contributions', **query).get_json()
+            return [c for r in data['data'] for c in r['cells'][1:]
+                    if c['text']]
+        latex = values(format='latex')
+        self.assertTrue(latex)
+        self.assertTrue(all(c['text'].startswith('\\(') for c in latex))
+        plain = values()
+        self.assertFalse(any('\\(' in c['text'] for c in plain))
+        self.assertEqual([c['v'] for c in plain], [c['v'] for c in latex])
+
+    def test_filtered(self):
+        data = self.table(self.a2, 'contributions',
+                          filters='{"material": [{"key": "copper"}]}'
+                          ).get_json()
+        self.assertTrue(data['filtered'])
+        self.assertTrue(0 < data['count'] < data['ntotal'])
+
+    def test_relative_to(self):
+        data = self.table(self.a1, 'contributions',
+                          relativeto=str(self.a2.original_id)).get_json()
+        labels = [r['cells'][0]['text'] for r in data['data']]
+        self.assertIn('c2 label', labels)
+
+    def test_needs_a_component(self):
+        response = self.table(self.assay, 'contributions')
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Choose a component',
+                      response.get_json()['error']['message'])
+        response = self.table(self.assay, 'contributions',
+                              relativeto=str(self.a2.original_id))
+        self.assertEqual(response.status_code, 200)
+
+    def test_errors(self):
+        self.assertEqual(self.table(self.a2, 'contributions',
+                                    filters='nope').status_code, 400)
+        self.assertEqual(self.table(self.a2, 'contributions',
+                                    format='html').status_code, 400)
+        self.assertEqual(self.table(self.a2, 'contributions',
+                                    relativeto=str(ObjectId())).status_code,
+                         404)
+        self.assertEqual(self.get('/component/not-an-id/tabledata/contributions'
+                                  ).status_code, 404)
+
+    def test_etag(self):
+        path = f'{API}/versions/main/component/{self.a2.original_id}' \
+               '/tabledata/contributions'
+        first = self.client.get(path)
+        etag = first.headers['ETag']
+        again = self.client.get(path, headers={'If-None-Match': etag})
+        self.assertEqual(again.status_code, 304)
+        self.c3.name = 'renamed'
+        self.c3.save()
+        changed = self.client.get(path, headers={'If-None-Match': etag})
+        self.assertEqual(changed.status_code, 200)

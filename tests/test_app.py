@@ -45,8 +45,7 @@ EXPECTED_STATUS = {'admin.logo': 404,  # no logo is set
                    'api.plan_merge': 400,  # needs a source version
                    # results of these need a component to be relative to
                    **{f'{bp}.{ep}': 400 for bp in ('emissionspec', 'hitefficiency')
-                      for ep in ('results_table', 'dashboard_json',
-                                 'spectrum_json')}}
+                      for ep in ('dashboard_json', 'spectrum_json')}}
 
 
 def reset_database():

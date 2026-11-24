@@ -766,30 +766,12 @@ class CollectionViews(flask.Blueprint):
                             for path, label in result['breadcrumb']],
                 charts=charts)
 
-        @self.get('/<objid>/results_table')
-        def results_table():
-            """ The contributions table for the `filters` in BudgetFilter
-            JSON format
-            """
-            if self._needs_relativeto():
-                return self._relativeto_error()
-            try:
-                filters = BudgetFilter.from_json(
-                    flask.request.args.get('filters'))
-                result = table(flask.g.object, filters,
-                               relativeto=flask.g.get('relativeto'))
-            except ValueError as e:
-                return markupsafe.escape(str(e)), 400
-            return flask.render_template(
-                'results_table.html', table=result, unit_str=unit_str,
-                filtered=bool(filters.entries or filters.root))
-
         @self.get('/<objid>/results')
         def results():
             if self._needs_relativeto():
                 return self.render_picker('results')
-            # only the headings; the rows come from results_table, which
-            # the page requests after it is drawn
+            # only the headings; the rows come from the contributions table
+            # endpoint, which the page requests after it is drawn
             return flask.render_template(
                 'results.html', groupby=GROUPBY,
                 scalars=available_scalars(flask.g.active_version),

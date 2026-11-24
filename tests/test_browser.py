@@ -500,6 +500,45 @@ class TestPlotsInBrowser(BrowserTestCase):
         self.assertLess(band['y'][4], hist[2].ppf(0.9))
 
 
+class TestTablesInBrowser(BrowserTestCase):
+    """ The tables rendered from the table data endpoints """
+    def setUp(self):
+        super().setUp()
+        vc.create_version('main')
+        HitEfficiency(source='Th232', location='c1',
+                      scalars=dict(v1='0.1 +- 0.01 dru/mBq')).save()
+        HitEfficiency(source='K40', location='c2',
+                      scalars=dict(v1='0.3 +- 0.03 dru/mBq')).save()
+        self.e1 = EmissionSpec(name='e1', sources=[
+            EmissionSource(name='Th232', rate='10 +- 1 mBq/kg'),
+            EmissionSource(name='K40', rate='<25 mBq/kg')]).save()
+        self.c1 = Component(name='c1', mass='2 kg', location='c1',
+                            material='copper', specs=[self.e1]).save()
+        self.c2 = Component(name='c2', mass='1 kg', location='c2',
+                            material='steel', specs=[self.e1]).save()
+        self.a1 = Assembly(name='a1', children=[
+            Placement(component=self.c1, weight=2),
+            Placement(component=self.c2)]).save()
+
+    def loaded(self, page, selector):
+        page.wait_for_function(
+            """(selector) => !document.querySelector(selector)
+                .classList.contains('loading')""", arg=selector, timeout=5000)
+
+    def test_results_table(self):
+        page = self.open(self.url('component.results', object=self.a1))
+        self.loaded(page, '#resultstable')
+        self.assertEqual(page.locator(
+            '#resultstable tbody td:first-child').all_inner_texts(),
+            ['a1', 'c1', 'c2'])
+        self.assertEqual(page.locator(
+            '#resultstable tr.component.depth1').count(), 2)
+        # typeset by MathJax or plain, but never empty
+        self.assertTrue(page.locator(
+            '#resultstable tbody tr:first-child td:nth-child(2)'
+            ).inner_text().strip())
+
+
 class TestEmissionSpecEditor(BrowserTestCase):
     def setUp(self):
         super().setUp()

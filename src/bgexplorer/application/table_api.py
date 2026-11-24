@@ -4,6 +4,7 @@
 import functools
 import bson.errors
 import flask
+from ..models.budget import BudgetFilter
 from ..models.component import Component
 from . import tables
 from .api import APIError
@@ -57,6 +58,19 @@ def relativeto(version):
     """ The component the page is relative to (``?relativeto=<id>``), or None """
     objid = flask.request.args.get('relativeto')
     return load(Component, version, objid) if objid else None
+
+
+RESULT_COLLECTIONS = ('component', 'emission', 'hiteff')
+
+
+@object_table('contributions', RESULT_COLLECTIONS)
+def contributions_table(obj, fmt, version):
+    relative = relativeto(version)
+    if not isinstance(obj, Component) and relative is None:
+        raise APIError('Choose a component to show these results relative to',
+                       status=400)
+    filters = BudgetFilter.from_json(flask.request.args.get('filters'))
+    return tables.contributions(obj, filters, relative, fmt)
 
 
 def register(api):

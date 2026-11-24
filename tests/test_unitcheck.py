@@ -419,14 +419,16 @@ class TestAudit(UnitTestCase):
         unexplained error
         """
         self.bad_hiteff()
-        # the page has no table to fail; its request for the rows is reported
+        # the page has no table to fail; the request for the rows is reported
         response = self.client.get(self.url('component.results',
                                             object=self.comp))
         self.assertEqual(response.status_code, 200)
-        response = self.client.get(self.url('component.results_table',
-                                            object=self.comp))
+        response = self.client.get(f'/api/v1/versions/main/component/'
+                                   f'{self.comp.original_id}'
+                                   '/tabledata/contributions')
         self.assertEqual(response.status_code, 400)
-        self.assertIn('not the display unit', self.html(response))
+        self.assertIn('not the display unit',
+                      response.get_json()['error']['message'])
         response = self.client.get(self.url('component.dashboard_json',
                                             object=self.comp))
         self.assertEqual(response.status_code, 400)
