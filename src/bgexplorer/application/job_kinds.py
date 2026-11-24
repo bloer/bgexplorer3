@@ -5,8 +5,11 @@ The jobs that edit a version are serial: one at a time per version, in the
 order they were submitted. They wait, rather than fail, while another
 operation such as a merge has the version locked.
 """
+import contextlib
 import functools
+import logging
 import os
+from typing import Optional
 from mongoengine import ValidationError
 from werkzeug.datastructures import MultiDict
 from .. import jobs
@@ -20,7 +23,9 @@ from ..versioning.verdoc import check_writable, VersionLockedError
 from .api import APIError, update_settings, plan_to_json
 from .documents import DOCUMENT_CLASSES, load_document, subclass_named
 from .forms import update_object, list_snapshot, edited_rows
-from .jobs import build_url, export_path
+from .jobs import build_url, export_path, remove_upload
+
+log = logging.getLogger(__name__)
 
 EDIT = dict(serial=True, retry_on=(VersionLockedError,))
 # operations on a whole version wait for everything else to end, and
@@ -66,6 +71,70 @@ def reported(func):
         except ValueError as e:
             raise Reported(str(e), 400) from e
     return wrapper
+
+
+# failures a bulk message names one by one; the rest are counted
+MAX_LISTED = 5
+
+
+def error_text(error: BaseException) -> str:
+    """ What a page shows for an error: its first argument, if it has one,
+    so that a KeyError isn't shown in quotes """
+    if error.args:
+        return str(error.args[0])
+    return type(error).__name__
+
+
+def item_ok(item_id, url: Optional[str] = None) -> dict:
+    return {'id': str(item_id), 'ok': True, 'error': None, 'url': url}
+
+
+def item_failed(item_id, error: str) -> dict:
+    return {'id': str(item_id), 'ok': False, 'error': error, 'url': None}
+
+
+def summarise(results: list, **extra) -> dict:
+    """ The result of a bulk kind: the outcome of each item and the counts,
+    and `extra` keys such as `messages` and `redirect` """
+    succeeded = sum(1 for r in results if r['ok'])
+    return {'results': results, 'succeeded': succeeded,
+            'failed': len(results) - succeeded, **extra}
+
+
+def report_messages(verb: str, past: str, results: list,
+                    noun: str = 'item') -> list:
+    """ Flash messages for the results of a bulk job: how many were done and
+    which were not, and why. e.g. ('delete', 'Deleted', results, 'document') """
+    done = sum(1 for r in results if r['ok'])
+    failed = [r for r in results if not r['ok']]
+    messages = []
+    if done:
+        messages.append([f"{past} {done} {noun}{'' if done == 1 else 's'}",
+                         'success'])
+    for r in failed[:MAX_LISTED]:
+        messages.append([f"Could not {verb} {r['id']}: {r['error']}",
+                         'danger'])
+    if len(failed) > MAX_LISTED:
+        messages.append([f"and {len(failed) - MAX_LISTED} more failed",
+                         'danger'])
+    if not results:
+        messages.append(["Nothing was selected", 'warning'])
+    return messages
+
+
+@contextlib.contextmanager
+def consumed_upload(path: str):
+    """ Remove the uploaded file at `path` when the job is over. Not when it
+    is about to be retried because the version is locked, which needs it """
+    try:
+        yield path
+    except VersionLockedError:
+        raise
+    except BaseException:
+        remove_upload(path)
+        raise
+    else:
+        remove_upload(path)
 
 
 def _view_url(cls, version: str, obj) -> str:
@@ -221,7 +290,7 @@ def import_version_file(params):
     editable and description """
     tag = params['version_tag']
     jobs.progress(0, stage='importing')
-    try:
+    with consumed_upload(params['path']):
         with open(params['path'], 'rb') as fileobj:
             try:
                 archive.import_version(fileobj, tag,
@@ -230,11 +299,6 @@ def import_version_file(params):
             except KeyError as e:
                 raise Reported(str(e.args[0]), 409,
                                {'version_tag': "already exists"}) from e
-    finally:
-        try:
-            os.remove(params['path'])
-        except FileNotFoundError:
-            pass
     return {'version_tag': tag,
             'messages': [[f"Imported '{tag}'", 'success']],
             'redirect': build_url('overview', active_version=tag)}

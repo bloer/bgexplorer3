@@ -14,7 +14,8 @@ from flask_login import current_user
 from .. import jobs as core
 from ..jobs import models, maintenance as job_maintenance
 from ..models.users import Role
-from ..versioning.verdoc import current_user_name
+from ..versioning.verdoc import (check_writable, current_user_name,
+                                 ReadOnlyVersionError, VersionLockedError)
 from . import auth
 
 log = logging.getLogger(__name__)
@@ -72,6 +73,41 @@ def files_dir() -> str:
 def new_upload_path() -> str:
     """ A path in `files_dir` for a file to be uploaded for a job """
     return os.path.join(files_dir(), f'upload-{uuid.uuid4().hex}.bgx')
+
+
+def save_upload(upload) -> str:
+    """ Save an uploaded file for a job, which takes it by path and removes
+    it. Returns the path """
+    path = new_upload_path()
+    upload.save(path)
+    return path
+
+
+def remove_upload(path: str) -> None:
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+
+
+def reject_read_only(version: str) -> None:
+    """ Refuse a change to a tag or other read-only version at once, as a
+    403 whose message says that nobody may change it ("Version 't' is
+    read-only: you don't have permission to change it ..."). This is a
+    permission, not a transient state: it cannot be cured by waiting.
+
+    A version that is only locked at the moment (a merge or another job is
+    running) is accepted, because that is transient: the job waits for the
+    lock to end (`retry_on=VersionLockedError`) and the page says "queued".
+    """
+    try:
+        check_writable(version)
+    except VersionLockedError:
+        pass
+    except ReadOnlyVersionError as e:
+        raise ReadOnlyVersionError(
+            f"{e}: you don't have permission to change it. Make your change "
+            "in an editable version (clone it first if need be).") from e
 
 
 def export_path(job_id: str) -> str:
