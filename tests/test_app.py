@@ -9,6 +9,7 @@ import mongoengine
 from bson import ObjectId
 from io import BytesIO
 from html import unescape
+from bgexplorer.application import documents_api
 from bgexplorer.application.app import create_app
 from bgexplorer.models.component import Component, Assembly, Placement
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
@@ -97,6 +98,20 @@ class AppSmokeTest:
                 values['active_version'] = self.version
             # items not loaded from the active version are named 'itemid'
             itemkey = 'objid' if 'objid' in rule.arguments else 'itemid'
+            if 'collection' in rule.arguments:
+                # the document API: one rule for every collection
+                for collection, cls in documents_api.COLLECTIONS.items():
+                    if itemkey in rule.arguments:
+                        objects = list(cls.select_version(
+                            self.version)[:self.maxobjects])
+                    else:
+                        objects = [None]
+                    for obj in objects:
+                        built = dict(values, collection=collection)
+                        if obj is not None:
+                            built[itemkey] = str(obj.original_id)
+                        yield rule.endpoint, rule.build(built)[1]
+                continue
             if itemkey not in rule.arguments:
                 objects = [None]
             else:
@@ -146,7 +161,9 @@ class AppSmokeTest:
                          'activatedmaterial.view',
                          'activatedmaterial.get_attachment',
                          'versions.new', 'versions.delete',
-                         'edit_settings', 'api.list_versions', 'api.get_version'):
+                         'edit_settings', 'api.list_versions',
+                         'api.get_version', 'api.list_documents',
+                         'api.get_document'):
             self.assertIn(endpoint, tested)
 
     @unittest.skipUnless(KNOWN_BROKEN, "no known broken pages")

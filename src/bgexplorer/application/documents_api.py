@@ -17,9 +17,9 @@ from ..models.fields import (HistogramField, QuantityField, get_fromstr,
                              utostr)
 from ..models.sourceterm import SourceTerm
 from ..versioning.verdoc import derived_fields
-from .api import APIError, get_json_object, parse_field
+from .api import APIError, get_json_object, get_version_record, parse_field
 from .documents import DOCUMENT_CLASSES, subclass_named
-from .etag import check_preconditions
+from .etag import add_validators, check_preconditions
 
 # stored keys that are not part of the public document: the public `id` is
 # the `original_id`, and a version's tags are the version's business
@@ -440,3 +440,52 @@ def bulk_result(result: dict) -> dict:
         rows.append(row)
     return {'results': rows, 'succeeded': result['succeeded'],
             'failed': result['failed']}
+
+
+def resolve(collection: str):
+    """ (class, version tag) for a request, or APIError(404) for a version
+    that does not exist """
+    tag = flask.g.active_version
+    get_version_record(tag)
+    return COLLECTIONS[collection], tag
+
+
+def document_response(doc, status: int = 200):
+    response = flask.jsonify(document_json(doc))
+    response.status_code = status
+    return response if doc.VERSION_DERIVED else add_validators(response, doc)
+
+
+def add_document_routes(api):
+    """ Add the routes of the documents to the API blueprint `api`. Call
+    before the blueprint is registered, and after the `objid` converter is """
+    base = ('/versions/<active_version>/<any('
+            + ','.join(COLLECTIONS) + '):collection>')
+    one = base + '/<objid:objid>'
+
+    @api.get(base)
+    def list_documents(collection):
+        cls, tag = resolve(collection)
+        asked = requested_fields(visible_names(cls))
+        limit = query_int('limit', 100, 1, MAX_PAGE)
+        offset = query_int('offset', 0, 0)
+        sort = flask.request.args.get('sort', '-modified')
+        if sort not in ('modified', '-modified'):
+            raise APIError("sort must be 'modified' or '-modified'",
+                           fields={'sort': "must be 'modified' or "
+                                           "'-modified'"})
+        query = cls.select_version(tag)
+        total = query.count()
+        rows = fields_query(query, asked).order_by(
+            sort, 'id').skip(offset).limit(limit)
+        return flask.jsonify({
+            'items': [document_json(doc, asked) for doc in rows],
+            'total': total, 'limit': limit, 'offset': offset})
+
+    @api.get(one)
+    def get_document(collection, objid):
+        cls, tag = resolve(collection)
+        doc = fetch_document(cls, tag, objid, whole=True)
+        if not cls.VERSION_DERIVED:
+            check_preconditions(doc, flask.request)
+        return document_response(doc)

@@ -1,10 +1,12 @@
 """ The JSON API of the documents """
+import datetime
 import json
 import unittest
 import uuid
 import mongoengine
 import numpy as np
 from bson import ObjectId
+from werkzeug.exceptions import MethodNotAllowed, NotFound
 from bgexplorer.application import documents_api
 from bgexplorer.application.api import APIError
 from bgexplorer.application.app import create_app
@@ -656,3 +658,206 @@ class TestCollections(unittest.TestCase):
         self.assertIn('spectra', documents_api.visible_names(HitEfficiency))
         for name in ('_id', '_cls', 'original_id', 'version_tags'):
             self.assertNotIn(name, documents_api.visible_names(Component))
+
+
+class TestList(DocCase):
+    def get(self, collection, **query):
+        return self.client.get(self.url(collection), query_string=query)
+
+    def test_a_list_has_items_the_total_and_the_page(self):
+        r = self.get('component')
+        self.assertEqual(r.status_code, 200)
+        body = r.get_json()
+        self.assertEqual(sorted(d['name'] for d in body['items']),
+                         ['a1', 'c1'])
+        self.assertEqual((body['total'], body['limit'], body['offset']),
+                         (2, 100, 0))
+        self.assertEqual({d['type'] for d in body['items']},
+                         {'component', 'assembly'})
+
+    def test_the_default_leaves_out_spectra_and_fields_asks_for_them(self):
+        row = self.get('hiteff').get_json()['items'][0]
+        self.assertNotIn('spectra', row)
+        self.assertEqual(row['spectra_keys'], ['s1'])
+        row = self.get('hiteff', fields='source,spectra').get_json()[
+            'items'][0]
+        self.assertEqual(sorted(row), ['id', 'source', 'spectra'])
+        self.assertEqual(list(row['spectra']), ['s1'])
+        self.assertEqual(row['source'], 'K40')
+
+    def test_fields_limits_the_keys_but_keeps_the_id(self):
+        rows = self.get('component', fields='name').get_json()['items']
+        self.assertTrue(all(sorted(r) == ['id', 'name'] for r in rows))
+
+    def test_a_subclass_field_can_be_asked_of_the_collection(self):
+        rows = {r['id']: r for r in self.get(
+            'component', fields='children').get_json()['items']}
+        self.assertEqual(
+            rows[self.pid(self.assembly)]['children'][0]['component'],
+            self.pid(self.comp))
+        self.assertEqual(rows[self.pid(self.comp)],
+                         {'id': self.pid(self.comp)})
+
+    def test_paging_and_sort(self):
+        c3 = Component(name='c3', mass='1 kg').save()
+        # explicit stamps: saves in a row can share a millisecond
+        start = datetime.datetime(2020, 1, 1)
+        for days, doc in enumerate((self.comp, self.assembly, c3)):
+            Component._get_collection().update_one(
+                {'original_id': doc.original_id},
+                {'$set': {'modified': start + datetime.timedelta(days)}})
+        names = lambda **q: [d['name'] for d in self.get(
+            'component', **q).get_json()['items']]
+        self.assertEqual(names(), ['c3', 'a1', 'c1'])
+        self.assertEqual(names(sort='-modified'), ['c3', 'a1', 'c1'])
+        self.assertEqual(names(sort='modified'), ['c1', 'a1', 'c3'])
+        self.assertEqual(names(limit=1, offset=1), ['a1'])
+        body = self.get('component', limit=1).get_json()
+        self.assertEqual(body['total'], 3)
+        self.assertEqual(len(body['items']), 1)
+
+    def test_bad_queries_are_400_with_the_parameter(self):
+        for query, field in ((dict(limit=0), 'limit'),
+                             (dict(limit=501), 'limit'),
+                             (dict(limit='x'), 'limit'),
+                             (dict(offset=-1), 'offset'),
+                             (dict(sort='name'), 'sort'),
+                             (dict(fields='bogus'), 'fields'),
+                             (dict(fields=''), 'fields')):
+            with self.subTest(query=query):
+                self.assertError(self.get('component', **query), 400, field)
+
+    def test_the_list_validator_changes_after_a_write(self):
+        first = self.get('component')
+        self.assertEqual(self.get('component').headers.get('ETag'),
+                         first.headers.get('ETag'))
+        c = self.whole(self.comp)
+        c.comment = 'changed'
+        c.save()
+        self.assertNotEqual(self.get('component').headers.get('ETag'),
+                            first.headers.get('ETag'))
+
+    def test_a_source_term_list_shows_its_explicit_fields_only(self):
+        rows = self.get('sourceterm').get_json()['items']
+        self.assertTrue(rows)
+        for row in rows:
+            self.assertLessEqual(set(row), {'id', 'type'}
+                                 | set(documents_api.SOURCETERM_FIELDS))
+
+    def test_an_unknown_collection_or_version_is_404(self):
+        self.assertEqual(self.client.get(
+            f'{API}/versions/main/widgets').status_code, 404)
+        self.assertError(self.client.get(self.url(
+            'component', version='nope')), 404)
+
+    def test_a_read_in_a_branch_has_the_public_id(self):
+        copy = self.diverge(self.comp)
+        rows = self.client.get(self.url('component', version='b')).get_json()[
+            'items']
+        row = next(r for r in rows if r['name'] == 'c1')
+        self.assertEqual(row['id'], self.pid(self.comp))
+        self.assertNotIn(str(copy.id), json.dumps(rows))
+
+
+class TestRead(DocCase):
+    def test_a_document_with_its_validators(self):
+        r = self.client.get(self.url('component', self.pid(self.comp)))
+        self.assertEqual(r.status_code, 200)
+        body = r.get_json()
+        self.assertEqual((body['id'], body['name'], body['type']),
+                         (self.pid(self.comp), 'c1', 'component'))
+        self.assertEqual(body['mass']['str'], '2 kg')
+        self.assertTrue(r.headers['ETag'].startswith('W/"'))
+        self.assertIn('Last-Modified', r.headers)
+
+    def test_if_none_match_gives_304_until_the_document_changes(self):
+        url = self.url('component', self.pid(self.comp))
+        etag = self.client.get(url).headers['ETag']
+        r = self.client.get(url, headers={'If-None-Match': etag})
+        self.assertEqual(r.status_code, 304)
+        self.assertEqual(r.headers['ETag'], etag)
+        c = self.whole(self.comp)
+        c.comment = 'x'
+        c.save()
+        self.assertEqual(self.client.get(
+            url, headers={'If-None-Match': etag}).status_code, 200)
+
+    def test_spectra_are_inline(self):
+        body = self.client.get(self.url(
+            'hiteff', self.pid(self.hiteff))).get_json()
+        self.assertEqual(list(body['spectra']), ['s1'])
+
+    def test_attachment_bytes_never_leave(self):
+        c = Component(name='f', mass='1 kg', attachments=[InlineAttachment(
+            filename='a.txt', data=b'\x00binary\xff')]).save()
+        body = self.client.get(self.url('component', self.pid(c))).get_json()
+        self.assertEqual(body['attachments'][0]['filename'], 'a.txt')
+        self.assertNotIn('data', body['attachments'][0])
+
+    def test_a_subclass_is_read_through_its_collection(self):
+        body = self.client.get(self.url(
+            'component', self.pid(self.assembly))).get_json()
+        self.assertEqual(body['type'], 'assembly')
+        self.assertEqual(body['children'][0]['component'],
+                         self.pid(self.comp))
+
+    def test_a_source_term_has_no_document_validators(self):
+        # the page ETag of the version is still added to a read in a version
+        term = SourceTerm.select_version('main').first()
+        r = self.client.get(self.url('sourceterm', str(term.original_id)))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()['type'], 'sourceterm')
+        self.assertNotIn('Last-Modified', r.headers)
+        self.assertFalse(r.headers.get('ETag', '').startswith('W/'))
+
+    def test_unknown_and_malformed_ids_are_404(self):
+        for objid in (str(ObjectId()), 'nonsense'):
+            self.assertError(self.client.get(
+                self.url('component', objid)), 404)
+        self.assertError(self.client.get(self.url(
+            'component', self.pid(self.hiteff))), 404)
+
+    def test_a_read_is_not_a_write(self):
+        before = self.fresh(self.comp).revision
+        self.client.get(self.url('component', self.pid(self.comp)))
+        self.assertEqual(self.fresh(self.comp).revision, before)
+
+
+class TestRouting(DocCase):
+    """ `<objid:objid>` takes ids only, so static segments next to it (plan
+    06's `tabledata`, this plan's `bulk`) are never taken for a document """
+    DOCUMENT_ENDPOINTS = {'api.get_document', 'api.list_documents'}
+
+    def endpoint(self, path, method='GET'):
+        adapter = self.app.url_map.bind('localhost')
+        try:
+            return adapter.match(f'{API}/versions/main/{path}',
+                                 method=method)[0]
+        except (NotFound, MethodNotAllowed):
+            return None
+
+    def test_a_static_segment_is_not_taken_for_an_object_id(self):
+        pid = self.pid(self.comp)
+        for collection in documents_api.COLLECTIONS:
+            with self.subTest(collection=collection):
+                self.assertNotIn(self.endpoint(f'{collection}/tabledata'),
+                                 self.DOCUMENT_ENDPOINTS)
+                self.assertNotIn(self.endpoint(
+                    f'{collection}/{pid}/tabledata/contributions'),
+                    self.DOCUMENT_ENDPOINTS)
+                self.assertNotIn(self.endpoint(f'{collection}/bulk'),
+                                 self.DOCUMENT_ENDPOINTS)
+
+    def test_a_real_id_is_still_a_document(self):
+        pid = self.pid(self.comp)
+        self.assertEqual(self.endpoint(f'component/{pid}'),
+                         'api.get_document')
+        self.assertEqual(self.endpoint(f'component/{pid.upper()}'),
+                         'api.get_document')
+        self.assertEqual(self.endpoint('component'), 'api.list_documents')
+
+    def test_anything_else_in_the_id_place_is_a_json_404(self):
+        for segment in ('nonsense', 'bulk', self.pid(self.comp)[:-1]):
+            with self.subTest(segment=segment):
+                self.assertError(self.client.get(
+                    self.url('component', segment)), 404)

@@ -9,6 +9,7 @@ import unittest
 NEEDS_NO_VIEWS = ('bgexplorer.application.job_kinds',
                   'bgexplorer.application.api',
                   'bgexplorer.application.documents',
+                  'bgexplorer.application.documents_api',
                   'bgexplorer.application.etag')
 
 

@@ -23,6 +23,7 @@ from ..models.fields import get_fromstr
 from .common import pretty_date
 from .blueprints import CollectionViews
 from .api import create_api, API_VERSION
+from .documents_api import ObjectIdConverter, add_document_routes
 from .versions import (create_versions_blueprint, edit_settings,
                        compare_versions, export_version)
 from .admin import create_admin_blueprint
@@ -84,6 +85,10 @@ def create_app(config_file=None, config=None):
     # without CORS, so doesn't need CSRF tokens
     api = create_api()
     csrf.exempt(api)
+    # a blueprint's rules are compiled when it is registered, so the converter
+    # and the routes that use it come first
+    app.url_map.converters['objid'] = ObjectIdConverter
+    add_document_routes(api)
     app.register_blueprint(api, url_prefix=f'/api/{API_VERSION}')
     app.register_blueprint(create_versions_blueprint(),
                            url_prefix='/versions')
