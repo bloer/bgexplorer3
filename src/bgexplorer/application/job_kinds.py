@@ -340,9 +340,11 @@ def add_attachment(params):
     """ `params`: cls, version, objid, path (of the uploaded file, which is
     removed), filename, mimetype, description """
     version = params['version']
-    cls = DOCUMENT_CLASSES[params['cls']]
-    check_writable(version)
+    # everything that can fail is inside, so that the file is removed
+    # (unless the version is only locked, when the job is retried)
     with consumed_upload(params['path']):
+        cls = DOCUMENT_CLASSES[params['cls']]
+        check_writable(version)
         doc = load_document(cls, version, params['objid'])
         with open(params['path'], 'rb') as fileobj:
             data = fileobj.read()

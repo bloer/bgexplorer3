@@ -110,6 +110,21 @@ class TestAttachments(MutationCase):
             'emissionspec.attachments', 'b', object=self.e1))))
         self.assertEqual(self.attachments(), [])
 
+    def test_a_version_that_became_read_only_removes_the_upload(self):
+        """ The version was tagged while the job was queued """
+        vc.create_tag('t', 'main')
+        path = appjobs.save_upload(
+            mock.Mock(save=lambda path: open(path, 'wb').close()))
+        self.assertEqual(len(self.uploads_left()), 1)
+        with self.assertRaises(job_kinds.Reported) as raised:
+            job_kinds.add_attachment({
+                'cls': 'EmissionSpec', 'version': 't',
+                'objid': str(self.e1.original_id), 'path': path,
+                'filename': 'note.txt', 'mimetype': 'text/plain',
+                'description': 'a note'})
+        self.assertIn('read-only', str(raised.exception))
+        self.assertEqual(self.uploads_left(), set())
+
     def test_read_only_makes_no_job_and_leaves_no_file(self):
         vc.create_tag('t', 'main')
         self.assertEqual(self.attach('t').status_code, 403)
