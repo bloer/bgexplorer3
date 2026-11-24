@@ -1,11 +1,13 @@
 """ The site admin pages and the maintenance functions behind them """
 import datetime
 import io
+from unittest import mock
 from bson import ObjectId
 from bgexplorer.models.component import Component, Assembly, Placement
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.settings import ApplicationSettings
+from bgexplorer.models import schema
 from bgexplorer.versioning.locks import acquire_lock
 from bgexplorer.versioning.record import now, VersionRecord
 from bgexplorer.models.sourceterm import SourceTerm, _cached
@@ -219,3 +221,36 @@ class TestAdmin(AppTestCase):
         self.assertEqual(self.client.get('/admin/').status_code, 200)
         self.assertIn('Site administration',
                       self.html(self.client.get('/admin/')))
+
+
+class TestAdminSchema(AppTestCase):
+    def maintenance(self):
+        return self.html(self.client.get(self.url('admin.maintenance_page')))
+
+    def test_stale_index_is_listed_and_can_be_dropped(self):
+        collection = SourceTerm._get_collection()
+        collection.create_index('placement_ids')
+        page = self.maintenance()
+        self.assertIn('id="syncschema"', page)
+        self.assertIn('Would drop index source_term.placement_ids_1', page)
+        response = self.client.post(self.url('admin.sync_schema'),
+                                    follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        page = self.html(response)
+        self.assertIn('Indexes are up to date', page)
+        self.assertNotIn('placement_ids_1', collection.index_information())
+        self.assertIn('id="schemainsync"', page)
+        self.assertNotIn('id="syncschema"', page)
+
+    def test_pending_migration_is_shown_without_a_button(self):
+        with mock.patch.dict(schema._migrations, {1: lambda db: None}), \
+                mock.patch.object(schema, 'SCHEMA_VERSION', 2):
+            page = self.maintenance()
+            self.assertIn('id="schemamigrate"', page)
+            self.assertIn('bgexplorer-schema upgrade', page)
+            self.assertNotIn('id="syncschema"', page)
+            response = self.client.post(self.url('admin.sync_schema'),
+                                        follow_redirects=True)
+            self.assertIn('bgexplorer-schema upgrade', self.html(response))
+        info = SourceTerm._get_collection().database['version_info']
+        self.assertEqual(info.find_one()['version'], 1)

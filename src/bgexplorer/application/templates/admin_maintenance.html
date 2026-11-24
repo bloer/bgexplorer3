@@ -18,6 +18,26 @@
     <span class="form-text">Results are recalculated when next viewed.</span>
 </form>
 
+<h2>Schema</h2>
+{% if schema_report %}
+{% set lines = schema_report.lines() %}
+<p id="schemaversion">{{ lines[0] }}</p>
+{% if schema_report.migrations %}
+<p id="schemamigrate" class="text-danger">Data migrations are pending, which only <code>bgexplorer-schema upgrade</code> runs, with the servers stopped.</p>
+{% elif schema_report.changed %}
+<ul id="schemapending">
+    {% for line in lines[1:] %}<li>{{ line }}</li>{% endfor %}
+</ul>
+<form method="POST" id="syncschema" action="{{ url_for('admin.sync_schema') }}" class="mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-warning">Update the indexes</button>
+    <span class="form-text">The server does this when it starts. Dropping an index never changes data.</span>
+</form>
+{% else %}
+<p id="schemainsync">The indexes match the models.</p>
+{% endif %}
+{% endif %}
+
 <h2>Versions</h2>
 {% set classes = (stats.versions.values() | first).counts.keys() if stats.versions else [] %}
 <table id="versions" class="table w-auto">

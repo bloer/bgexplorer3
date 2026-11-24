@@ -50,6 +50,11 @@ site admin can't be demoted or deactivated.
 
 - **Clear calculation cache**: deletes all stored calculated results. They are
   recalculated when next viewed.
+- **Schema**: the version of the database's schema and the index changes the
+  server would make. **Update the indexes** makes them; the server also does
+  this when it starts. The server never migrates data: if a migration is
+  pending it refuses to start, and this page says so and has no button. See
+  [bgexplorer-schema](cli.html#bgexplorer-schema) for the command that runs it.
 - **Rebuild source terms**: deletes and regenerates all SourceTerms of a
   branch. SourceTerms are normally kept up to date automatically; use this if
   they look wrong.
