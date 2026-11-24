@@ -7,8 +7,6 @@ operation such as a merge has the version locked.
 """
 import functools
 import os
-from bson import ObjectId
-from bson.errors import InvalidId
 from mongoengine import ValidationError
 from werkzeug.datastructures import MultiDict
 from .. import jobs
@@ -20,7 +18,7 @@ from ..versioning import control as vc
 from ..versioning.record import get_record
 from ..versioning.verdoc import check_writable, VersionLockedError
 from .api import APIError, update_settings, plan_to_json
-from .blueprints import REFERENCED_CLASSES, subclass_named
+from .documents import DOCUMENT_CLASSES, load_document, subclass_named
 from .forms import update_object, list_snapshot, edited_rows
 from .jobs import build_url, export_path
 
@@ -70,22 +68,6 @@ def reported(func):
     return wrapper
 
 
-DOCUMENT_CLASSES = {cls.__name__: cls for cls, _ in REFERENCED_CLASSES}
-
-
-def _load(cls, version: str, objid: str, whole: bool = False):
-    """ The document `objid` of `cls` in `version`. Like a request that
-    doesn't need them, leave out the large fields unless `whole` """
-    queryset = cls.select_version(version)
-    if whole:
-        queryset = queryset.all_fields()
-    try:
-        return queryset.get(original_id=ObjectId(objid))
-    except (cls.DoesNotExist, InvalidId):
-        raise LookupError(f"No {cls.__name__} with id {objid} in "
-                          f"'{version}'; it may have been deleted") from None
-
-
 def _view_url(cls, version: str, obj) -> str:
     return build_url(f'{cls.__name__.lower()}.view',
                      objid=str(obj.original_id), active_version=version)
@@ -103,12 +85,12 @@ def save_document(params):
     jobs.progress(0, stage='saving')
     owner = None
     if params['objid']:
-        obj = _load(cls, version, params['objid'])
+        obj = load_document(cls, version, params['objid'])
     else:
         klass = subclass_named(cls, params['type']) if params['type'] else cls
         obj = klass(version_tag=version)
         if params['owner']:
-            owner = _load(Component, version, params['owner'])
+            owner = load_document(Component, version, params['owner'])
             obj.owner = owner
     form = MultiDict(params['form'])
     # generated emission sources the user edits become overrides
@@ -143,7 +125,7 @@ def delete_document(params):
     version = params['version']
     cls = DOCUMENT_CLASSES[params['cls']]
     check_writable(version)
-    obj = _load(cls, version, params['objid'])
+    obj = load_document(cls, version, params['objid'])
     # only removes it from this version
     obj.delete()
     return {'messages': [[f"Deleted {obj} from {version}", 'success']],
@@ -157,7 +139,7 @@ def clone_document(params):
     version = params['version']
     cls = DOCUMENT_CLASSES[params['cls']]
     check_writable(version)
-    original = _load(cls, version, params['objid'], whole=True)
+    original = load_document(cls, version, params['objid'], whole=True)
     copy = original.clone()
     if hasattr(copy, 'name'):
         copy.name = f"{original.name} (copy)"

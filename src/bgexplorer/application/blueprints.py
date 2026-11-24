@@ -25,6 +25,7 @@ from . import jobs as appjobs
 from .api import validation_fields
 from .auth import require_for_changes, Role
 from .relativeto import TARGETS
+from .documents import REFERENCED_CLASSES, subclass_named
 from .forms import update_object, list_snapshot, edited_rows
 from ..models.histogram import Histogram
 from pint.errors import PintError
@@ -81,23 +82,6 @@ def get_or_404(queryset, objid):
         return queryset.get(original_id=ObjectId(objid))
     except queryset._document.DoesNotExist:
         flask.abort(404, f"No {queryset._document._class_name} with id {objid}")
-
-
-# versioned classes that documents refer to, and their blueprints
-REFERENCED_CLASSES = ((Component, 'component'),
-                      (EmissionSpec, 'emissionspec'),
-                      (HitEfficiency, 'hitefficiency'),
-                      (ActivatedMaterial, 'activatedmaterial'))
-
-
-def subclass_named(cls, name: str):
-    """ The subclass of `cls` (or `cls`) with the lowercase class `name`,
-    e.g. 'assembly' """
-    classes = {full.rsplit('.', 1)[-1].lower(): full
-               for full in cls._subclasses}
-    if name.lower() not in classes:
-        raise ValueError(f"Unknown type '{name}'")
-    return me.base.get_document(classes[name.lower()])
 
 
 def form_params(form) -> dict:
