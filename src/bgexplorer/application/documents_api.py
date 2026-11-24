@@ -4,16 +4,22 @@ import datetime
 import math
 import uuid
 import zlib
+import flask
 from bson import ObjectId
+from bson.errors import InvalidId
 from mongoengine import EmbeddedDocumentField, ListField, MapField
 from mongoengine.queryset.field_list import QueryFieldList
+from werkzeug.routing import BaseConverter
+from werkzeug.test import EnvironBuilder
 from ..models.arrays import decode_array, is_encoded_array
 from ..models.asymmetric import AsymmetricUncertainty
 from ..models.fields import (HistogramField, QuantityField, get_fromstr,
                              utostr)
 from ..models.sourceterm import SourceTerm
 from ..versioning.verdoc import derived_fields
-from .api import APIError, parse_field
+from .api import APIError, get_json_object, parse_field
+from .documents import DOCUMENT_CLASSES, subclass_named
+from .etag import check_preconditions
 
 # stored keys that are not part of the public document: the public `id` is
 # the `original_id`, and a version's tags are the version's business
@@ -292,3 +298,145 @@ def apply_body(doc, body: dict, replace: bool = False) -> bool:
     if changed and before is not None:
         doc.mark_overrides(changed_rows(before, override_state(doc)))
     return changed
+
+
+class ObjectIdConverter(BaseConverter):
+    """ `<objid:objid>`: a document id is 24 hex digits, so a path segment
+    that is anything else (`tabledata`, `bulk`, `nonsense`) is not an id and
+    never captured by a document route. Register it in `create_app` """
+    regex = '[0-9a-fA-F]{24}'
+
+
+# the URL name of each collection: the UI's route prefix. `type` is another
+# thing (the lowercased class name, which picks the subclass in a collection)
+COLLECTIONS = {
+    'component': DOCUMENT_CLASSES['Component'],
+    'emission': DOCUMENT_CLASSES['EmissionSpec'],
+    'hiteff': DOCUMENT_CLASSES['HitEfficiency'],
+    'activation': DOCUMENT_CLASSES['ActivatedMaterial'],
+    'sourceterm': SourceTerm,
+}
+MAX_PAGE = 500
+MAX_BULK = 1000
+
+# the collection each class (by its `type`) belongs to
+COLLECTION_OF = {member.__name__.lower(): name
+                 for name, cls in COLLECTIONS.items()
+                 for member in family(cls)}
+
+
+def visible_names(cls) -> set:
+    """ The keys a document of `cls` or a subclass can show: what `fields=`
+    may name """
+    names = {'id', 'type'}
+    for member in family(cls):
+        names |= set(public_names(member))
+    return names
+
+
+def fetch_document(cls, version: str, objid: str, whole: bool = False):
+    """ The document of `cls` that has `original_id` `objid` in `version`,
+    loaded by the class's default query, or with every field if `whole`
+    (`.all_fields()`; a write or a single read needs that). Raises
+    APIError(404) """
+    query = cls.select_version(version)
+    if whole:
+        query = query.all_fields()
+    try:
+        return query.get(original_id=ObjectId(objid))
+    except (cls.DoesNotExist, InvalidId, TypeError):
+        raise APIError(f"No such {cls.__name__.lower()}: {objid}",
+                       404) from None
+
+
+def fields_query(qs, fields):
+    """ `qs` loading only `fields` (the names a client asked for) and the
+    `original_id` that ids come from; `qs` itself if `fields` is None. The
+    `.all_fields()` first matters: under a default exclude a bare
+    `.only('spectra')` silently loads nothing for `spectra` """
+    if fields is None:
+        return qs
+    names = (set(fields) - {'id', 'type'}) | {'original_id'}
+    return qs.all_fields().only(*sorted(names))
+
+
+def resolve_type(cls, typename):
+    """ The class to create for a body's `type`: `cls` itself if none is
+    given, or the subclass of `cls` with that name. A 400 on `type` """
+    if typename is None or typename == cls.__name__.lower():
+        return cls
+    try:
+        return subclass_named(cls, typename)
+    except ValueError as e:
+        raise APIError(str(e), fields={'type': str(e)}) from e
+
+
+def require_current(doc, if_match):
+    """ Raise APIError(412) if `if_match` (the value of an `If-Match` header,
+    or None) does not match `doc`. Used by the jobs, which have no request """
+    if if_match:
+        request = EnvironBuilder(
+            method='PUT', headers={'If-Match': if_match}).get_request()
+        check_preconditions(doc, request)
+
+
+def query_int(name: str, default: int, minimum: int, maximum: int = None
+              ) -> int:
+    """ The integer query parameter `name`, or a 400 """
+    raw = flask.request.args.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = None
+    if value is None or value < minimum or (
+            maximum is not None and value > maximum):
+        bound = (f"between {minimum} and {maximum}" if maximum is not None
+                 else f"at least {minimum}")
+        raise APIError(f"{name} must be an integer {bound}",
+                       fields={name: f"must be an integer {bound}"})
+    return value
+
+
+def requested_fields(shown: set):
+    """ The set of names in the `fields` query parameter, or None if there is
+    none. A 400 for an empty list or a name that no document shows """
+    raw = flask.request.args.get('fields')
+    if raw is None:
+        return None
+    names = {name for name in raw.split(',') if name}
+    unknown = sorted(names - shown)
+    if not names:
+        raise APIError("fields is empty", fields={'fields': "no names given"})
+    if unknown:
+        raise APIError("Unknown fields: " + ', '.join(unknown),
+                       fields={'fields': "unknown: " + ', '.join(unknown)})
+    return names
+
+
+def bulk_ids() -> list:
+    """ The `ids` of a bulk request body, or a 400 """
+    ids = get_json_object().get('ids')
+    if (not isinstance(ids, list) or not ids
+            or not all(isinstance(i, str) for i in ids)):
+        raise APIError("ids must be a list of document ids",
+                       fields={'ids': "must be a non-empty list of strings"})
+    if len(ids) > MAX_BULK:
+        raise APIError(f"At most {MAX_BULK} documents at a time",
+                       fields={'ids': f"at most {MAX_BULK}"})
+    return ids
+
+
+def bulk_result(result: dict) -> dict:
+    """ The public form of a bulk kind's result: the outcome of each item
+    (and the id of the copy a clone made), without the page urls and flash
+    messages the kinds also return """
+    rows = []
+    for item in result['results']:
+        row = {'id': item['id'], 'ok': item['ok'], 'error': item['error']}
+        if item.get('copy'):
+            row['copy'] = item['copy']
+        rows.append(row)
+    return {'results': rows, 'succeeded': result['succeeded'],
+            'failed': result['failed']}

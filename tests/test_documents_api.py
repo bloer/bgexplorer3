@@ -4,9 +4,11 @@ import unittest
 import uuid
 import mongoengine
 import numpy as np
+from bson import ObjectId
 from bgexplorer.application import documents_api
 from bgexplorer.application.api import APIError
 from bgexplorer.application.app import create_app
+from bgexplorer.application.etag import document_etag
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
 from bgexplorer.models.component import Assembly, Component, Placement
@@ -524,3 +526,133 @@ class TestApplyBody(DocCase):
         others = [s for s in spec.sources if s.name != generated[0].name
                   and s.name != 'U238']
         self.assertTrue(all(s.generated_from is not None for s in others))
+
+
+class TestFetchDocument(DocCase):
+    def test_a_document_is_found_by_its_public_id(self):
+        copy = self.diverge(self.comp)
+        found = documents_api.fetch_document(
+            Component, 'b', self.pid(self.comp))
+        self.assertEqual(found.id, copy.id)
+        self.assertEqual(documents_api.fetch_document(
+            Component, 'main', self.pid(self.comp)).id, self.comp.id)
+
+    def test_a_subclass_is_found_through_its_base(self):
+        found = documents_api.fetch_document(
+            Component, 'main', self.pid(self.assembly))
+        self.assertIsInstance(found, Assembly)
+
+    def test_unknown_and_malformed_ids_are_404(self):
+        for objid in (str(ObjectId()), 'nonsense', ''):
+            with self.subTest(objid=objid):
+                with self.assertRaises(APIError) as caught:
+                    documents_api.fetch_document(Component, 'main', objid)
+                self.assertEqual(caught.exception.status, 404)
+
+    def test_a_document_of_another_version_is_404(self):
+        vc.create_version('empty')
+        with self.assertRaises(APIError) as caught:
+            documents_api.fetch_document(
+                Component, 'empty', self.pid(self.comp))
+        self.assertEqual(caught.exception.status, 404)
+
+    def test_the_default_query_leaves_out_heavy_fields_unless_whole(self):
+        c = Component(name='f', mass='1 kg', attachments=[InlineAttachment(
+            filename='a.txt', data=b'\x00binary\xff')]).save()
+        lean = documents_api.fetch_document(Component, 'main', self.pid(c))
+        self.assertFalse(lean.attachments[0].data)
+        whole = documents_api.fetch_document(
+            Component, 'main', self.pid(c), whole=True)
+        self.assertEqual(whole.attachments[0].data, b'\x00binary\xff')
+        h = documents_api.fetch_document(
+            HitEfficiency, 'main', self.pid(self.hiteff))
+        self.assertFalse(h.spectra)
+        h = documents_api.fetch_document(
+            HitEfficiency, 'main', self.pid(self.hiteff), whole=True)
+        self.assertEqual(list(h.spectra), ['s1'])
+
+
+class TestFieldsQuery(DocCase):
+    def test_none_is_the_default_query(self):
+        qs = HitEfficiency.select_version('main')
+        self.assertIs(documents_api.fields_query(qs, None), qs)
+
+    def test_a_field_the_default_excludes_is_loaded_when_asked(self):
+        h = documents_api.fields_query(
+            HitEfficiency.select_version('main'), {'spectra'}).get(
+                original_id=self.hiteff.original_id)
+        self.assertEqual(list(h.spectra), ['s1'])
+
+    def test_only_the_asked_fields_and_the_id_are_loaded(self):
+        c = documents_api.fields_query(
+            Component.select_version('main'), {'id', 'type', 'name'}).get(
+                original_id=self.comp.original_id)
+        self.assertEqual(c.name, 'c1')
+        self.assertEqual(str(c.original_id), self.pid(self.comp))
+        self.assertTrue(documents_api.left_out(c, 'mass'))
+
+    def test_a_subclass_field_can_be_asked_of_the_base(self):
+        a = documents_api.fields_query(
+            Component.select_version('main'), {'children'}).get(
+                original_id=self.assembly.original_id)
+        self.assertIsInstance(a, Assembly)
+        self.assertEqual(len(a.children), 1)
+
+
+class TestResolveType(DocCase):
+    def test_none_and_the_class_itself(self):
+        self.assertIs(documents_api.resolve_type(Component, None), Component)
+        self.assertIs(documents_api.resolve_type(Component, 'component'),
+                      Component)
+
+    def test_a_subclass(self):
+        self.assertIs(documents_api.resolve_type(Component, 'assembly'),
+                      Assembly)
+
+    def test_anything_else_is_a_400_on_type(self):
+        for name in ('hitefficiency', 'nonsense'):
+            with self.subTest(name=name):
+                with self.assertRaises(APIError) as caught:
+                    documents_api.resolve_type(Component, name)
+                self.assertEqual(caught.exception.status, 400)
+                self.assertIn('type', caught.exception.fields)
+
+
+class TestRequireCurrent(DocCase):
+    def test_a_stale_etag_is_412_and_a_current_one_passes(self):
+        c = self.fresh(self.comp)
+        documents_api.require_current(c, None)
+        documents_api.require_current(c, document_etag(c))
+        documents_api.require_current(c, '*')
+        with self.assertRaises(APIError) as caught:
+            documents_api.require_current(c, 'W/"stale"')
+        self.assertEqual(caught.exception.status, 412)
+
+
+class TestCollections(unittest.TestCase):
+    def test_the_collections_are_the_names_of_the_ui(self):
+        self.assertEqual(list(documents_api.COLLECTIONS), [
+            'component', 'emission', 'hiteff', 'activation', 'sourceterm'])
+
+    def test_a_type_belongs_to_its_collection_and_is_not_its_name(self):
+        of = documents_api.COLLECTION_OF
+        self.assertEqual(of['component'], 'component')
+        self.assertEqual(of['assembly'], 'component')
+        self.assertEqual(of['emissionspec'], 'emission')
+        self.assertEqual(of['cosmogenicactivation'], 'emission')
+        self.assertEqual(of['hitefficiency'], 'hiteff')
+        self.assertEqual(of['activatedmaterial'], 'activation')
+        self.assertEqual(of['sourceterm'], 'sourceterm')
+
+    def test_every_public_name_is_its_own_db_field(self):
+        for collection, base in documents_api.COLLECTIONS.items():
+            for cls in documents_api.family(base):
+                for name in documents_api.public_names(cls):
+                    with self.subTest(cls=cls.__name__, name=name):
+                        self.assertEqual(cls._fields[name].db_field, name)
+
+    def test_visible_names_cover_the_subclasses(self):
+        self.assertIn('children', documents_api.visible_names(Component))
+        self.assertIn('spectra', documents_api.visible_names(HitEfficiency))
+        for name in ('_id', '_cls', 'original_id', 'version_tags'):
+            self.assertNotIn(name, documents_api.visible_names(Component))
