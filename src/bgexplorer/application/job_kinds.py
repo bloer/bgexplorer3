@@ -96,8 +96,12 @@ def error_text(error: BaseException) -> str:
     return type(error).__name__
 
 
-def item_ok(item_id, url: Optional[str] = None) -> dict:
-    return {'id': str(item_id), 'ok': True, 'error': None, 'url': url}
+def item_ok(item_id, url: Optional[str] = None, copy=None) -> dict:
+    """ A successful item: its `url`, and the id of the `copy` it made """
+    row = {'id': str(item_id), 'ok': True, 'error': None, 'url': url}
+    if copy is not None:
+        row['copy'] = str(copy)
+    return row
 
 
 def item_failed(item_id, error: str) -> dict:
@@ -242,9 +246,10 @@ ITEM_ERRORS = (LookupError, InvalidId, ValueError, PermissionError,
 
 def run_items(version: str, ids: list, action, stage: str) -> list:
     """ Call `action(objid)` for each of `ids` and return the result of each
-    item. `action` returns the item's url or None, and raises for a failure.
-    A version that is locked makes the whole job retry, but only while no
-    item has been done, because a retry starts again from the first """
+    item. `action` returns the item's url or None, or a `(url, copy_id)` for
+    a clone, and raises for a failure. A version that is locked makes the
+    whole job retry, but only while no item has been done, because a retry
+    starts again from the first """
     check_writable(version)
     total = len(ids)
     jobs.progress(0, total, stage=stage)
@@ -252,7 +257,10 @@ def run_items(version: str, ids: list, action, stage: str) -> list:
     for n, objid in enumerate(ids, 1):
         jobs.check_cancelled()
         try:
-            results.append(item_ok(objid, action(objid)))
+            outcome = action(objid)
+            url, copy = (outcome if isinstance(outcome, tuple)
+                         else (outcome, None))
+            results.append(item_ok(objid, url, copy))
         except VersionLockedError as e:
             if not any(r['ok'] for r in results):
                 raise
@@ -303,7 +311,7 @@ def bulk_clone(params):
 
     def clone(objid):
         copy = _clone_one(load_document(cls, version, objid, whole=True))
-        return _view_url(cls, version, copy)
+        return _view_url(cls, version, copy), str(copy.original_id)
     results = run_items(version, params['ids'], clone, 'copying')
     return summarise(results, messages=report_messages(
         'clone', 'Cloned', results, 'document'))
@@ -339,7 +347,8 @@ def sourceterms_bulk_clone(params):
     version = params['version']
 
     def clone(stid):
-        _load_sourceterm(version, stid).clone().save()
+        copy = _load_sourceterm(version, stid).clone().save()
+        return None, str(copy.original_id)
     results = run_items(version, params['ids'], clone, 'copying')
     return summarise(results, messages=report_messages(
         'clone', 'Cloned', results, 'source term'))

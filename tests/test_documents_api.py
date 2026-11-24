@@ -4,6 +4,7 @@ import json
 import unittest
 import uuid
 from unittest import mock
+import flask
 import mongoengine
 import numpy as np
 from bson import ObjectId
@@ -12,6 +13,7 @@ from bgexplorer.application import documents_api
 from bgexplorer.application.api import APIError
 from bgexplorer.application.app import create_app
 from bgexplorer.application.etag import document_etag
+from bgexplorer.jobs import models as job_models
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
 from bgexplorer.models.component import Assembly, Component, Placement
@@ -1149,3 +1151,119 @@ class TestClone(DocCase):
             'component', str(ObjectId()), '/clone'), json={}), 404)
         vc.create_tag('v1', 'main')
         self.assertError(self.clone(version='v1'), 403)
+
+
+class TestBulk(DocCase):
+    def bulk(self, collection, action, ids, version='main'):
+        return self.client.post(
+            self.url(collection, 'bulk', f'/{action}', version),
+            json={'ids': ids})
+
+    def test_bulk_delete(self):
+        extra = Component(name='c2', mass='1 kg').save()
+        r = self.bulk('component', 'delete',
+                      [self.pid(self.comp), self.pid(extra)])
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual((body['succeeded'], body['failed']), (2, 0))
+        self.assertEqual({row['id'] for row in body['results']},
+                         {self.pid(self.comp), self.pid(extra)})
+        self.assertTrue(all(row['ok'] and row['error'] is None
+                            for row in body['results']))
+        self.assertEqual(Component.select_version('main').filter(
+            name__in=['c1', 'c2']).count(), 0)
+
+    def test_a_partial_failure_is_200_with_per_item_results(self):
+        r = self.bulk('component', 'delete',
+                      [self.pid(self.comp), str(ObjectId()), 'nonsense'])
+        self.assertEqual(r.status_code, 200)
+        body = r.get_json()
+        self.assertEqual((body['succeeded'], body['failed']), (1, 2))
+        by_id = {row['id']: row for row in body['results']}
+        self.assertTrue(by_id[self.pid(self.comp)]['ok'])
+        self.assertFalse(by_id['nonsense']['ok'])
+        self.assertTrue(by_id['nonsense']['error'])
+        self.assertNotIn('url', by_id['nonsense'])
+
+    def test_bulk_clone_reports_the_copies(self):
+        r = self.bulk('component', 'clone',
+                      [self.pid(self.comp), self.pid(self.assembly)])
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        rows = r.get_json()['results']
+        self.assertTrue(all(row['ok'] and row['copy'] for row in rows))
+        self.assertTrue(all(row['copy'] != row['id'] for row in rows))
+        names = sorted(Component.select_version('main').scalar('name'))
+        self.assertEqual(names, ['a1', 'a1 (copy)', 'c1', 'c1 (copy)'])
+        copy = self.client.get(self.url('component', rows[0]['copy']))
+        self.assertEqual(copy.status_code, 200)
+
+    def test_bulk_on_source_terms(self):
+        terms = [str(t.original_id)
+                 for t in SourceTerm.select_version('main')]
+        self.assertTrue(terms)
+        r = self.bulk('sourceterm', 'clone', terms[:1])
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        self.assertEqual(r.get_json()['succeeded'], 1)
+        self.assertTrue(r.get_json()['results'][0]['copy'])
+        r = self.bulk('sourceterm', 'delete', terms[:1])
+        self.assertEqual(r.get_json()['succeeded'], 1)
+
+    def test_bad_bodies_are_400_on_ids(self):
+        for body in ({}, {'ids': []}, {'ids': 'x'}, {'ids': [1]},
+                     {'ids': ['x'] * (documents_api.MAX_BULK + 1)}):
+            with self.subTest(body=str(body)[:30]):
+                self.assertError(self.client.post(
+                    self.url('component', 'bulk', '/delete'), json=body),
+                    400, 'ids')
+
+    def test_bulk_on_a_tag_is_403_and_makes_no_job(self):
+        vc.create_tag('v1', 'main')
+        before = job_models.Job.objects.count()
+        self.assertError(self.bulk('component', 'delete',
+                                   [self.pid(self.comp)], 'v1'), 403)
+        self.assertEqual(job_models.Job.objects.count(), before)
+        self.assertEqual(Component.select_version('v1').filter(
+            original_id=self.comp.original_id).count(), 1)
+
+    def test_bulk_is_not_confused_with_clone_of_an_object_named_bulk(self):
+        r = self.bulk('component', 'clone', [self.pid(self.comp)])
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('results', r.get_json())
+
+    def test_an_unknown_action_is_404(self):
+        self.assertEqual(self.client.post(
+            self.url('component', 'bulk', '/explode'),
+            json={'ids': ['x']}).status_code, 404)
+
+    def test_the_other_classes_have_bulk_too(self):
+        r = self.bulk('hiteff', 'delete', [self.pid(self.hiteff)])
+        self.assertEqual(r.get_json()['succeeded'], 1)
+        r = self.bulk('emission', 'clone', [self.pid(self.spec)])
+        self.assertEqual(r.get_json()['succeeded'], 1)
+
+    def test_the_list_validator_changes_after_a_bulk_delete(self):
+        first = self.client.get(self.url('component')).headers.get('ETag')
+        self.bulk('component', 'delete', [self.pid(self.assembly)])
+        self.assertNotEqual(
+            self.client.get(self.url('component')).headers.get('ETag'),
+            first)
+
+    def render(self, path, template="{{ document_api_url() }}"):
+        with self.app.test_request_context(path):
+            self.app.preprocess_request()
+            return flask.render_template_string(template)
+
+    def test_the_template_global_names_the_collection_of_the_page(self):
+        for blueprint, collection in (
+                ('component', 'component'), ('emission', 'emission'),
+                ('hiteff', 'hiteff'), ('activation', 'activation')):
+            with self.subTest(blueprint=blueprint):
+                self.assertEqual(
+                    self.render(f'/explore/main/{blueprint}/'),
+                    f'{API}/versions/main/{collection}')
+
+    def test_the_template_global_takes_a_collection_and_a_version(self):
+        self.assertEqual(
+            self.render('/explore/main/component/',
+                        "{{ document_api_url('sourceterm') }}"),
+            f'{API}/versions/main/sourceterm')

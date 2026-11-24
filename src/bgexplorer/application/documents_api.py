@@ -564,6 +564,29 @@ def add_document_routes(api):
             'cls': cls.__name__, 'version': tag, 'objid': objid}, tag)
         return early or created(collection, cls, tag, job.result['id'])
 
+    @api.post(base + '/bulk/<any(delete,clone):action>')
+    def bulk_documents(collection, action):
+        cls, tag = resolve(collection)
+        check_editable(tag)
+        ids = bulk_ids()
+        if cls.VERSION_DERIVED:
+            kind, params = f'sourceterms_bulk_{action}', {
+                'version': tag, 'ids': ids}
+        else:
+            kind, params = f'bulk_{action}', {
+                'cls': cls.__name__, 'version': tag, 'ids': ids}
+        job, early = submit_for_api(kind, params, tag)
+        return early or flask.jsonify(bulk_result(job.result))
+
+    @api.app_template_global('document_api_url')
+    def document_api_url(collection=None):
+        """ The list URL of `collection`, by default the one of the page
+        blueprint being rendered, in the active version """
+        collection = collection or COLLECTION_OF[flask.request.blueprint]
+        return flask.url_for('api.list_documents',
+                             active_version=flask.g.active_version,
+                             collection=collection)
+
     @api.patch(one)
     def patch_document(collection, objid):
         return change(collection, objid, 'patch')

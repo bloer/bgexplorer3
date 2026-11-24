@@ -28,6 +28,10 @@ class TestItemResults(unittest.TestCase):
         oid = ObjectId()
         self.assertEqual(kinds.item_ok(oid)['id'], str(oid))
 
+    def test_a_copy_is_reported_only_when_there_is_one(self):
+        self.assertNotIn('copy', kinds.item_ok('a'))
+        self.assertEqual(kinds.item_ok('a', None, 'b')['copy'], 'b')
+
     def test_report_messages(self):
         results = [kinds.item_ok('a'), kinds.item_failed('b', 'gone')]
         self.assertEqual(
