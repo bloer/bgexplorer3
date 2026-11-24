@@ -5,6 +5,7 @@ not load the views.
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 NEEDS_NO_VIEWS = ('bgexplorer.application.job_kinds',
                   'bgexplorer.application.api',
@@ -27,25 +28,31 @@ def loaded_after_import(module: str) -> set:
     return set(out.split())
 
 
+NEEDS_NO_APPLICATION = ('bgexplorer.models.component',
+                        'bgexplorer.models.settings',
+                        'bgexplorer.versioning.control')
+
+
 class TestLayering(unittest.TestCase):
-    def test_job_kinds_does_not_import_blueprints(self):
-        loaded = loaded_after_import('bgexplorer.application.job_kinds')
-        self.assertNotIn('bgexplorer.application.blueprints', loaded)
+    @classmethod
+    def setUpClass(cls):
+        # each import needs a fresh interpreter, so run them side by side
+        modules = NEEDS_NO_VIEWS + NEEDS_NO_APPLICATION
+        with ThreadPoolExecutor(len(modules)) as pool:
+            cls.loaded = dict(zip(modules,
+                                  pool.map(loaded_after_import, modules)))
 
     def test_modules_below_the_views_do_not_load_them(self):
         for module in NEEDS_NO_VIEWS:
             with self.subTest(module=module):
-                loaded = loaded_after_import(module)
-                self.assertNotIn('bgexplorer.application.blueprints', loaded)
+                self.assertNotIn('bgexplorer.application.blueprints',
+                                 self.loaded[module])
 
     def test_models_and_versioning_do_not_load_the_application(self):
-        for module in ('bgexplorer.models.component',
-                       'bgexplorer.models.settings',
-                       'bgexplorer.versioning.control'):
+        for module in NEEDS_NO_APPLICATION:
             with self.subTest(module=module):
-                loaded = loaded_after_import(module)
                 self.assertEqual(
-                    {m for m in loaded
+                    {m for m in self.loaded[module]
                      if m.startswith('bgexplorer.application')}, set())
 
 
