@@ -144,7 +144,7 @@ class TestEnsureSchema(SchemaTestCase):
         self.assertEqual(len(report.lines()), 1)
         self.assertEqual(self.all_indexes(), indexes)
 
-    def test_assembly_index_is_kept_and_id_index_and_foreign_collections_untouched(self):
+    def test_assembly_index_is_kept_and_id_index_and_foreign_collections_untouched(self):  # noqa: E501
         self.make_old_database()
         self.db['component'].create_index(
             [('_cls', 1), ('children.component', 1)])

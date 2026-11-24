@@ -148,9 +148,11 @@ Root causes and fixes:
    If spectra are moved out later, key them by a payload id shared between revisions: copy-on-write edits then also stop copying 600 KB per revision. `load_hiteffs(..., spectra=False)` already separates the two access patterns. Also decide which
    fields of the `DynamicVersionedDocument` HitEfficiency are fixed before beta.
 2. **No `schema_version` and no migrations.** Add a one-document `version_info` collection and a startup function that runs `ensure_indexes`
-   and drops indexes not in `meta`. Stale indexes already exist in real DBs (`source_term`: `assemblyPath_1`, `placement_ids_1`, `source.id_1`;
-   `component`: `_cls_1_children.component_1`), so every deployment already differs. The same step is where one-time backfills (term stamps)
-   belong, and where legacy `.npz` array decoding could be retired. Verify `source__id` query (`sourceterm.py:261`) still has an index.
+   and drops indexes not in `meta`. Stale indexes already exist in real DBs (`source_term`: `assemblyPath_1`, `placement_ids_1`, `source.id_1`), so every
+   deployment already differs. (`component._cls_1_children.component_1` is declared by `Assembly` and is not stale.) Data migrations are never run by the
+   server, only by `bgexplorer-schema upgrade`; the server only syncs indexes and refuses a database that needs a migration or is newer. That is where
+   one-time backfills (term stamps) belong, and where legacy `.npz` array decoding could be retired. The `source__id` query (`sourceterm.py:261`) is dead
+   code: nothing passes an `EmissionSource`, so `source.id_1` is dropped and no index is added. Implemented: `models/schema.py`, plan 1.
 3. **SourceTerm stays persisted.** 54 MB vs 2.6 GB for hit efficiencies, so storage is not the issue; cost is maintenance:
    full rebuild 145 s (3.6 ms/term), saving the top assembly 26 s, `update_hiteff` saves terms one at a time and scans all terms per hit
    efficiency (86 ms each). Make `update_hiteff` bulk, and make `rebuild_sourceterms` build-then-swap

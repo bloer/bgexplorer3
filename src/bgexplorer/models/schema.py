@@ -169,9 +169,10 @@ class SchemaReport:
                 f"at the baseline version {BASELINE_VERSION}")
         lines += [f"{say('Ran', 'Would run')} migration {v} -> {v + 1}"
                   for v in self.migrations]
-        for items, past, future in ((self.created, 'Created', 'Would create'),
-                                    (self.replaced, 'Replaced', 'Would replace'),
-                                    (self.dropped, 'Dropped', 'Would drop')):
+        for items, past, future in (
+                (self.created, 'Created', 'Would create'),
+                (self.replaced, 'Replaced', 'Would replace'),
+                (self.dropped, 'Dropped', 'Would drop')):
             lines += [f"{say(past, future)} index {name}" for name in items]
         lines += [f"Kept index {name}, which no model declares"
                   for name in self.kept]
