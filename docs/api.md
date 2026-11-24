@@ -543,7 +543,7 @@ only. Any other `format` is a `400`.
 
 | Parameter | |
 |-----------|-|
-| `fields` | required: the comma-separated paths of the cells to return, at most 40, repeated paths count once. A path is a field of the collection's documents, dotted for fields of embedded documents (`sources.rate`, `purchaseinfo.vendor`). A name that no document has, a map or binary field, and an embedded document as a whole (ask for its fields instead) are a `400`. A field that only some classes have (`sample` of an assay) gives an empty cell for the others |
+| `fields` | required: the comma-separated paths of the cells to return, at most 40, repeated paths count once. A path is a field of the collection's documents, dotted for fields of embedded documents (`sources.rate`, `purchaseinfo.vendor`). A name that no document has, a map or binary field, and an embedded document as a whole (ask for its fields instead) are a `400`. A field that only some classes have (`sample` of an assay) gives an empty cell for the others. `id`, `original_id` and `version_tags` are not fields here (a `400`); a row's `id` is the document's id |
 | `format` | `plain` or `latex`, see above |
 | `type` | only the documents of this class and its subclasses (the lowercased class name, as in a document's `type`); an unknown one is a `400` |
 | `owned` | `emission` only. The default is to leave out the specs that belong to one component; `owned=1` (or `true`) lists them too |

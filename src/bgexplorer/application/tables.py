@@ -11,7 +11,7 @@ from ..models.budget import bom, table as budget_table
 from ..models.fields import RawDictField
 from ..models.sourceterm import find_sourceterms, listed_sourceterms
 from . import table_data as td
-from .documents_api import COLLECTIONS
+from .documents_api import COLLECTIONS, INTERNAL
 from .plotting import unit_str
 
 # the collections that have table data (a SourceTerm collection, if plan 05
@@ -56,6 +56,11 @@ def resolve_path(cls, path):
     names = path.split('.')
     if not all(names) or any(name.startswith('_') for name in names):
         raise ValueError(f'Bad field name {path!r}')
+    if names[0] in INTERNAL:
+        # `id` would be the storage id (the copy's, in a branch), not the one
+        # of the document's URL
+        raise ValueError(f'{path!r} is not a table field; the id of each row '
+                         "is the document's id")
     try:
         chain = cls._lookup_field(names)
     except (LookUpError, KeyError, AttributeError) as error:

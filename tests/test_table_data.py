@@ -613,6 +613,29 @@ class TestCollectionTabledata(TableFixture):
                 self.assertEqual(self.get('/hiteff/tabledata', fields=fields)
                                  .status_code, 400)
 
+    def test_storage_ids_and_tags_are_not_fields(self):
+        """ `id` would be the storage id of the row's version, which in a branch
+        after an edit is not the id of the document's URL """
+        vc.create_version('b', 'main')
+        copy = Component.select_version('b').get(original_id=self.c1.original_id)
+        copy.comment = 'edited in b'
+        copy.save()
+        copy = Component.select_version('b').get(original_id=self.c1.original_id)
+        self.assertNotEqual(copy.id, copy.original_id)
+        for version in ('main', 'b'):
+            for fields in ('id', 'name,id', 'version_tags', 'original_id'):
+                with self.subTest(version=version, fields=fields):
+                    response = self.get('/component/tabledata', version=version,
+                                        fields=fields)
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn(fields.split(',')[-1],
+                                  response.get_json()['error']['message'])
+        # the row's id is the document's id, in the branch too
+        data = self.get('/component/tabledata', version='b',
+                        fields='name').get_json()
+        row = [r for r in data['data'] if r['cells']['name']['text'] == 'c1'][0]
+        self.assertEqual(row['id'], str(self.c1.original_id))
+
     def test_paging_and_order(self):
         order = {'order[0][field]': 'name', 'order[0][dir]': 'asc'}
         data = self.tabledata('component', 'name', draw=3, start=1, length=2,
