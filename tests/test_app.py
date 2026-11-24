@@ -36,9 +36,6 @@ SKIP_ENDPOINTS = {'static', 'jobs.status', 'jobs.status_json', 'jobs.download',
                   # data endpoints with their own tests (test_table_data.py)
                   'api.collection_tabledata', 'api.object_tabledata'}
 
-# pages that don't work yet. These are expected to fail so that fixing them
-# is noticed.
-KNOWN_BROKEN = set()
 # endpoints whose GET doesn't return 200 with the test fixtures
 EXPECTED_STATUS = {'admin.logo': 404,  # no logo is set
                    'auth.setup': 404,  # logins are disabled
@@ -148,8 +145,6 @@ class AppSmokeTest:
     def test1_get_all(self):
         tested = set()
         for endpoint, url in self.urls():
-            if endpoint in KNOWN_BROKEN:
-                continue
             tested.add(endpoint)
             with self.subTest(url=url):
                 self.check_get(endpoint, url)
@@ -168,13 +163,6 @@ class AppSmokeTest:
                          'api.get_version', 'api.list_documents',
                          'api.get_document'):
             self.assertIn(endpoint, tested)
-
-    @unittest.skipUnless(KNOWN_BROKEN, "no known broken pages")
-    @unittest.expectedFailure
-    def test2_known_broken(self):
-        for endpoint, url in self.urls():
-            if endpoint in KNOWN_BROKEN:
-                self.check_get(endpoint, url)
 
     def test3_relativeto(self):
         """ component views relative to an assembly """
