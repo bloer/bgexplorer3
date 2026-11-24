@@ -450,12 +450,12 @@ class TestOwnedSpecClone(DbTestCase):
         self.assertEqual(stored[0]['attachments'][0]['data'], b'hello')
 
 
-class TestBulkClonePage(AppTestCase):
+class TestBulkCloneApi(AppTestCase):
     def test_bulk_clone_keeps_attachment_data(self):
         vc.create_version('main')
         c = Component(name='c', mass='1 kg',
                       attachments=[attachment()]).save()
-        url = self.url('component.bulk_clone', 'main')
+        url = '/api/v1/versions/main/component/bulk/clone'
         response = self.client.post(url, json={'ids': [str(c.original_id)]})
         self.assertEqual(response.status_code, 200)
         copies = list(Component._get_collection().find({'name': 'c (copy)'}))

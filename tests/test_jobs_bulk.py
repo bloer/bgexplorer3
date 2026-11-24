@@ -1,4 +1,4 @@
-""" Bulk delete and clone as jobs """
+""" Bulk delete and clone as jobs, through the document API """
 import json
 import threading
 import time
@@ -16,6 +16,13 @@ from tests.test_app_components import AppTestCase
 from tests.test_jobs_app import clear_jobs
 from tests.test_jobs_edits import ThreadedEditCase, only_job
 
+API = '/api/v1'
+ASYNC = {'Prefer': 'respond-async'}
+
+
+def bulk_url(action, version, collection='component'):
+    return f'{API}/versions/{version}/{collection}/bulk/{action}'
+
 
 class BulkCase(AppTestCase):
     def setUp(self):
@@ -29,50 +36,43 @@ class BulkCase(AppTestCase):
     def ids(self, *docs):
         return [str(d.original_id) for d in docs]
 
-    def post(self, endpoint, ids, version='b'):
-        return self.client.post(self.url(endpoint, version),
-                                json={'ids': ids})
+    def post(self, action, ids, version='b'):
+        return self.client.post(bulk_url(action, version), json={'ids': ids})
 
     def names(self, version='b'):
         return sorted(c.name for c in Component.select_version(version))
-
-    def page_text(self):
-        return self.html(self.client.get(self.url('component.overview', 'b')))
 
 
 class TestBulkDelete(BulkCase):
     def test_deletes_and_reports_each_item(self):
         c1, c2, c3 = self.docs
-        response = self.post('component.bulk_delete', self.ids(c1, c2))
+        response = self.post('delete', self.ids(c1, c2))
         self.assertEqual(response.status_code, 200)
         body = response.get_json()
         self.assertEqual((body['succeeded'], body['failed']), (2, 0))
         self.assertEqual([r['id'] for r in body['results']],
                          self.ids(c1, c2))
+        self.assertEqual([r['ok'] for r in body['results']], [True, True])
         self.assertEqual(self.names(), ['c3'])
         self.assertEqual(len(self.names('main')), 3)
         job = only_job()
         self.assertEqual((job.kind, job.scope, job.status),
                          ('bulk_delete', 'b', 'succeeded'))
-        self.assertEqual(job.origin,
-                         self.url('component.bulk_delete', 'b'))
-        self.assertIn('Deleted 2 documents', self.page_text())
+        self.assertEqual(job.origin, bulk_url('delete', 'b'))
 
     def test_one_failing_item_does_not_stop_the_others(self):
         c1, c2, c3 = self.docs
         missing = str(ObjectId())
-        response = self.post('component.bulk_delete',
-                             [str(c1.original_id), missing,
-                              str(c3.original_id)])
+        response = self.post('delete', [str(c1.original_id), missing,
+                                        str(c3.original_id)])
         self.assertEqual(response.status_code, 200)
         body = response.get_json()
         self.assertEqual([r['ok'] for r in body['results']],
                          [True, False, True])
         self.assertEqual((body['succeeded'], body['failed']), (2, 1))
-        self.assertIn(missing, body['results'][1]['id'])
+        self.assertEqual(body['results'][1]['id'], missing)
         self.assertTrue(body['results'][1]['error'])
         self.assertEqual(self.names(), ['c2'])
-        self.assertIn(f'Could not delete {missing}', self.page_text())
 
     def test_an_unexpected_error_is_logged_and_reported_not_swallowed(self):
         c1, c2, _ = self.docs
@@ -84,64 +84,64 @@ class TestBulkDelete(BulkCase):
             real(doc)
         with mock.patch.object(job_kinds, '_delete_one', flaky), \
                 self.assertLogs(job_kinds.log, 'ERROR'):
-            body = self.post('component.bulk_delete',
-                             self.ids(c1, c2)).get_json()
+            body = self.post('delete', self.ids(c1, c2)).get_json()
         self.assertEqual([r['ok'] for r in body['results']], [False, True])
         self.assertIn('boom', body['results'][0]['error'])
 
     def test_a_read_only_version_is_refused_and_makes_no_job(self):
         vc.create_tag('t', 'main')
-        response = self.post('component.bulk_delete', self.ids(*self.docs),
-                             version='t')
+        response = self.post('delete', self.ids(*self.docs), version='t')
         self.assertEqual(response.status_code, 403)
+        self.assertTrue(response.get_json()['error']['message'])
         self.assertEqual(models.Job.objects.count(), 0)
         self.assertEqual(len(self.names('t')), 3)
 
     def test_a_bad_body_is_a_400_and_makes_no_job(self):
         for body in ({}, {'ids': 'c1'}, {'ids': [1, 2]}):
-            response = self.client.post(
-                self.url('component.bulk_delete', 'b'), json=body)
+            response = self.client.post(bulk_url('delete', 'b'), json=body)
             self.assertEqual(response.status_code, 400, body)
+            self.assertIn('ids', response.get_json()['error']['fields'])
         self.assertEqual(models.Job.objects.count(), 0)
 
-    def test_an_empty_selection_says_so(self):
-        response = self.post('component.bulk_delete', [])
-        self.assertEqual(response.get_json()['succeeded'], 0)
-        self.assertIn('Nothing was selected', self.page_text())
+    def test_an_empty_selection_is_a_400_and_makes_no_job(self):
+        response = self.post('delete', [])
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('ids', response.get_json()['error']['fields'])
+        self.assertEqual(models.Job.objects.count(), 0)
+        self.assertEqual(len(self.names()), 3)
 
 
 class TestBulkClone(BulkCase):
-    def test_clones_with_a_new_name_and_reports_the_url(self):
+    def test_clones_with_a_new_name_and_reports_the_copy(self):
         c1, c2, _ = self.docs
-        response = self.post('component.bulk_clone', self.ids(c1, c2))
+        response = self.post('clone', self.ids(c1, c2))
         self.assertEqual(response.status_code, 200)
         body = response.get_json()
         self.assertEqual((body['succeeded'], body['failed']), (2, 0))
         self.assertEqual(self.names(),
                          ['c1', 'c1 (copy)', 'c2', 'c2 (copy)', 'c3'])
         copy = Component.select_version('b').get(name='c1 (copy)')
-        self.assertEqual(body['results'][0]['url'],
-                         self.url('component.view', 'b', object=copy))
+        self.assertEqual(body['results'][0]['copy'], str(copy.original_id))
         self.assertEqual(only_job().kind, 'bulk_clone')
-        self.assertIn('Cloned 2 documents', self.page_text())
 
     def test_one_failing_item_does_not_stop_the_others(self):
         c1, _, c3 = self.docs
         missing = str(ObjectId())
-        body = self.post('component.bulk_clone',
-                         [str(c1.original_id), missing,
-                          str(c3.original_id)]).get_json()
+        body = self.post('clone', [str(c1.original_id), missing,
+                                   str(c3.original_id)]).get_json()
         self.assertEqual([r['ok'] for r in body['results']],
                          [True, False, True])
+        self.assertEqual((body['succeeded'], body['failed']), (2, 1))
+        self.assertEqual(body['results'][1]['id'], missing)
+        self.assertTrue(body['results'][1]['error'])
         self.assertEqual(len(self.names()), 5)
-        self.assertIn(f'Could not clone {missing}', self.page_text())
 
     def test_a_read_only_version_is_refused(self):
         vc.create_tag('t', 'main')
-        self.assertEqual(self.post('component.bulk_clone',
-                                   self.ids(*self.docs), 't').status_code,
-                         403)
+        self.assertEqual(self.post('clone', self.ids(*self.docs), 't')
+                         .status_code, 403)
         self.assertEqual(models.Job.objects.count(), 0)
+        self.assertEqual(len(self.names('t')), 3)
 
 
 class TestBulkInTheBackground(ThreadedEditCase):
@@ -151,9 +151,9 @@ class TestBulkInTheBackground(ThreadedEditCase):
         self.c3 = Component(name='c3', mass='1 kg').save()
         vc.create_version('c', 'main')
 
-    def post(self, endpoint, ids, version='c'):
-        return self.client.post(self.url(endpoint, version),
-                                json={'ids': ids})
+    def post(self, action, ids, version='c'):
+        return self.client.post(bulk_url(action, version), json={'ids': ids},
+                                headers=ASYNC)
 
     def count(self):
         return Component.select_version('c').count()
@@ -163,10 +163,10 @@ class TestBulkInTheBackground(ThreadedEditCase):
         # let this thread write
         token = acquire_lock('c', 'a merge')
         try:
-            response = self.post('component.bulk_delete',
-                                 [str(self.c1.original_id)])
+            response = self.post('delete', [str(self.c1.original_id)])
             self.assertEqual(response.status_code, 202)
-            self.assertIn('/jobs/', response.get_json()['wait'])
+            self.assertEqual(response.get_json()['id'], str(only_job().id))
+            self.assertIn('/jobs/', response.headers['Location'])
             self.finish(only_job().id, 1.0)
             self.assertEqual(only_job().status, 'queued')
             self.assertEqual(self.count(), 3)
@@ -186,7 +186,7 @@ class TestBulkInTheBackground(ThreadedEditCase):
                 raise job_kinds.VersionLockedError('locked')
             return real(doc)
         with mock.patch.object(job_kinds, '_clone_one', lock_on_second):
-            self.post('component.bulk_clone',
+            self.post('clone',
                       [str(self.c1.original_id), str(self.c2.original_id)])
             job = self.finish(only_job().id)
         self.assertEqual(job.status, 'succeeded')
@@ -208,11 +208,9 @@ class TestBulkInTheBackground(ThreadedEditCase):
             with lock:
                 events.append(('end', doc.name))
         with mock.patch.object(job_kinds, '_delete_one', slow_delete):
-            first = self.post('component.bulk_delete',
-                              [str(self.c1.original_id),
-                               str(self.c2.original_id)])
-            second = self.post('component.bulk_delete',
-                               [str(self.c3.original_id)])
+            first = self.post('delete', [str(self.c1.original_id),
+                                         str(self.c2.original_id)])
+            second = self.post('delete', [str(self.c3.original_id)])
             self.assertEqual((first.status_code, second.status_code),
                              (202, 202))
             for job in models.Job.objects(kind='bulk_delete'):
@@ -237,8 +235,8 @@ class TestBulkInTheBackground(ThreadedEditCase):
             return real_clone(doc)
         with mock.patch.object(job_kinds, '_delete_one', slow_delete), \
                 mock.patch.object(job_kinds, '_clone_one', clone):
-            self.post('component.bulk_delete', [str(self.c1.original_id)])
-            self.post('component.bulk_clone', [str(self.c2.original_id)])
+            self.post('delete', [str(self.c1.original_id)])
+            self.post('clone', [str(self.c2.original_id)])
             for job in models.Job.objects:
                 self.finish(job.id, 10)
         self.assertEqual(events, [('delete start', 'c1'),
@@ -260,10 +258,9 @@ class TestSourceTermBulk(AppTestCase):
         self.ids = [row['DT_RowId'] for row in rows]
         self.count = SourceTerm.select_version('main').count
 
-    def post(self, action, ids):
-        return self.client.post(self.url(
-            f'component.sourceterms_bulk_{action}', 'main', object=self.c3),
-            json={'ids': ids})
+    def post(self, action, ids, version='main'):
+        return self.client.post(bulk_url(action, version, 'sourceterm'),
+                                json={'ids': ids})
 
     def test_clone_and_delete_report_each_item(self):
         before = self.count()
@@ -273,8 +270,9 @@ class TestSourceTermBulk(AppTestCase):
         body = self.post('delete', self.ids[:2]).get_json()
         self.assertEqual((body['succeeded'], body['failed']), (2, 0))
         self.assertEqual(self.count(), before)
-        self.assertEqual([j.kind for j in models.Job.objects.order_by('created')],
-                         ['sourceterms_bulk_clone', 'sourceterms_bulk_delete'])
+        self.assertEqual(
+            [j.kind for j in models.Job.objects.order_by('created')],
+            ['sourceterms_bulk_clone', 'sourceterms_bulk_delete'])
 
     def test_one_failing_item_does_not_stop_the_others(self):
         before = self.count()
@@ -283,16 +281,13 @@ class TestSourceTermBulk(AppTestCase):
                          ).get_json()
         self.assertEqual([r['ok'] for r in body['results']],
                          [True, False, True])
+        self.assertEqual(body['results'][1]['id'], missing)
+        self.assertTrue(body['results'][1]['error'])
         self.assertEqual(self.count(), before - 2)
-        self.assertIn(f'Could not delete {missing}', self.html(
-            self.client.get(self.url('component.sourceterms', 'main',
-                                     object=self.c3))))
 
     def test_a_read_only_version_is_refused(self):
         vc.create_tag('t', 'main')
-        response = self.client.post(self.url(
-            'component.sourceterms_bulk_delete', 't', object=self.c3),
-            json={'ids': self.ids})
+        response = self.post('delete', self.ids, version='t')
         self.assertEqual(response.status_code, 403)
         self.assertEqual(models.Job.objects.count(), 0)
 
@@ -309,9 +304,9 @@ class TestSourceTermBulkInTheBackground(ThreadedEditCase):
         before = SourceTerm.select_version('d').count()
         token = acquire_lock('d', 'a merge')
         try:
-            response = self.client.post(self.url(
-                'component.sourceterms_bulk_clone', 'd', object=c3),
-                json={'ids': ids})
+            response = self.client.post(
+                bulk_url('clone', 'd', 'sourceterm'), json={'ids': ids},
+                headers=ASYNC)
             self.assertEqual(response.status_code, 202)
         finally:
             release_lock('d', token)

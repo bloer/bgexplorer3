@@ -79,14 +79,6 @@ def get_or_404(queryset, objid):
         flask.abort(404, f"No {queryset._document._class_name} with id {objid}")
 
 
-def request_ids() -> list:
-    """ The `ids` list of a JSON body, or a 400 """
-    ids = (flask.request.get_json(silent=True) or {}).get('ids')
-    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
-        flask.abort(400, "ids must be a list of document ids")
-    return ids
-
-
 def form_params(form) -> dict:
     """ A submitted form as JSON, for a job: {field: [values]} """
     return {key: form.getlist(key) for key in form}
@@ -451,24 +443,6 @@ class CollectionViews(flask.Blueprint):
                 flask.g.active_version,
                 flask.url_for('.view', object=flask.g.object))
 
-        @self.post('/bulk/delete')
-        def bulk_delete():
-            appjobs.reject_read_only(flask.g.active_version)
-            return appjobs.submit_for_json(
-                'bulk_delete',
-                {'cls': self.doc_cls.__name__,
-                 'version': flask.g.active_version, 'ids': request_ids()},
-                flask.g.active_version)
-
-        @self.post('/bulk/clone')
-        def bulk_clone():
-            appjobs.reject_read_only(flask.g.active_version)
-            return appjobs.submit_for_json(
-                'bulk_clone',
-                {'cls': self.doc_cls.__name__,
-                 'version': flask.g.active_version, 'ids': request_ids()},
-                flask.g.active_version)
-
         @self.route('/import', methods=['GET', 'POST'])
         def import_():
             appjobs.reject_read_only(flask.g.active_version)
@@ -652,22 +626,6 @@ class CollectionViews(flask.Blueprint):
             return flask.jsonify(draw=draw, recordsTotal=total,
                                  recordsFiltered=filtered,
                                  data=table_rows(html, oneline=True))
-
-        @self.post('/<objid>/sourceterms/bulk/delete')
-        def sourceterms_bulk_delete():
-            appjobs.reject_read_only(flask.g.active_version)
-            return appjobs.submit_for_json(
-                'sourceterms_bulk_delete',
-                {'version': flask.g.active_version, 'ids': request_ids()},
-                flask.g.active_version)
-
-        @self.post('/<objid>/sourceterms/bulk/clone')
-        def sourceterms_bulk_clone():
-            appjobs.reject_read_only(flask.g.active_version)
-            return appjobs.submit_for_json(
-                'sourceterms_bulk_clone',
-                {'version': flask.g.active_version, 'ids': request_ids()},
-                flask.g.active_version)
 
     def render_picker(self, target: str):
         """ The page to choose what results for the active object are shown

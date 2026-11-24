@@ -238,7 +238,7 @@ class TestComponentPages(AppTestCase):
 
     def test_sourceterm_bulk(self):
         """ the ids the table selects (the row ids) are what the bulk
-        endpoints take
+        API takes
         """
         spec = EmissionSpec(name='e3', sources=[
             EmissionSource(name=f'S{i}', rate='1 mBq/kg')
@@ -251,7 +251,7 @@ class TestComponentPages(AppTestCase):
         before = count()
         for endpoint, change in (('clone', before + 2), ('delete', before)):
             response = self.client.post(
-                self.url(f'component.sourceterms_bulk_{endpoint}', object=c3),
+                f'/api/v1/versions/main/sourceterm/bulk/{endpoint}',
                 json={'ids': ids[:2]})
             self.assertEqual(response.status_code, 200, endpoint)
             self.assertEqual(count(), change, endpoint)

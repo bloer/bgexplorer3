@@ -92,18 +92,29 @@
         });
     }
     if (_bar) {
-        var _csrf = "{{ csrf_token() }}";
-        var _base = window.location.pathname.replace(/\/$/, '');
+        // the bar posts to the document API of its collection (which needs
+        // no CSRF token) and reloads the page, or goes on to the status page
+        // of a job that is still running
         async function _bulk(action) {
-            var response = await fetch(_base + '/bulk/' + action, {
+            var response = await fetch(_bar.dataset.bulkApi + '/bulk/' + action, {
                 method: 'POST',
-                headers: {'Content-Type': 'application/json', 'X-CSRFToken': _csrf},
-                body: JSON.stringify({ids: [..._selected], next: location.pathname + location.search})
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({ids: [..._selected]})
             });
             var reply = await response.json().catch(function() { return {}; });
-            if (response.status === 202 && reply.wait) { location.href = reply.wait; return; }
-            if (!response.ok && !reply.error) { alert('The request failed (' + response.status + ')'); }
-            location.reload();   // the outcome, and any failures, are flashed
+            if (response.status === 202 && reply.id) {
+                // still running: the status page goes on to this page when it is done
+                location.href = _bar.dataset.jobsStatus.replace('JOBID', reply.id)
+                    + '?next=' + encodeURIComponent(location.pathname + location.search);
+                return;
+            }
+            if (!response.ok) {
+                alert((reply.error && reply.error.message) || 'The request failed (' + response.status + ')');
+            } else if (reply.failed) {
+                alert(reply.failed + ' failed:\n' + reply.results.filter(function(r) { return !r.ok; })
+                    .map(function(r) { return r.id + ': ' + r.error; }).join('\n'));
+            }
+            location.reload();
         }
         document.addEventListener('change', function(e) {
             if (e.target.classList.contains('select-all') && _table) {
@@ -138,9 +149,13 @@
 {% endmacro %}
 
 {#- with `ajax_url`, the rows are the json at that url (see `table_rows`).
+    `bulk` adds the selection column and bar: true for the collection of the
+    page's blueprint, or the name of the collection of the documents in the
+    table, whose API the bar posts to.
     `unsortable` are the indexes of the headings that can't be sorted -#}
 {% macro render(headings, tableid="dtable", bulk=false, ajax_url=none, server_side=false, unsortable=()) %}
 {%- if bulk %}
+{%- set collection = bulk if bulk is string else none %}
 <div class="modal fade" id="bulk-delete-modal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
@@ -158,7 +173,9 @@
         </div>
     </div>
 </div>
-<div id="bulk-bar" class="mb-2" style="visibility: hidden">
+<div id="bulk-bar" class="mb-2" style="visibility: hidden"
+     data-bulk-api="{{ document_api_url(collection) }}"
+     data-jobs-status="{{ url_for('jobs.status', job_id='JOBID') }}">
     <button id="bulk-clone" class="btn btn-secondary btn-sm">Clone selected</button>
     <button id="bulk-delete" class="btn btn-danger btn-sm">Delete selected</button>
     <button id="bulk-export" class="btn btn-outline-secondary btn-sm">Export CSV</button>

@@ -23,8 +23,11 @@ from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.histogram import Histogram
 from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.versioning import control as vc
+from bgexplorer.versioning.locks import acquire_lock, release_lock
 from tests.dbutil import TEST_MONGODB_URI, connect_test_db
 from tests.test_app import reset_database
+from tests.test_app_components import AppTestCase
+from tests.test_jobs_edits import ThreadedEditCase, only_job
 
 API = '/api/v1'
 
@@ -1267,3 +1270,88 @@ class TestBulk(DocCase):
             self.render('/explore/main/component/',
                         "{{ document_api_url('sourceterm') }}"),
             f'{API}/versions/main/sourceterm')
+
+
+class TestBulkBarsUseTheApi(AppTestCase):
+    def setUp(self):
+        super().setUp()
+        vc.create_version('main')
+        self.spec = EmissionSpec(name='e1', sources=[
+            EmissionSource(name='K40', rate='1 mBq/kg')]).save()
+        self.c3 = Component(name='c3', mass='1 kg', specs=[self.spec]).save()
+
+    def test_every_overview_with_a_bulk_bar_points_at_its_collection(self):
+        pages = {'component.overview': 'component',
+                 'emissionspec.overview': 'emission',
+                 'hitefficiency.overview': 'hiteff',
+                 'activatedmaterial.overview': 'activation'}
+        for endpoint, collection in pages.items():
+            with self.subTest(endpoint=endpoint):
+                html = self.html(self.client.get(self.url(endpoint)))
+                self.assertIn(
+                    f'data-bulk-api="/api/v1/versions/main/{collection}"',
+                    html)
+
+    def test_the_source_term_table_points_at_sourceterms(self):
+        html = self.html(self.client.get(
+            self.url('component.sourceterms', object=self.c3)))
+        self.assertIn(
+            'data-bulk-api="/api/v1/versions/main/sourceterm"', html)
+
+    def test_the_status_page_url_is_on_the_bar(self):
+        html = self.html(self.client.get(self.url('component.overview')))
+        self.assertIn('data-jobs-status="/jobs/JOBID"', html)
+
+    def test_the_script_posts_to_the_api_without_a_page_token(self):
+        html = self.html(self.client.get(self.url('component.overview')))
+        self.assertIn("_bar.dataset.bulkApi + '/bulk/' + action", html)
+        self.assertNotIn('_csrf', html)
+        self.assertNotIn("_base + '/bulk/'", html)
+
+    def test_the_html_bulk_routes_are_gone(self):
+        endpoints = {rule.endpoint for rule in self.app.url_map.iter_rules()}
+        self.assertFalse([e for e in endpoints if 'bulk' in e
+                          and not e.startswith('api.')], endpoints)
+
+    def test_every_page_blueprint_with_documents_has_a_collection(self):
+        for name in self.app.blueprints:
+            cls = getattr(self.app.blueprints[name], 'doc_cls', None)
+            if cls is not None:
+                self.assertIn(name, documents_api.COLLECTION_OF)
+
+
+class TestInTheBackground(ThreadedEditCase):
+    def test_a_patch_during_a_lock_is_accepted_and_runs_afterwards(self):
+        url = f'{API}/versions/b/component/{self.c1.original_id}'
+        token = acquire_lock('b', 'someone else')
+        try:
+            r = self.client.patch(url, json={'comment': 'late'},
+                                  headers={'Prefer': 'respond-async'})
+            self.assertEqual(r.status_code, 202, r.get_data(as_text=True))
+            self.assertIn('/jobs/', r.headers['Location'])
+            job = only_job('save_json')
+            self.assertIsNone(Component.select_version('b').get(
+                original_id=self.c1.original_id).comment)
+        finally:
+            release_lock('b', token)
+        self.assertEqual(self.finish(job.id).status, 'succeeded')
+        self.assertEqual(Component.select_version('b').get(
+            original_id=self.c1.original_id).comment, 'late')
+        self.assertIsNone(Component.select_version('main').get(
+            original_id=self.c1.original_id).comment)
+
+    def test_a_bulk_during_a_lock_is_accepted_too(self):
+        token = acquire_lock('b', 'someone else')
+        try:
+            r = self.client.post(
+                f'{API}/versions/b/component/bulk/clone',
+                json={'ids': [str(self.c1.original_id)]},
+                headers={'Prefer': 'respond-async'})
+            self.assertEqual(r.status_code, 202, r.get_data(as_text=True))
+            self.assertTrue(r.get_json()['id'])
+            job = only_job('bulk_clone')
+        finally:
+            release_lock('b', token)
+        job = self.finish(job.id)
+        self.assertEqual(job.status, 'succeeded')
+        self.assertEqual(job.result['succeeded'], 1)
