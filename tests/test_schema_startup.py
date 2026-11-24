@@ -31,7 +31,7 @@ class TestSchemaAtStart(unittest.TestCase):
         check_test_db()
 
     def setUp(self):
-        reset_database()
+        reset_database(drop=True)
         self.addCleanup(mongoengine.disconnect)
         client = pymongo.MongoClient(TEST_MONGODB_URI)
         self.addCleanup(client.close)

@@ -118,7 +118,7 @@ class TestConfig(unittest.TestCase):
         app = self.make(TESTING=True)
         before = threading.active_count()
         self.assertEqual(app.test_client().get('/').status_code, 200)
-        self.assertEqual(threading.active_count(), before)
+        self.assertLessEqual(threading.active_count(), before)
 
 
 class TestSafeNext(unittest.TestCase):

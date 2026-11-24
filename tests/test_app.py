@@ -47,14 +47,18 @@ EXPECTED_STATUS = {'admin.logo': 404,  # no logo is set
                       for ep in ('dashboard_json', 'spectrum_json')}}
 
 
-def reset_database():
-    """ Remove every document from the test database. The indexes are kept:
-    building them again costs about a second whenever an app starts
+def reset_database(drop=False):
+    """ Remove every document from the test database. The indexes are kept
+    unless `drop`: building them again costs about a second whenever an app
+    starts, but a test of startup on a new database needs them gone
     """
     connect_test_db()
     db = mongoengine.get_db()
     for name in db.list_collection_names():
-        db[name].delete_many({})
+        if drop:
+            db.drop_collection(name)
+        else:
+            db[name].delete_many({})
     mongoengine.disconnect()
 
 
