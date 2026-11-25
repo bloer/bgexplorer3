@@ -18,7 +18,7 @@ tr.depth{{ depth }} td:first-child {padding-left: {{1.2*depth }}em; }
     <div class="col">
         <h3>Background Contributions</h3>
         <div id="resultstable" class="loading">
-            {% with filtered=false %}{% include "results_table.html" %}{% endwith %}
+            {% include "results_table.html" %}
         </div>
     </div>
 </div>
@@ -61,10 +61,10 @@ tr.depth{{ depth }} td:first-child {padding-left: {{1.2*depth }}em; }
 {%- if scalars %}
 const dashboard = bgplots.dashboard('budgetplot', {{ url_for('.dashboard_json', object=g.object) | tojson }},
     {{ ['component', 'material', 'isotope', 'category'] | tojson }}, {{ scalars | tojson }},
-    {table: {id: 'resultstable', url: {{ url_for('.results_table', object=g.object) | tojson }}}});
+    {table: {id: 'resultstable', url: {{ object_table_url(g.object, 'contributions') | tojson }}}});
 {%- else %}
 const dashboard = null;
-bgplots.table('resultstable', {{ url_for('.results_table', object=g.object) | tojson }});
+bgplots.table('resultstable', {{ object_table_url(g.object, 'contributions') | tojson }});
 {%- endif %}
 bgplots.spectrumBreakdown('spectrumplot', {{ url_for('.spectrum_json', object=g.object) | tojson }}, dashboard);
 </script>

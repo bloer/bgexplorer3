@@ -7,7 +7,7 @@ from bgexplorer.versioning.verdoc import set_user_provider
 from bgexplorer.models.settings import VersionSettings
 from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.versioning import control as vc
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 class TestUsers(unittest.TestCase):
@@ -20,7 +20,7 @@ class TestUsers(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        User.drop_collection()
+        reset_collections(User)
 
     def test_password(self):
         user = User(name='u1')
@@ -57,8 +57,7 @@ class TestUsers(unittest.TestCase):
             User(name='u1').save()
 
     def test_enteredby(self):
-        for cls in (Component, VersionSettings, VersionRecord):
-            cls.drop_collection()
+        reset_collections(Component, VersionSettings, VersionRecord)
         vc.create_version('main')
         name = None
         set_user_provider(lambda: name)

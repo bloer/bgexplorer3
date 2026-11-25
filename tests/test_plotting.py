@@ -209,9 +209,10 @@ class TestPlots(AppTestCase):
         # the table's rows are loaded after the page, not built with it
         self.assertNotIn('<tr class="component', page)
         self.assertIn('id="resultstable" class="loading"', page)
-        self.assertIn('<tr class="component depth1">', self.html(
-            self.client.get(self.url('component.results_table',
-                                     object=self.a1))))
+        data = self.client.get(f'/api/v1/versions/main/component/'
+                               f'{self.a1.original_id}/tabledata/contributions'
+                               ).get_json()
+        self.assertIn('component depth1', [r['class'] for r in data['data']])
         self.assertIn('bgplots.dashboard(', page)
         self.assertIn('bgplots.spectrumBreakdown(', page)
         self.assertIn('plotly-basic.min.js', page)

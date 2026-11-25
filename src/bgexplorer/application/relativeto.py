@@ -13,7 +13,7 @@ from ..models.component import Component
 # blueprints whose pages show things relative to a component
 BLUEPRINTS = ('component', 'emissionspec', 'hitefficiency')
 # endpoints in those blueprints whose links keep the component
-STICKY = ('overview', 'view', 'sourceterms', 'results', 'results_table',
+STICKY = ('overview', 'view', 'sourceterms', 'results',
           'dashboard_json', 'spectrum_json', 'choose_relativeto',
           'sourceterm_data')
 # the pages that a component can be chosen for, and are returned to after
@@ -29,8 +29,8 @@ def init_app(app: flask.Flask) -> None:
                 flask.request.blueprint not in BLUEPRINTS):
             return
         try:
-            flask.g.relativeto = Component.select_version(tag).exclude(
-                'attachments__data').get(original_id=ObjectId(relativeto))
+            flask.g.relativeto = Component.select_version(tag).get(
+                original_id=ObjectId(relativeto))
         except (InvalidId, Component.DoesNotExist):
             flask.abort(404, f"No component with id {relativeto} in {tag}")
 

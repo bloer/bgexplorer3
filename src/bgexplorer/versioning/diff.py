@@ -145,11 +145,9 @@ def compare_document(cls, original_id, left: str, right: str
     `left` and `right`
     """
     original_id = ObjectId(original_id)
-    skip = [f.replace('.', '__') for f in cls.VERSION_BULKY_FIELDS]
 
     def load(tag):
-        qs = cls.select_version(tag)(original_id=original_id)
-        return (qs.exclude(*skip) if skip else qs).first()
+        return cls.select_version(tag)(original_id=original_id).first()
     result = DocumentComparison(original_id, load(left), load(right))
     if result.left is not None and result.right is not None:
         result.entries = diff_documents(result.left, result.right)
@@ -241,8 +239,7 @@ def compare_class(cls, left: str, right: str,
     if check_content and differ:
         ids = [i.left_id for i in differ] + [i.right_id for i in differ]
         content = {}
-        bulky = {key: 0 for key in cls.VERSION_BULKY_FIELDS}
-        for son in coll.find({'_id': {'$in': ids}}, bulky or None):
+        for son in cls.objects(id__in=ids).as_pymongo():
             copy_id = son['_id']
             strip_identity(son)
             for key in IGNORED_FIELDS:

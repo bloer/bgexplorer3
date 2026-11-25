@@ -22,7 +22,7 @@ from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.isotope import concentration_to_rate
 import numpy as np
 from tests import results
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 def spec_of(*sources) -> EmissionSpec:
@@ -40,11 +40,8 @@ class TestSourceTerm(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        Component.drop_collection()
-        Assembly.drop_collection()
-        EmissionSpec.drop_collection()
-        SourceTerm.drop_collection()
-        HitEfficiency.drop_collection()
+        reset_collections(
+            Component, Assembly, EmissionSpec, SourceTerm, HitEfficiency)
 
     def tearDown(self):
         pass
@@ -232,59 +229,16 @@ class TestSourceTerm(unittest.TestCase):
         a1.children[2].weight = 3
         a1.save()
 
+        # only c1 has a valid location outside the assembly, and only its
+        # Th232 matches. In a1, c2 takes its location from the placement and
+        # c3 from the assembly
+        expected = {('c1', 'Th232'): h1, ('a1/c1', 'Th232'): h1,
+                    ('a1/c2', 'Co60'): h3, ('a1/c3', 'Th232'): h2}
         for st in SourceTerm.objects:
-            # if not in assembly, only c1 has a valid location, and only
-            # Th232 is a match
-            if st.assemblyRoot.id == c1.id:
-                if st.source.name == "Th232":
-                    self.assertEqual(len(st.hiteffs), 1)
-                    self.assertEqual(st.hiteffs[0].id, h1.id)
-                elif st.source.name == "K40":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "Co60":
-                    self.assertEqual(len(st.hiteffs), 0)
-            elif st.assemblyRoot.id == c2.id:
-                if st.source.name == "Th232":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "K40":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "Co60":
-                    self.assertEqual(len(st.hiteffs), 0)
-            elif st.assemblyRoot.id == c3.id:
-                if st.source.name == "Th232":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "K40":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "Co60":
-                    self.assertEqual(len(st.hiteffs), 0)
-            # in assembly, each component has a different location
-            # c1 is unchanged
-            elif st.assemblyRoot.id == a1.id and st.component.id == c1.id:
-                if st.source.name == "Th232":
-                    self.assertEqual(len(st.hiteffs), 1)
-                    self.assertEqual(st.hiteffs[0].id, h1.id)
-                elif st.source.name == "K40":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "Co60":
-                    self.assertEqual(len(st.hiteffs), 0)
-            # c2.location = "c2 placement location"
-            elif st.assemblyRoot.id == a1.id and st.component.id == c2.id:
-                if st.source.name == "Th232":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "K40":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "Co60":
-                    self.assertEqual(len(st.hiteffs), 1)
-                    self.assertEqual(st.hiteffs[0].id, h3.id)
-            # c3 location is "a1 location"
-            elif st.assemblyRoot.id == a1.id and st.component.id == c1.id:
-                if st.source.name == "Th232":
-                    self.assertEqual(len(st.hiteffs), 1)
-                    self.assertEqual(st.hiteffs[0].id, h2.id)
-                elif st.source.name == "K40":
-                    self.assertEqual(len(st.hiteffs), 0)
-                elif st.source.name == "Co60":
-                    self.assertEqual(len(st.hiteffs), 0)
+            key = (st.assemblyPathStr, st.source.name)
+            want = expected.get(key)
+            self.assertEqual([h.id for h in st.hiteffs],
+                             [want.id] if want else [], key)
 
         # now set a manual hiteff to one, save a bunch and make sure they
         # don't change
@@ -617,9 +571,8 @@ class TestLocationOverride(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (Component, Assembly, EmissionSpec, SourceTerm,
-                    HitEfficiency):
-            cls.drop_collection()
+        reset_collections(
+            Component, Assembly, EmissionSpec, SourceTerm, HitEfficiency)
         eff = AsymmetricUncertainty(0.01, 0.001) * units('dru/mBq')
         for source in ('U238', 'Pb210'):
             for location in ('Package', 'Package Outer Surface',

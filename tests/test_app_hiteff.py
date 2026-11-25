@@ -34,7 +34,8 @@ class TestHitEffPages(AppTestCase):
         vc.create_tag('t', 'main')
 
     def get(self, version='b'):
-        return HitEfficiency.select_version(version).get(source='K40')
+        return HitEfficiency.select_version(version).all_fields().get(
+            source='K40')
 
     def edit_form(self, version='b'):
         """ The inputs of the edit page, as a form to submit """

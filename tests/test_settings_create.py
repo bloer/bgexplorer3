@@ -6,7 +6,7 @@ from mongoengine import disconnect
 from mongoengine.connection import get_db
 from bgexplorer.models.settings import (VersionSettings, ApplicationSettings, get_settings, get_application_settings, get_server_secret, use_server_secret)
 from bgexplorer.versioning.record import VersionRecord
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 def lose_race(cls, make):
@@ -36,9 +36,7 @@ class TestSettingsCreate(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        VersionRecord.drop_collection()
-        VersionSettings.drop_collection()
-        ApplicationSettings.drop_collection()
+        reset_collections(VersionRecord, VersionSettings, ApplicationSettings)
         get_db()['server_secrets'].drop()
 
     def test_version_settings(self):

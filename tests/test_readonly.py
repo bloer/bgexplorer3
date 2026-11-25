@@ -11,7 +11,7 @@ from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.models.settings import VersionSettings, get_settings
 from bgexplorer.versioning.record import VersionRecord, get_record
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 
 class TestReadOnly(unittest.TestCase):
@@ -24,9 +24,9 @@ class TestReadOnly(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in (VersionRecord, VersionSettings, Component, EmissionSpec, SourceTerm,
-                    HitEfficiency):
-            cls.drop_collection()
+        reset_collections(
+            VersionRecord, VersionSettings, Component, EmissionSpec,
+            SourceTerm, HitEfficiency)
         create_version('b')
         e1 = EmissionSpec(name='e1', version_tag='b',
                           sources=[EmissionSource(name='K40',

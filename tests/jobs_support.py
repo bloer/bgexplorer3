@@ -6,7 +6,7 @@ import unittest
 import mongoengine
 from bgexplorer import jobs
 from bgexplorer.jobs import models
-from tests.dbutil import connect_test_db, TEST_MONGODB_URI
+from tests.dbutil import connect_test_db, reset_collections, TEST_MONGODB_URI
 
 
 def later(seconds):
@@ -48,8 +48,7 @@ class JobTestCase(unittest.TestCase):
         mongoengine.disconnect()
 
     def setUp(self):
-        models.Job.drop_collection()
-        models.Job.ensure_indexes()
+        reset_collections(models.Job)
 
     def status(self, job_id):
         return models.get(job_id).status

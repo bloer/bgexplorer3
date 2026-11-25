@@ -1,9 +1,8 @@
 """ Search radiopurity.org and import the results as Assays """
 import flask
-from mongoengine.errors import ValidationError
 from ..models.assay import Assay
 from ..models import radiopurity as rp
-from ..versioning.verdoc import check_writable
+from . import jobs as appjobs
 from .auth import require_for_changes, Role
 
 
@@ -47,7 +46,7 @@ def create_radiopurity_blueprint() -> flask.Blueprint:
 
     @bp.post('/radiopurity')
     def import_selected():
-        check_writable(flask.g.active_version)
+        appjobs.reject_read_only(flask.g.active_version)
         term, synonyms = get_query()
         selected = flask.request.form.getlist('id')
         back = flask.url_for('.search', q=term,
@@ -55,39 +54,10 @@ def create_radiopurity_blueprint() -> flask.Blueprint:
         if not selected:
             flask.flash("Nothing selected to import", 'warning')
             return flask.redirect(back)
-        # search again rather than trusting values sent back by the client
-        try:
-            records, _ = rp.search(term, synonyms)
-        except rp.RadiopurityError as e:
-            flask.flash(str(e), 'danger')
-            return flask.redirect(back)
-
-        byid = {r.id: r for r in records}
-        created, errors = [], []
-        for recid in selected:
-            if (record := byid.get(recid)) is None:
-                errors.append((recid, "no longer in the search results"))
-                continue
-            assay = record.to_assay(flask.g.active_version)
-            try:
-                assay.save()
-            except ValidationError as e:
-                errors.append((record.name, str(e)))
-            else:
-                created.append(assay)
-
-        if created:
-            flask.flash(flask.render_template_string(
-                "Imported {{ created | length }} assays:<ul>"
-                "{% for a in created %}<li><a href=\""
-                "{{ url_for('emissionspec.view', object=a) }}\">{{ a.name }}"
-                "</a></li>{% endfor %}</ul>", created=created), 'success')
-        if errors:
-            flask.flash(flask.render_template_string(
-                "Not imported:<ul>{% for label, error in errors %}"
-                "<li>{{ label }}: {{ error }}</li>{% endfor %}</ul>",
-                errors=errors), 'danger')
-        return flask.redirect(flask.url_for('emissionspec.overview')
-                              if created else back)
+        return appjobs.submit_and_redirect(
+            'import_assays',
+            {'version': flask.g.active_version, 'term': term,
+             'synonyms': synonyms, 'selected': selected},
+            flask.g.active_version, back)
 
     return bp

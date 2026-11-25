@@ -12,11 +12,7 @@ from mongoengine.fields import (EmbeddedDocumentField, ListField, MapField,
                                 DictField)
 
 from ..versioning.verdoc import (VersionedDocument, VersionedReferenceField,
-                     strip_identity)
-
-# derived fields that `clean` rebuilds
-DERIVED_FIELDS = ('scalars_keys', 'spectra_keys', 'rois', 'cache_token',
-                  'calc_token')
+                     derived_fields, strip_identity)
 
 
 def iter_json_documents(stream: IO[bytes],
@@ -96,7 +92,7 @@ def import_documents(doc_cls: Type[VersionedDocument], docs,
             continue
         old_id = son.get('original_id') or son.get('_id')
         strip_identity(son)
-        for key in DERIVED_FIELDS:
+        for key in derived_fields(get_document(cls_name)):
             son.pop(key, None)
         son['_id'] = son['original_id'] = ObjectId()
         if old_id is not None:

@@ -50,6 +50,11 @@ site admin can't be demoted or deactivated.
 
 - **Clear calculation cache**: deletes all stored calculated results. They are
   recalculated when next viewed.
+- **Schema**: the version of the database's schema and the index changes the
+  server would make. **Update the indexes** makes them; the server also does
+  this when it starts. The server never migrates data: if a migration is
+  pending it refuses to start, and this page says so and has no button. See
+  [bgexplorer-schema](cli.html#bgexplorer-schema) for the command that runs it.
 - **Rebuild source terms**: deletes and regenerates all SourceTerms of a
   branch. SourceTerms are normally kept up to date automatically; use this if
   they look wrong.
@@ -137,6 +142,7 @@ given as `FLASK_<NAME>`; values are parsed as JSON where possible, so
 | `FLASK_JOBS_KEEP_DAYS` | `7` | how long finished jobs are kept |
 | `FLASK_JOBS_SHUTDOWN_SECONDS` | `20` | how long to let running jobs finish when the server stops |
 | `FLASK_JOBS_FILES_DIR` | `bgexplorer-jobs` in the temporary directory | where uploaded and exported version files wait for their jobs; every server process and worker must reach it, so with several containers it must be a shared volume |
+| `FLASK_SCHEMA_DROP_STALE_INDEXES` | `true` | at start, drop indexes that no bgexplorer model declares from bgexplorer's collections; `false` keeps them. The server never migrates data: it refuses to start if `bgexplorer-schema upgrade` has to run first |
 
 Settings can also be put in a Python file named by `BGEXPLORER_CONFIG`.
 

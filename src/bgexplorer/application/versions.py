@@ -3,7 +3,6 @@ import flask
 from mongoengine.errors import ValidationError
 from werkzeug.datastructures import MultiDict
 from ..versioning import control as vc
-from ..versioning.verdoc import check_writable
 from ..jobs import models as job_models
 from ..versioning import maintenance
 from ..models.settings import (get_settings, VersionSettings,
@@ -16,6 +15,7 @@ from .api import (APIError, validate_new_version, validation_fields,
                   prepare_import, check_deletable, job_error)
 from .forms import update_object, LISTFIELDS_KEY
 from . import jobs as appjobs
+from .jobs import reject_read_only
 from .blueprints import format_raw_value, form_params
 from .auth import require, role_required, Role
 
@@ -187,7 +187,7 @@ def _settings_form(form) -> MultiDict:
 def edit_settings():
     """ Edit the description and settings of the active version """
     tag = flask.g.active_version
-    check_writable(tag)
+    reject_read_only(tag)
     record = get_record(tag)
     settings = get_settings(tag, create=False)
     errors = {}
@@ -199,7 +199,10 @@ def edit_settings():
             # so that mistakes are shown with the form; the job saves them
             try:
                 settings.validate()
-                record.validate()
+                # `VersionRecord.clean` only checks that the version is
+                # writable, which a lock held by another operation fails;
+                # the job waits for that and checks again when it saves
+                record.validate(clean=False)
             except ValidationError as e:
                 errors = validation_fields(e)
             else:

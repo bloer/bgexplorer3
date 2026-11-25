@@ -1,5 +1,7 @@
+{%- import "overview_heads.html" as heads with context -%}
 {% macro formscripts() %}
 <!-- scripts for interactive forms -->
+<script src="{{ url_for('static', filename='bgtables.js') }}"></script>
 <script>
     // one request per url, shared by every datalist that uses it
     const datalistOptions = {};
@@ -42,12 +44,10 @@
         event.stopPropagation();
         var modal = new bootstrap.Modal(document.getElementById('selectReferenceModal'));
         modal.show();
-        fetch(caller.dataset.url)
-        .then(response => response.text())
-        .then(text => {
-            var modalBody = document.getElementById("selectReferenceModalBody");
-            modalBody.innerHTML = text;
-            var table = modalBody.querySelector("table.datatable");
+        var modalBody = document.getElementById("selectReferenceModalBody");
+        modalBody.textContent = 'Loading...';
+        bgtables.pickerTable(caller.dataset.collection, caller.dataset.url).then(table => {
+            modalBody.replaceChildren(table);
             var dtable = new DataTable(table);
             // column headers aren't being set right, so brute-force it
             setTimeout(function(){
@@ -57,15 +57,13 @@
             // update all the first-child links to set the value
             var cell = caller.parentNode;
             var input = cell.querySelector("input");
-            // the name link is the first link in each row; a leading checkbox column may precede it
+            // the name link is the first link in each row
             var links = Array.from(table.querySelectorAll("tbody tr")).map(row => row.querySelector("td a")).filter(Boolean);
             links.forEach(link => {
                 link.onclick = function(){
                     event.preventDefault();
                     event.stopPropagation();
-                    var id = link.parentNode.parentNode.dataset.original_id;
-                    id = id || link.parentNode.parentNode.dataset.id;
-                    input.value = id;
+                    input.value = link.closest("tr").dataset.original_id;
                     if(caller.dataset.picker){
                         // referencepicker keeps its buttons to change or clear
                         cell.querySelector(".referencename").replaceChildren(link.cloneNode(true));
@@ -76,6 +74,8 @@
                     modal.hide();
                 };
             });
+        }).catch(error => {
+            modalBody.textContent = 'Could not load the choices: ' + error.message;
         });
     }
     function clearReference(caller){
@@ -147,7 +147,7 @@ input{% if open %} type="{{ type }}"{% endif -%}
         {%- if value %}
         {%- if field.endpoint is defined -%}<a href="{{ url_for(field.endpoint~'.view', object=value) }}">{%- endif -%}{{ value.name or value.id }}{%- if field.endpoint is defined -%}</a>{%- endif -%}
         {%- else %}
-        <button class="btn btn-secondary referenceSelector" data-url="{{ url_for(field.endpoint~'.overview',embedded=1) }}" onClick="loadReferenceSelector(this);">choose</button>
+        <button class="btn btn-secondary referenceSelector" data-collection="{{ picker_collection(field.endpoint) }}" data-url="{{ collection_table_url(picker_collection(field.endpoint)) }}" onClick="loadReferenceSelector(this);">choose</button>
         {%- endif -%}
     {%- endif -%}
     {%- if field.suggestions or field.autocomplete %}
@@ -172,7 +172,7 @@ input{% if open %} type="{{ type }}"{% endif -%}
         <span class="text-secondary">none</span>
         {%- endif -%}
     </span>
-    <button type="button" class="btn btn-sm btn-secondary me-1 referenceSelector" data-picker="1" data-url="{{ url_for(field.endpoint~'.overview', embedded=1) }}" onClick="loadReferenceSelector(this);">Choose</button>
+    <button type="button" class="btn btn-sm btn-secondary me-1 referenceSelector" data-picker="1" data-collection="{{ picker_collection(field.endpoint) }}" data-url="{{ collection_table_url(picker_collection(field.endpoint)) }}" onClick="loadReferenceSelector(this);">Choose</button>
     <button type="button" class="btn btn-sm btn-outline-danger referenceClear" onClick="clearReference(this);">Clear</button>
 </div>
 {%- endmacro -%}
@@ -362,4 +362,8 @@ input{% if open %} type="{{ type }}"{% endif -%}
     </div>
   </div>
 </div>
+{#- the headings of the table the picker shows for each collection -#}
+{%- for collection, columns in (('component', heads.component), ('emission', heads.emission), ('hiteff', heads.hiteff), ('activation', heads.activation)) %}
+<template id="pickerheads-{{ collection }}"><table><thead><tr>{{ columns() }}</tr></thead></table></template>
+{%- endfor %}
 {%- endmacro -%}

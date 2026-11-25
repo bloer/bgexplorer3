@@ -458,7 +458,7 @@ class TestDashboard(AppTestCase):
         table of all of them, and is for that spectrum only
         """
         from bgexplorer.models.budget import terms as budget_terms
-        for hiteff in HitEfficiency.select_version('main'):
+        for hiteff in HitEfficiency.select_version('main').all_fields():
             for name, scale in (('s1', 1), ('s2', 2)):
                 # c3 has no s2
                 if name == 's2' and hiteff.location == 'c3':
@@ -608,7 +608,8 @@ class TestDashboard(AppTestCase):
 
     def test_table_rois(self):
         # a flat 1 dru/mBq/keV spectrum, so the 0-5 keV ROI is 5 dru/mBq
-        for hiteff in HitEfficiency.select_version('main'):
+        # all fields, so that the stored spectra keys and digest follow
+        for hiteff in HitEfficiency.select_version('main').all_fields():
             hiteff.spectra['s1'] = Histogram(
                 AsymmetricUncertainty(np.ones(10), np.zeros(10))
                 * unitreg('dru/mBq/keV'), np.arange(11) * unitreg.keV)
@@ -656,25 +657,32 @@ class TestDashboard(AppTestCase):
         self.assertIn('<th>Value [mdru]</th>', page)
         self.assertNotIn('<tr class="component', page)
         self.assertNotIn('passing the budget filters', page)
-        self.assertIn('resultstable', page)
-        url = self.url('component.results_table', object=self.a2)
-        unfiltered = self.html(self.client.get(url))
-        self.assertIn('<th>Value [mdru]</th>', unfiltered)
-        self.assertIn('<tr class="component depth2">', unfiltered)
-        self.assertNotIn('passing the budget filters', unfiltered)
-        page = self.html(self.client.get(url, query_string=dict(
-            filters='{"material": [{"key": "copper"}]}')))
-        self.assertIn('Only the 2 of 4', page)
-        self.assertNotIn('<html', page)
+        self.assertIn(f'/component/{self.a2.original_id}/tabledata/contributions',
+                      page)
+        url = (f'/api/v1/versions/main/component/'
+               f'{self.a2.original_id}/tabledata/contributions')
+        data = self.client.get(url).get_json()
+        self.assertEqual(data['columns'][1]['title'], 'Value [mdru]')
+        self.assertIn('component depth2', [r['class'] for r in data['data']])
+        self.assertFalse(data['filtered'])
+        data = self.client.get(url, query_string=dict(
+            filters='{"material": [{"key": "copper"}]}',
+            format='latex')).get_json()
+        self.assertTrue(data['filtered'])
+        self.assertEqual((data['count'], data['ntotal']), (2, 4))
         total = self.total(self.c1, self.a2).to('mdru').m
-        self.assertIn('{:LS}'.format(total), page)
+        self.assertIn('\\({:LS}\\)'.format(total),
+                      [c['text'] for r in data['data'] for c in r['cells']])
         response = self.client.get(url, query_string=dict(filters='nope'))
         self.assertEqual(response.status_code, 400)
         # relative to a parent assembly
-        page = self.html(self.client.get(self.url(
-            'component.results_table', object=self.a1, relativeto=self.a2)))
-        self.assertIn('c2 label', page)
-        self.assertNotIn('c3', page)
+        data = self.client.get(
+            f'/api/v1/versions/main/component/'
+            f'{self.a1.original_id}/tabledata/contributions',
+            query_string=dict(relativeto=str(self.a2.original_id))).get_json()
+        labels = [r['cells'][0]['text'] for r in data['data']]
+        self.assertIn('c2 label', labels)
+        self.assertNotIn('c3', labels)
 
     def test_json(self):
         url = self.url('component.dashboard_json', object=self.a2)

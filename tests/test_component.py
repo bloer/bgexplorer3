@@ -5,7 +5,7 @@ from bgexplorer.models.component import (Component, Placement, Assembly,
                                          ComponentSpec, LocationMode)
 from bgexplorer.models.common import units
 from bgexplorer.models.emissionspec import EmissionSpec
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 class TestComponent(unittest.TestCase):
     @classmethod
@@ -17,8 +17,7 @@ class TestComponent(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        Component.drop_collection()
-        Assembly.drop_collection()
+        reset_collections(Component, Assembly)
 
     def tearDown(self):
         pass
@@ -146,7 +145,7 @@ class TestComponent(unittest.TestCase):
         c1 = Component(name="c1", specs=[e1, e2]).save()
         c1.find_spec_entry(e2).confidence_rating = 3
         c1.save()
-        c1 = Component.objects.get(name="c1")
+        c1 = Component.objects.all_fields().get(name="c1")
         self.assertEqual([s.name for s in c1.specs], ["e1", "e2"])
         self.assertEqual(c1.find_spec_entry(e2).confidence_rating, 3)
         self.assertIsNone(c1.find_spec_entry(e1).confidence_rating)

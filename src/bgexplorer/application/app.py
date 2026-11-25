@@ -14,6 +14,7 @@ from ..models.settings import (get_settings, get_application_settings,
                                get_secret_key, ApplicationSettings)
 from ..versioning.record import get_record, get_cache_token
 from ..models.common import UnitMismatchError
+from ..models.schema import ensure_schema
 from ..models.component import Component
 from ..models.emissionspec import EmissionSpec
 from ..models.hiteff import HitEfficiency
@@ -22,19 +23,19 @@ from ..models.fields import get_fromstr
 from .common import pretty_date
 from .blueprints import CollectionViews
 from .api import create_api, API_VERSION
+from .documents_api import ObjectIdConverter, add_document_routes
 from .versions import (create_versions_blueprint, edit_settings,
                        compare_versions, export_version)
 from .admin import create_admin_blueprint
 from .radiopurity import create_radiopurity_blueprint
 from ..versioning.control import list_versions, version_exists
-from ..versioning.verdoc import VersionedDocument
+from ..versioning.verdoc import VersionedDocument, derived_fields
 from ..versioning.history import recent_events
 from .forms import input_type, input_value, field_kind
 from . import auth, relativeto
 from . import jobs as appjobs
 
 from ..models.asymmetric import AsymmetricUncertainty
-import pint
 log = logging.getLogger(__name__)
 
 
@@ -54,6 +55,13 @@ def create_app(config_file=None, config=None):
     if config:
         app.config.update(config)
     app.db = mongoengine.connect(host=app.config.get('MONGODB_URI'))
+    # syncs indexes only; refuses to start if the data needs a migration
+    # (`bgexplorer-schema upgrade`) or was written by a newer bgexplorer
+    report = ensure_schema(drop_stale_indexes=app.config.get(
+        'SCHEMA_DROP_STALE_INDEXES', True))
+    if report.changed:
+        for line in report.lines():
+            log.info(line)
     if not app.config.get('SECRET_KEY'):
         log.warning("No SECRET_KEY is configured; using the one generated "
                     "and stored in the database")
@@ -76,6 +84,10 @@ def create_app(config_file=None, config=None):
     # without CORS, so doesn't need CSRF tokens
     api = create_api()
     csrf.exempt(api)
+    # a blueprint's rules are compiled when it is registered, so the converter
+    # and the routes that use it come first
+    app.url_map.converters['objid'] = ObjectIdConverter
+    add_document_routes(api)
     app.register_blueprint(api, url_prefix=f'/api/{API_VERSION}')
     app.register_blueprint(create_versions_blueprint(),
                            url_prefix='/versions')
@@ -223,17 +235,6 @@ def create_app(config_file=None, config=None):
         return (EmissionSpec.select_version(flask.g.active_version)
                 .distinct('sources.name'))
 
-    @app.template_filter('sourcesort')
-    def source_sort_val(rate):
-        try:
-            rate = rate.to('Bq/kg')
-        except pint.errors.DimensionalityError:
-            pass
-        rate = rate.m
-        if rate.isupperlimit():
-            return rate.ppf(0.9)
-        return rate.mode
-
     @app.template_filter('printquantity')
     def printquantity(q, unit=None):
         if fromstr := get_fromstr(q):
@@ -308,6 +309,7 @@ def create_app(config_file=None, config=None):
     app.add_template_global(input_value, 'input_value')
     app.add_template_global(field_kind, 'field_kind')
     app.add_template_global(get_fromstr, 'get_fromstr')
+    app.add_template_global(derived_fields, 'derived_fields')
     app.add_template_global(VersionedDocument.get_default_tag(),
                             'default_version')
 

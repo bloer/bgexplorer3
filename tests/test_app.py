@@ -9,6 +9,7 @@ import mongoengine
 from bson import ObjectId
 from io import BytesIO
 from html import unescape
+from bgexplorer.application import documents_api
 from bgexplorer.application.app import create_app
 from bgexplorer.models.component import Component, Assembly, Placement
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
@@ -23,7 +24,7 @@ from bgexplorer.models.users import User
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.common import units
 from tests import load_example
-from tests.dbutil import TEST_MONGODB_URI, connect_test_db
+from tests.dbutil import TEST_MONGODB_URI, connect_test_db, reset_collections
 import numpy as np
 
 # populating the full examples takes a few minutes, so is opt-in
@@ -31,25 +32,33 @@ RUN_EXAMPLES = bool(os.environ.get('BGEXPLORER_TEST_EXAMPLES'))
 
 # endpoints that aren't pages, or need a job (see test_jobs_app)
 SKIP_ENDPOINTS = {'static', 'jobs.status', 'jobs.status_json', 'jobs.download',
-                  'api.get_job'}
+                  'api.get_job',
+                  # data endpoints with their own tests (test_table_data.py)
+                  'api.collection_tabledata', 'api.object_tabledata'}
 
-# pages that don't work yet. These are expected to fail so that fixing them
-# is noticed.
-KNOWN_BROKEN = set()
 # endpoints whose GET doesn't return 200 with the test fixtures
 EXPECTED_STATUS = {'admin.logo': 404,  # no logo is set
                    'auth.setup': 404,  # logins are disabled
                    'api.plan_merge': 400,  # needs a source version
+                   # activated materials have no source terms of their own
+                   'activatedmaterial.sourceterms': 404,
                    # results of these need a component to be relative to
                    **{f'{bp}.{ep}': 400 for bp in ('emissionspec', 'hitefficiency')
-                      for ep in ('results_table', 'dashboard_json',
-                                 'spectrum_json')}}
+                      for ep in ('dashboard_json', 'spectrum_json')}}
 
 
-def reset_database():
+def reset_database(drop=False):
+    """ Remove every document from the test database. The indexes are kept
+    unless `drop`: building them again costs about a second whenever an app
+    starts, but a test of startup on a new database needs them gone
+    """
     connect_test_db()
     db = mongoengine.get_db()
-    db.client.drop_database(db.name)
+    for name in db.list_collection_names():
+        if drop:
+            db.drop_collection(name)
+        else:
+            db[name].delete_many({})
     mongoengine.disconnect()
 
 
@@ -97,6 +106,20 @@ class AppSmokeTest:
                 values['active_version'] = self.version
             # items not loaded from the active version are named 'itemid'
             itemkey = 'objid' if 'objid' in rule.arguments else 'itemid'
+            if 'collection' in rule.arguments:
+                # the document API: one rule for every collection
+                for collection, cls in documents_api.COLLECTIONS.items():
+                    if itemkey in rule.arguments:
+                        objects = list(cls.select_version(
+                            self.version)[:self.maxobjects])
+                    else:
+                        objects = [None]
+                    for obj in objects:
+                        built = dict(values, collection=collection)
+                        if obj is not None:
+                            built[itemkey] = str(obj.original_id)
+                        yield rule.endpoint, rule.build(built)[1]
+                continue
             if itemkey not in rule.arguments:
                 objects = [None]
             else:
@@ -130,8 +153,6 @@ class AppSmokeTest:
     def test1_get_all(self):
         tested = set()
         for endpoint, url in self.urls():
-            if endpoint in KNOWN_BROKEN:
-                continue
             tested.add(endpoint)
             with self.subTest(url=url):
                 self.check_get(endpoint, url)
@@ -146,15 +167,10 @@ class AppSmokeTest:
                          'activatedmaterial.view',
                          'activatedmaterial.get_attachment',
                          'versions.new', 'versions.delete',
-                         'edit_settings', 'api.list_versions', 'api.get_version'):
+                         'edit_settings', 'api.list_versions',
+                         'api.get_version', 'api.list_documents',
+                         'api.get_document'):
             self.assertIn(endpoint, tested)
-
-    @unittest.skipUnless(KNOWN_BROKEN, "no known broken pages")
-    @unittest.expectedFailure
-    def test2_known_broken(self):
-        for endpoint, url in self.urls():
-            if endpoint in KNOWN_BROKEN:
-                self.check_get(endpoint, url)
 
     def test3_relativeto(self):
         """ component views relative to an assembly """
@@ -181,18 +197,21 @@ class TestAppSmall(AppSmokeTest, unittest.TestCase):
             return flask.g.object.is_loaded(field)
 
     def test4_deferred_fields(self):
-        """ Large fields are only loaded by endpoints that need them """
+        """ Large fields are left out of the default queries, so pages that
+        don't need them don't load them, and endpoints that do reload them
+        """
         hiteff = HitEfficiency.select_version(self.version).get(source='Th232')
         c1 = Component.select_version(self.version).get(name='c1')
         self.assertFalse(self.loaded('hitefficiency.view', hiteff, 'spectra'))
-        self.assertTrue(self.loaded('hitefficiency.get_json', hiteff,
-                                    'spectra'))
         self.assertFalse(self.loaded('component.view', c1, 'attachments'))
-        self.assertTrue(self.loaded('component.get_json', c1, 'attachments'))
         with self.app.test_request_context():
             flask.g.active_version = self.version
-            url = flask.url_for('hitefficiency.get_json', object=hiteff)
-        self.assertIn('s1', self.client.get(url).get_json()['spectra'])
+            hiteff_url = flask.url_for('hitefficiency.get_json', object=hiteff)
+            c1_url = flask.url_for('component.get_json', object=c1)
+        self.assertIn('s1', self.client.get(hiteff_url).get_json()['spectra'])
+        # populate() attached b'hello'
+        self.assertIn('aGVsbG8=',
+                      self.client.get(c1_url).get_data(as_text=True))
 
     def relativeto_url(self, endpoint, obj, **values):
         with self.app.test_request_context():
@@ -331,7 +350,7 @@ class TestAppVersions(unittest.TestCase):
         for version in vc.list_versions():
             if version.version_tag != 'main':
                 vc.delete_version(version.version_tag)
-        Component.drop_collection()
+        reset_collections(Component)
         self.c1 = Component(name='c1').save()
         vc.create_tag('v1', 'main', description='first tag')
         self.client = self.app.test_client()

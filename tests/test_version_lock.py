@@ -6,16 +6,17 @@ from bson import ObjectId
 from bgexplorer.versioning.control import (create_version, create_tag,
                                               delete_version)
 from bgexplorer.versioning.verdoc import VersionLockedError
+from bgexplorer.jobs import models
 from bgexplorer.versioning.verdoc import versioned_classes
 from bgexplorer.models.component import Component
-from bgexplorer.models.settings import VersionSettings, get_settings
 from bgexplorer.versioning.record import get_record
 from bgexplorer.versioning.locks import acquire_lock, release_lock, hold_locks
 from bgexplorer.versioning.record import VersionRecord
 from bgexplorer.versioning.history import (VersionEvent, EventAction,
                                        recent_events)
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 from tests.test_app_components import AppTestCase
+from tests.test_jobs_app import clear_jobs
 
 
 class TestVersionLock(unittest.TestCase):
@@ -28,8 +29,7 @@ class TestVersionLock(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         create_version('b')
         Component(name='c1', mass='1 kg', version_tag='b').save()
         create_version('b2', 'b')
@@ -118,7 +118,8 @@ class TestVersionLock(unittest.TestCase):
 class TestLockPages(AppTestCase):
     def setUp(self):
         super().setUp()
-        VersionEvent.drop_collection()
+        reset_collections(VersionEvent)
+        clear_jobs()
         create_version('main')
         self.c1 = Component(name='c1', mass='1 kg').save()
         create_version('b', 'main')
@@ -133,14 +134,59 @@ class TestLockPages(AppTestCase):
         html = self.html(self.client.get(self.url('overview', 'b')))
         self.assertIn('id="lockwarning"', html)
         self.assertIn('locked by a merge', html)
-        # editing is refused while locked
+        # an edit is not refused while locked: it is queued and waits
         url = self.url('component.edit', 'b', objid=self.c1.original_id)
+        self.assertEqual(self.client.get(url).status_code, 200)
         response = self.client.post(url, data={'name': 'c1', 'mass': '2 kg'})
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 303)
+        job = models.Job.objects.get()
+        self.assertEqual(job.status, 'queued')
+        self.assertEqual(self.mass('b'), 1)
         response = self.client.post(self.url('versions.unlock', 'b'))
         self.assertEqual(response.status_code, 302)
         self.assertIsNone(get_record('b').lock)
         self.assertEqual(recent_events('b')[0].action,
                          EventAction.clear_lock)
-        response = self.client.post(url, data={'name': 'c1', 'mass': '2 kg'})
+        # once the lock is gone the queued edit is done
+        self.run_queued()
+        self.assertEqual(models.Job.objects.get().status, 'succeeded')
+        self.assertEqual(self.mass('b'), 2)
+        response = self.client.post(url, data={'name': 'c1', 'mass': '3 kg'})
         self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.mass('b'), 3)
+
+    def test_other_changes_queue_while_locked(self):
+        """ delete, clone and settings wait like an edit; none is done yet.
+        Posted in this order because jobs run in the order they were
+        submitted and the clone needs the component the delete removes """
+        acquire_lock('b', 'a merge')
+        c1 = Component.select_version('b').get(name='c1')
+        for url in (self.url('component.clone', 'b', object=c1),
+                    self.url('edit_settings', 'b'),
+                    self.url('component.delete', 'b', object=c1)):
+            response = self.client.post(url, data={'description': 'x'})
+            self.assertEqual(response.status_code, 303, url)
+        self.assertEqual(
+            sorted(job.kind for job in models.Job.objects),
+            ['clone_document', 'delete_document', 'save_settings'])
+        for job in models.Job.objects:
+            self.assertEqual(job.status, 'queued', job.kind)
+        self.assertEqual(Component.select_version('b').count(), 1)
+        self.assertNotEqual(get_record('b').description, 'x')
+        release_lock('b')
+        self.run_queued()
+        for job in models.Job.objects:
+            self.assertEqual(job.status, 'succeeded', job.kind)
+        self.assertEqual(get_record('b').description, 'x')
+        # the clone was made before the original was deleted
+        self.assertEqual(
+            [c.name for c in Component.select_version('b')], ['c1 (copy)'])
+
+    def mass(self, version):
+        """ The mass of c1 in `version`, in kg """
+        return Component.select_version(version).get(name='c1').mass.to('kg').magnitude
+
+    def run_queued(self):
+        """ Run the queued jobs now, without waiting for their retry delay """
+        models.Job.objects(status='queued').update(unset__not_before=True)
+        self.app.extensions['jobs'].drain()
