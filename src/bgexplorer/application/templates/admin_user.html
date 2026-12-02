@@ -10,6 +10,7 @@
         <label class="form-label" for="name">Name</label>
         <input type="text" class="form-control{% if errors.name %} is-invalid{% endif %}" name="name" id="name" value="{{ user.name or '' }}" autocomplete="off" required>
         {%- if errors.name %}<div class="invalid-feedback">{{ errors.name }}</div>{% endif %}
+        {%- if proxy_auth_enabled() %}<div class="form-text">The name the reverse proxy sends for this person.</div>{% endif %}
     </div>
     {%- endif %}
     <div class="mb-3">
@@ -28,12 +29,14 @@
         <div class="form-text">Inactive users can't log in, and are logged out at once.</div>
     </div>
     {%- endif %}
+    {%- if not proxy_auth_enabled() %}
     <div class="mb-3">
         <label class="form-label" for="password">{{ 'Password' if isnew else 'New password' }}</label>
         <input type="password" class="form-control{% if errors.password %} is-invalid{% endif %}" name="password" id="password" autocomplete="new-password" {% if isnew %}required{% endif %}>
         {%- if errors.password %}<div class="invalid-feedback">{{ errors.password }}</div>{% endif %}
         {%- if not isnew %}<div class="form-text">Leave empty to keep the current password. Setting one logs the user out.</div>{% endif %}
     </div>
+    {%- endif %}
     <button type="submit" class="btn btn-success">Save</button>
     <a class="btn btn-secondary" href="{{ url_for('admin.users') }}">Cancel</a>
 </form>

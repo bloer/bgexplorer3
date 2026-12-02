@@ -14,7 +14,7 @@ from ..models.users import User, is_last_site_admin
 from .api import validation_fields, check_editable
 from . import jobs as appjobs
 from .forms import update_object
-from .auth import require, Role
+from .auth import require, Role, proxy_auth_enabled
 
 # form fields the site settings editor may change; the logo is uploaded
 APP_SETTINGS_FIELDS = ('org_name', 'org_url', 'allow_anon_view')
@@ -212,7 +212,7 @@ def _update_user(user: User, form) -> dict:
     user.role = role
     user.active = active
     password = form.get('password', '')
-    if password or isnew:
+    if not proxy_auth_enabled() and (password or isnew):
         try:
             user.set_password(password)
         except ValueError as e:

@@ -36,6 +36,9 @@ password. Editing a user can change their role, deactivate them, or set a new
 password; a new password or deactivation ends their sessions. The last active
 site admin can't be demoted or deactivated.
 
+If a reverse proxy [logs the users in](#logging-users-in-at-the-proxy), there
+are no passwords: an account's name must be the name the proxy sends.
+
 ## Site settings
 
 **Admin → Site settings**:
@@ -127,6 +130,7 @@ given as `FLASK_<NAME>`; values are parsed as JSON where possible, so
 | `FLASK_APPLICATION_ROOT` | `/` | the path the server is served at behind a [reverse proxy](#running-behind-a-reverse-proxy), such as `/bgexplorer` |
 | `FLASK_PROXY_COUNT` | `0` | how many reverse proxies in front add to `X-Forwarded-Proto` and `X-Forwarded-Host`; `0` trusts neither |
 | `FLASK_TRUSTED_HOSTS` | not set | a JSON list of the host names the server answers to, such as `["bge.example.org"]`; other hosts get a 400. Set it behind a proxy |
+| `FLASK_PROXY_AUTH_SECRET` | not set | a secret shared with the reverse proxy, which then [logs the users in](#logging-users-in-at-the-proxy) |
 | `FLASK_LOGIN_DISABLED` | `false` | give everyone every role, e.g. for a server only you can reach |
 | `GUNICORN_CMD_ARGS` | `--workers 2 --threads 4 --timeout 120 --access-logfile -` | gunicorn's options, in Docker |
 | `BGEXPLORER_PORT` | `8000` | the port Docker Compose publishes |
@@ -275,6 +279,146 @@ inside a `<Location>`.
   wait up to 100 s for its job (`FLASK_JOBS_API_WAIT_SECONDS`) without a byte
   being sent, while nginx's `proxy_read_timeout` and Apache's `ProxyTimeout`
   are 60 s unless set, so both are 300 above.
+
+### Logging users in at the proxy
+
+Instead of passwords kept by the server, the proxy can log the users in with
+whatever it has (a password file, LDAP, single sign-on) and tell the server
+who they are. Set `FLASK_PROXY_AUTH_SECRET` to a long random string that only
+the proxy and the server know. The proxy must then send two headers with
+**every** request:
+
+| Header | Value |
+|--------|-------|
+| `X-Remote-User` | the name of the user, as the proxy logged them in; empty or missing if it didn't |
+| `X-Proxy-Secret` | the secret |
+
+The server believes `X-Remote-User` only if `X-Proxy-Secret` is the secret. With
+a wrong or missing secret, or no name, the request is anonymous, as if no one
+had logged in.
+
+The accounts and their roles stay in the server, under **Admin → Users**; the
+proxy only says who is asking. The name must match an active account exactly,
+and no password is asked or used. A user the proxy logged in who has no active
+account gets a 403 on every page, even to view, so each person needs an
+account, a `viewer` at least. Everything the server records as done by a user,
+such as the author of an edit, is the name the proxy sent.
+
+In this mode the server has no login page, password fields, profile page or
+log out button, and shows only the name. There is no log out: the login lasts
+as long as the proxy's. Deactivating an account or changing its role takes
+effect on that user's next request. The server ignores its own login cookies.
+Accounts that had passwords keep working if their names match what the proxy
+sends, and their passwords are used again if you unset the secret.
+
+**The rules**, because the secret is all there is between a browser and the
+roles:
+
+- **Set both headers together**, in every part of the proxy's configuration that
+  reaches the server, so that they replace the ones the browser sent. A
+  location that sets `X-Proxy-Secret` but leaves the browser's `X-Remote-User`
+  in place lets anyone choose their name, a site admin's included. When the
+  proxy hasn't logged someone in, it must send no name or an empty one (the
+  Apache block below clears it first).
+- **Keep the server's port private**: the secret crosses the connection
+  between the proxy and the server in plain text, so keep it on the same host or
+  a network no one else is on. See the checklist above.
+- **Keep the secret out of the repository** and out of files others can read.
+  Make one with
+  `python -c "import secrets; print(secrets.token_urlsafe(32))"`, put it in the
+  server's environment, and in the proxy's configuration in a file that only
+  the proxy's account can read, as below. Environment values are parsed as JSON,
+  so a secret that is only digits, or `true`, would reach the server as a number or
+  a boolean, and the server then refuses to start; put it in a second pair of
+  quotes, `FLASK_PROXY_AUTH_SECRET='"12345"'`.
+
+To make the first site admin, use the `/setup` page as usual, with the name the
+proxy sends for you; `bgexplorer-users create` works too. Both ask for a
+password: use a long random one that you throw away, because it isn't used in
+this mode.
+
+#### nginx
+
+Create `/etc/nginx/bge-secret.conf`, readable only by root, with the secret:
+
+```nginx
+proxy_set_header X-Proxy-Secret "the-secret";
+```
+
+Then add these lines to the `location /bgexplorer` block above, and a way to log
+in, here a password file made with `htpasswd`:
+
+```nginx
+        auth_basic "Background Explorer";
+        auth_basic_user_file /etc/nginx/bge.htpasswd;
+        # nginx doesn't pass a header whose value is empty, so the browser's
+        # X-Remote-User never reaches the server
+        proxy_set_header X-Remote-User $remote_user;
+        include /etc/nginx/bge-secret.conf;
+```
+
+The `include` has to be inside the `location`: nginx inherits `proxy_set_header`
+lines from an outer level only if the `location` has none of its own, and this
+one does.
+
+#### Apache
+
+Enable `mod_rewrite`, `mod_auth_basic`, `mod_authn_file` and `mod_authz_user`
+next to the modules above, and add this to the `<VirtualHost>`, with the
+password file made by `htpasswd`:
+
+```apache
+<Location "/bgexplorer">
+    AuthType Basic
+    AuthName "Background Explorer"
+    AuthUserFile "/etc/apache2/bge.htpasswd"
+    Require valid-user
+</Location>
+
+# the user name is not known yet where this runs, so a sub-request finds it
+RewriteEngine On
+RewriteCond %{LA-U:REMOTE_USER} (.+)
+RewriteRule . - [E=BGE_USER:%1,NS]
+
+# clear the browser's value first, then set the user the proxy logged in
+RequestHeader unset X-Remote-User
+RequestHeader set X-Remote-User "%{BGE_USER}e" env=BGE_USER
+Include /etc/apache2/bge-secret.conf
+```
+
+with the secret in `bge-secret.conf`, readable only by root:
+
+```apache
+RequestHeader set X-Proxy-Secret "the-secret"
+```
+
+#### LDAP and single sign-on
+
+The server doesn't care how the proxy finds out who the user is, so anything
+that ends with the name in `X-Remote-User` works. In Apache, replace the
+`AuthType` block with one for
+[`mod_authnz_ldap`](https://httpd.apache.org/docs/2.4/mod/mod_authnz_ldap.html).
+In nginx, use
+[`auth_request`](https://nginx.org/en/docs/http/ngx_http_auth_request_module.html)
+to ask a service that checks the login, have it return the name in a header, and
+copy that into `X-Remote-User` with `auth_request_set`. Check which name the
+login gives (a short user ID or a full address) and use that for the accounts.
+
+#### Scripts
+
+Give the proxy the credentials it expects, such as
+`curl -u name:password https://bge.example.org/bgexplorer/api/v1/versions`.
+Importing a version and cancelling a job, the two requests that aren't JSON,
+also need an `X-Requested-With` header, with any value: without a login cookie
+the server can't tell them from a form on another site, to which a browser
+sends the proxy's credentials as well.
+
+The nginx and Apache settings in this section were checked against those
+projects' documentation, not run, and neither was an LDAP or single sign-on
+login. In particular the Apache way to pass `REMOTE_USER` on in a header is
+put together from the `mod_rewrite` and `mod_headers` documentation, so try it
+on a test setup, with a request that sends its own `X-Remote-User`, before
+relying on it.
 
 ### Docker Compose
 

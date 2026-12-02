@@ -49,7 +49,9 @@
             {%- if has_role('site_admin') %}
             <li class="nav-item"><a class="nav-link" id="adminlink" href="{{ url_for('admin.index') }}">Admin</a></li>
             {%- endif %}
-            {%- if current_user.is_authenticated %}
+            {%- if current_user.is_authenticated and proxy_auth_enabled() %}
+            <li class="nav-item"><span class="navbar-text" id="proxyuser">{{ current_user.name }}</span></li>
+            {%- elif current_user.is_authenticated %}
             <li class="nav-item"><a class="nav-link" id="profilelink" href="{{ url_for('auth.profile') }}" title="Your profile">{{ current_user.name }}</a></li>
             <li class="nav-item">
                 <form method="POST" action="{{ url_for('auth.logout') }}" id="logoutform">
@@ -57,7 +59,7 @@
                     <button type="submit" class="nav-link">Log out</button>
                 </form>
             </li>
-            {%- elif not login_disabled() and request.endpoint != 'auth.login' %}
+            {%- elif not login_disabled() and not proxy_auth_enabled() and request.endpoint != 'auth.login' %}
             <li class="nav-item"><a class="nav-link" id="loginlink" href="{{ url_for('auth.login', next=request.script_root ~ (request.full_path if request.query_string else request.path)) }}">Log in</a></li>
             {%- endif %}
         </ul>
