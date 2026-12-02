@@ -136,6 +136,33 @@ class TestForgedIdentity(ProxyAuthTestCase):
         self.assertEqual(self.status(self.url('index'), 'nobody', 'wrong'),
                          200)
 
+    def assert_writes_nothing(self, headers):
+        """ A form and an API request that need an editor are refused """
+        response = self.client.post(self.url('component.edit'),
+                                    data={'name': 'c1'}, headers=headers)
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(self.url('auth.login'), response.headers['Location'])
+        self.assertEqual(Component.objects.count(), 0)
+        response = self.client.post(self.url('api.create_version'),
+                                    json={'version_tag': 'v2'},
+                                    headers=headers)
+        self.assertEqual(response.status_code, 401)
+        self.assertFalse(vc.version_exists('v2'))
+
+    def test_a_name_without_the_secret_writes_nothing(self):
+        """ A location that forgot to send the secret, or a browser that sent
+        a name of its own """
+        self.make_user('root', Role.site_admin)
+        for secret in (None, '', 'wrong'):
+            with self.subTest(secret=secret):
+                self.assert_writes_nothing(vouch('root', secret))
+
+    def test_the_secret_without_a_name_writes_nothing(self):
+        self.make_user('root', Role.site_admin)
+        for name in (None, '', ' '):
+            with self.subTest(name=name):
+                self.assert_writes_nothing(vouch(name))
+
     def test_unknown_and_inactive_users(self):
         """ Anonymous users can view, but these were vouched for """
         self.make_user('gone', active=False)

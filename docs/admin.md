@@ -318,8 +318,10 @@ roles:
   reaches the server, so that they replace the ones the browser sent. A
   location that sets `X-Proxy-Secret` but leaves the browser's `X-Remote-User`
   in place lets anyone choose their name, a site admin's included. When the
-  proxy hasn't logged someone in, it must send no name or an empty one (the
-  Apache block below clears it first).
+  proxy hasn't logged someone in, it must send no name or an empty one. The
+  examples below keep both headers in one file that every such location
+  includes, so that none has one without the other: never copy only one of
+  its lines. [Check](#checking-it) each location after any change.
 - **Keep the server's port private**: the secret crosses the connection
   between the proxy and the server in plain text, so keep it on the same host or
   a network no one else is on. See the checklist above.
@@ -327,7 +329,7 @@ roles:
   Make one with
   `python -c "import secrets; print(secrets.token_urlsafe(32))"`, put it in the
   server's environment, and in the proxy's configuration in a file that only
-  the proxy's account can read, as below. Environment values are parsed as JSON,
+  root can read, as below. Environment values are parsed as JSON,
   so a secret that is only digits, or `true`, would reach the server as a number or
   a boolean, and the server then refuses to start; put it in a second pair of
   quotes, `FLASK_PROXY_AUTH_SECRET='"12345"'`.
@@ -339,27 +341,28 @@ this mode.
 
 #### nginx
 
-Create `/etc/nginx/bge-secret.conf`, readable only by root, with the secret:
+Create `/etc/nginx/bge-auth.conf`, readable only by root, with both headers:
 
 ```nginx
 proxy_set_header X-Proxy-Secret "the-secret";
+# nginx doesn't pass a header whose value is empty, so when no one is logged in
+# the browser's X-Remote-User doesn't reach the server either
+proxy_set_header X-Remote-User $remote_user;
 ```
 
-Then add these lines to the `location /bgexplorer` block above, and a way to log
+Then add these lines to the `location /bgexplorer` block above, with a way to log
 in, here a password file made with `htpasswd`:
 
 ```nginx
         auth_basic "Background Explorer";
         auth_basic_user_file /etc/nginx/bge.htpasswd;
-        # nginx doesn't pass a header whose value is empty, so the browser's
-        # X-Remote-User never reaches the server
-        proxy_set_header X-Remote-User $remote_user;
-        include /etc/nginx/bge-secret.conf;
+        include /etc/nginx/bge-auth.conf;
 ```
 
 The `include` has to be inside the `location`: nginx inherits `proxy_set_header`
 lines from an outer level only if the `location` has none of its own, and this
-one does.
+one does. Add the same `include` line, and not a copy of one of its lines, to
+every other `location` that reaches the server.
 
 #### Apache
 
@@ -374,7 +377,12 @@ password file made by `htpasswd`:
     AuthUserFile "/etc/apache2/bge.htpasswd"
     Require valid-user
 </Location>
+Include /etc/apache2/bge-auth.conf
+```
 
+with both headers in `bge-auth.conf`, readable only by root:
+
+```apache
 # the user name is not known yet where this runs, so a sub-request finds it
 RewriteEngine On
 RewriteCond %{LA-U:REMOTE_USER} (.+)
@@ -383,14 +391,11 @@ RewriteRule . - [E=BGE_USER:%1,NS]
 # clear the browser's value first, then set the user the proxy logged in
 RequestHeader unset X-Remote-User
 RequestHeader set X-Remote-User "%{BGE_USER}e" env=BGE_USER
-Include /etc/apache2/bge-secret.conf
-```
-
-with the secret in `bge-secret.conf`, readable only by root:
-
-```apache
 RequestHeader set X-Proxy-Secret "the-secret"
 ```
+
+These lines apply to the whole virtual host. Any other virtual host that
+reaches the server needs the same `Include`.
 
 #### LDAP and single sign-on
 
@@ -403,6 +408,23 @@ In nginx, use
 to ask a service that checks the login, have it return the name in a header, and
 copy that into `X-Remote-User` with `auth_request_set`. Check which name the
 login gives (a short user ID or a full address) and use that for the accounts.
+
+#### Checking it
+
+For every `location` or virtual host that reaches the server, and after every
+change to the proxy's configuration, send a request that carries an
+`X-Remote-User` header of its own, with the credentials of a user who has an
+account, here `alice`:
+
+```sh
+curl -s -u alice:password -H 'X-Remote-User: root' \
+  https://bge.example.org/bgexplorer/ | grep proxyuser
+```
+
+The page must show `alice`. If it shows `root`, or the answer is a 403 naming
+`root`, the proxy passes the browser's header on, and anyone can use any account
+until you fix it. For a location that doesn't ask for a login, the same request
+without `-u` must not show a name at all.
 
 #### Scripts
 
@@ -417,8 +439,7 @@ The nginx and Apache settings in this section were checked against those
 projects' documentation, not run, and neither was an LDAP or single sign-on
 login. In particular the Apache way to pass `REMOTE_USER` on in a header is
 put together from the `mod_rewrite` and `mod_headers` documentation, so try it
-on a test setup, with a request that sends its own `X-Remote-User`, before
-relying on it.
+on a test setup, with the check above, before relying on it.
 
 ### Docker Compose
 
