@@ -58,7 +58,7 @@
                 </form>
             </li>
             {%- elif not login_disabled() and request.endpoint != 'auth.login' %}
-            <li class="nav-item"><a class="nav-link" id="loginlink" href="{{ url_for('auth.login', next=request.full_path if request.query_string else request.path) }}">Log in</a></li>
+            <li class="nav-item"><a class="nav-link" id="loginlink" href="{{ url_for('auth.login', next=request.script_root ~ (request.full_path if request.query_string else request.path)) }}">Log in</a></li>
             {%- endif %}
         </ul>
         {%- set org = org_branding() %}
@@ -97,7 +97,7 @@
                 {%- if job.status == 'queued' %} is waiting to start
                 {%- elif job.percent is not none %} ({{ job.percent }}%)
                 {%- endif %}
-                &ndash; <a href="{{ url_for('jobs.status', job_id=job.id, next=request.path) }}">Watch progress</a></li>
+                &ndash; <a href="{{ url_for('jobs.status', job_id=job.id, next=request.script_root ~ request.path) }}">Watch progress</a></li>
 {%- endfor %}
         </ul>
     </div>

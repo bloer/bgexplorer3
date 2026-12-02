@@ -124,6 +124,9 @@ given as `FLASK_<NAME>`; values are parsed as JSON where possible, so
 | `FLASK_MONGODB_URI` | `mongodb://127.0.0.1:27017/bgexplorer3_testing` (Docker: `mongodb://mongo:27017/bgexplorer`) | the database |
 | `FLASK_SECRET_KEY` | generated | protects login sessions, see below |
 | `FLASK_SESSION_COOKIE_SECURE` | `false` | set `true` when users reach the server over https |
+| `FLASK_APPLICATION_ROOT` | `/` | the path the server is served at behind a [reverse proxy](#running-behind-a-reverse-proxy), such as `/bgexplorer` |
+| `FLASK_PROXY_COUNT` | `0` | how many reverse proxies in front add to `X-Forwarded-Proto` and `X-Forwarded-Host`; `0` trusts neither |
+| `FLASK_TRUSTED_HOSTS` | not set | a JSON list of the host names the server answers to, such as `["bge.example.org"]`; other hosts get a 400. Set it behind a proxy |
 | `FLASK_LOGIN_DISABLED` | `false` | give everyone every role, e.g. for a server only you can reach |
 | `GUNICORN_CMD_ARGS` | `--workers 2 --threads 4 --timeout 120 --access-logfile -` | gunicorn's options, in Docker |
 | `BGEXPLORER_PORT` | `8000` | the port Docker Compose publishes |
@@ -150,10 +153,155 @@ same across restarts and is shared by every worker.
 To end everyone's sessions, delete that document (or change the configured
 key) and restart.
 
-### https
+## Running behind a reverse proxy
 
-Run Background Explorer behind a reverse proxy, such as nginx or Caddy, that
-handles TLS, and set `FLASK_SESSION_COOKIE_SECURE=true`.
+Run Background Explorer behind a reverse proxy to handle TLS, or to serve it at
+a path such as `/bgexplorer` next to other sites, and set
+`FLASK_SESSION_COOKIE_SECURE=true` when users reach it over https. Three more
+settings tell the server about the proxy:
+
+- `FLASK_APPLICATION_ROOT`: the path the server is served at, such as
+  `/bgexplorer`; the default `/` is the root. Links, redirects and the path of
+  the session cookie then start with it, and the server answers only there:
+  `/bgexplorer` is redirected to `/bgexplorer/`, and everything else is a 404.
+- `FLASK_PROXY_COUNT`: how many reverse proxies in front of the server add to
+  the `X-Forwarded-Proto` and `X-Forwarded-Host` headers. The default, `0`,
+  trusts neither header.
+- `FLASK_TRUSTED_HOSTS`: the host names the server answers to, as a JSON list
+  such as `["bge.example.org"]` (quote it in a shell or YAML file); other hosts
+  get a 400. Give names only: the port is ignored, and a leading dot, as in
+  `.example.org`, includes the subdomains.
+
+The proxy must send these two headers, which the server reads only if
+`FLASK_PROXY_COUNT` is above 0:
+
+| Header | Value | Used for |
+|--------|-------|----------|
+| `X-Forwarded-Proto` | `https` or `http`, as the browser used | the scheme of the redirects the server builds with a full address, and the referrer check of forms posted over https |
+| `X-Forwarded-Host` | the host and port the browser used | the host of those redirects, and the `FLASK_TRUSTED_HOSTS` check |
+
+The server ignores `X-Forwarded-For` and `X-Forwarded-Prefix`: it doesn't use
+the client's address, and the prefix comes only from `FLASK_APPLICATION_ROOT`.
+
+The nginx and Apache settings and the Compose files below were checked against
+those projects' documentation, not run, so try them on a test setup first.
+
+### nginx
+
+Put this in the `server` block of the site, with the address of the server in
+place of `web:8000`. `deploy/nginx.conf` is the same, with `listen 80;`:
+
+```nginx
+server {
+    # listen, server_name and TLS settings as for any site
+
+    # versions are imported by uploading their files, which can be large
+    client_max_body_size 1g;
+
+    location /bgexplorer {
+        # no path after the address: nginx sends the whole path, prefix and all
+        proxy_pass http://web:8000;
+        # these two replace what the browser sent, so the server can trust them
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        # the sender's address is added to the end of the list it sent
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        # an API request can wait 100 s for its job; nginx's default is 60 s
+        proxy_read_timeout 300s;
+    }
+}
+```
+
+### Apache
+
+Enable `mod_proxy`, `mod_proxy_http` and `mod_headers`, and put this in the
+`<VirtualHost>` that serves https, with the address of the server in place of
+`host:8000`:
+
+```apache
+ProxyPass "/bgexplorer" "http://host:8000/bgexplorer"
+ProxyTimeout 300
+RequestHeader set X-Forwarded-Proto "https"
+```
+
+`mod_proxy` adds `X-Forwarded-For` and `X-Forwarded-Host` itself, the latter
+from the `Host` the browser sent, so `ProxyPreserveHost` can stay off.
+`ProxyTimeout` can only be set for the whole server or a virtual host, not
+inside a `<Location>`.
+
+### Checklist
+
+- **Path**: the proxy must forward it unchanged, `/bgexplorer` included. In
+  nginx that means no path after the address in `proxy_pass`; in Apache, the
+  same path on both sides of `ProxyPass`.
+- **Prefix**: set `FLASK_APPLICATION_ROOT` to that same path, in the
+  environment or in the file named by `BGEXPLORER_CONFIG`, so that the job
+  workers see it too.
+- **Proxy count**: `FLASK_PROXY_COUNT` is the number of proxies that add to the
+  two headers. It is 1 for the nginx settings above, even with another proxy in
+  front of nginx, because nginx replaces both headers. If that other proxy ends
+  TLS:
+
+  - nginx's `$scheme` is then `http`: use `$http_x_forwarded_proto` in its
+    place in the `X-Forwarded-Proto` line, to pass the proxy's value on, and
+    let only that proxy reach nginx, because nginx then believes the header as
+    it arrives.
+  - the proxy must send the browser's `Host` on (in Apache,
+    `ProxyPreserveHost On`), because nginx copies it into `X-Forwarded-Host`.
+
+- **Host**: `X-Forwarded-Host` must have the host and port the browser used.
+  nginx's `$http_host` is the `Host` header as the browser sent it, while
+  `$host` leaves out the port. The `Host` nginx sends to the server is
+  `$proxy_host`, the address in `proxy_pass`, which the server replaces with
+  `X-Forwarded-Host`.
+- **Trusted hosts**: set `FLASK_TRUSTED_HOSTS`, because the browser chooses the
+  host that ends up in that header.
+- **The server's port**: only the proxy should reach it; the Compose setup
+  below doesn't publish it. With `FLASK_PROXY_COUNT` set, the server believes
+  the forwarded headers of whoever connects to it.
+- **Outside the prefix**: the proxy decides what is served there. The server
+  itself serves only the prefix.
+- **API**: its URLs are under the prefix as well, such as
+  `https://bge.example.org/bgexplorer/api/v1/versions`, and so are the `url`
+  and `Location` values it returns.
+- **Old jobs**: finished jobs from before `FLASK_APPLICATION_ROOT` was set keep
+  the links they stored, which lack the prefix and answer 404. Their data is
+  intact.
+- **Size and timeouts**: nginx answers `413` to request bodies over 1 MB unless
+  told otherwise, and the files uploaded to
+  [import a version](versions.html#export-and-import) can be larger. `1g` is
+  finite on purpose: nginx reads a whole request body before the server checks
+  who sent it, so raise it only as far as your imports need. An API request can
+  wait up to 100 s for its job (`FLASK_JOBS_API_WAIT_SECONDS`) without a byte
+  being sent, while nginx's `proxy_read_timeout` and Apache's `ProxyTimeout`
+  are 60 s unless set, so both are 300 above.
+
+### Docker Compose
+
+`compose.proxy.yaml` adds nginx, with `deploy/nginx.conf`, in front of the
+server:
+
+```sh
+docker compose -f compose.yaml -f compose.proxy.yaml up -d
+```
+
+The server is then at `http://localhost:8000/bgexplorer/`; `BGEXPLORER_PORT` is
+the port of nginx. The second file sets `FLASK_APPLICATION_ROOT` and
+`FLASK_PROXY_COUNT` for `web` and removes the port that `compose.yaml`
+publishes for it, so that it can be reached only through nginx. It needs Docker
+Compose 2.24.4 or later. To check, look for `ports` under `web` in the merged
+file, where there should be none:
+
+```sh
+docker compose -f compose.yaml -f compose.proxy.yaml config
+```
+
+To set `FLASK_TRUSTED_HOSTS`, add it to the `environment` of `web` in
+`compose.proxy.yaml`. This nginx serves plain http: to put a TLS proxy in front
+of it, see the checklist.
+
+nginx looks up `web` when it starts, so after `web` is recreated, run
+`docker compose restart proxy`.
 
 ## Backups
 

@@ -12,6 +12,14 @@ SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 # set True when served over https
 SESSION_COOKIE_SECURE = False
+# where the app is served, like '/bgexplorer' behind a reverse proxy, which
+# must forward that path unchanged. Nothing outside it is served
+APPLICATION_ROOT = '/'
+# how many reverse proxies in front append to X-Forwarded-Proto and -Host; 0
+# trusts none. The nginx config in deploy/ replaces both headers, so this is 1
+# even behind another proxy; if that one ends https, make nginx forward its
+# X-Forwarded-Proto instead of $scheme
+PROXY_COUNT = 0
 
 # Background jobs: slow edits run as jobs that the web UI and API can watch.
 # JOBS_MODE is 'thread' or 'process' (a pool in each server process), or

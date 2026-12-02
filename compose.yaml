@@ -2,6 +2,8 @@
 #   docker compose up -d
 # then open http://localhost:8000 and follow the setup link. The setup token
 # is in the log: docker compose logs web | grep token
+# This is the setup without a reverse proxy. For nginx in front of the server,
+# at http://localhost:8000/bgexplorer/, add compose.proxy.yaml
 services:
   web:
     build: .
