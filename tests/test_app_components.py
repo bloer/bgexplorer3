@@ -23,6 +23,8 @@ class AppTestCase(unittest.TestCase):
     """ Base: a fresh app and database for each test class """
     # everyone can do everything, unless a subclass tests logins
     LOGIN_DISABLED = True
+    # more app config, which wins over the settings below
+    app_config = {}
 
     @classmethod
     def setUpClass(cls):
@@ -30,7 +32,8 @@ class AppTestCase(unittest.TestCase):
         cls.app = create_app(config={'MONGODB_URI': TEST_MONGODB_URI,
                                      'TESTING': True,
                                      'LOGIN_DISABLED': cls.LOGIN_DISABLED,
-                                     'WTF_CSRF_ENABLED': False})
+                                     'WTF_CSRF_ENABLED': False,
+                                     **cls.app_config})
 
     @classmethod
     def tearDownClass(cls):

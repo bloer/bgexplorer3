@@ -60,6 +60,8 @@ class AppSmokeTest:
     version = VersionedDocument.get_default_tag()
     # max objects per collection to test
     maxobjects = None
+    # more app config, which wins over the settings below
+    app_config = {}
 
     @classmethod
     def populate(cls):
@@ -70,7 +72,8 @@ class AppSmokeTest:
         reset_database()
         cls.app = create_app(config={'MONGODB_URI': TEST_MONGODB_URI,
                                      'TESTING': True, 'LOGIN_DISABLED': True,
-                                     'WTF_CSRF_ENABLED': False})
+                                     'WTF_CSRF_ENABLED': False,
+                                     **cls.app_config})
         cls.populate()
         # for the user admin pages
         User(name='smoketest').save()

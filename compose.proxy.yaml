@@ -1,0 +1,21 @@
+# Run the server behind nginx, which serves it at /bgexplorer:
+#   docker compose -f compose.yaml -f compose.proxy.yaml up -d
+# then open http://localhost:8000/bgexplorer/. Only nginx can reach the server.
+# The nginx settings are in deploy/nginx.conf. Needs Docker Compose 2.24.4+
+services:
+  web:
+    # the port of compose.yaml would let browsers skip the proxy
+    ports: !reset []
+    environment:
+      FLASK_APPLICATION_ROOT: /bgexplorer
+      FLASK_PROXY_COUNT: "1"
+
+  proxy:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    ports:
+      - "${BGEXPLORER_PORT:-8000}:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - web

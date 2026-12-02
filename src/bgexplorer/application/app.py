@@ -5,7 +5,9 @@ import time
 from flask_login import current_user
 from flask_bootstrap import Bootstrap5
 from flask_wtf.csrf import CSRFProtect
-from werkzeug.exceptions import HTTPException
+from werkzeug.exceptions import HTTPException, NotFound
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
+from werkzeug.middleware.proxy_fix import ProxyFix
 import mongoengine
 import enum
 import logging
@@ -53,6 +55,16 @@ def create_app(config_file=None, config=None):
     app.config.from_prefixed_env()
     if config:
         app.config.update(config)
+    root = app.config['APPLICATION_ROOT'] = (
+        '/' + app.config['APPLICATION_ROOT'].strip('/'))
+    count = int(app.config['PROXY_COUNT'])
+    if root != '/':
+        app.wsgi_app = DispatcherMiddleware(NotFound(), {root: app.wsgi_app})
+    if count > 0:
+        # no x_for (its default is 1): nothing reads the client address.
+        # no x_prefix: only APPLICATION_ROOT may set the prefix
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=count,
+                                x_host=count)
     app.db = mongoengine.connect(host=app.config.get('MONGODB_URI'))
     if not app.config.get('SECRET_KEY'):
         log.warning("No SECRET_KEY is configured; using the one generated "

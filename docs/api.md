@@ -17,7 +17,11 @@ pages. Expect changes while Background Explorer is in alpha.
 ## Authentication
 
 The API uses the same login sessions as the web pages: log in through
-`/login` with a client that keeps cookies.
+`/login` with a client that keeps cookies. If the administrator has a reverse
+proxy [log the users in](admin.html#logging-users-in-at-the-proxy), there is
+no `/login`: give the proxy your credentials instead, such as
+`curl -u name:password`, and add a header such as `X-Requested-With: curl` to
+importing a version and cancelling a job, the two requests that aren't JSON.
 
 - `GET`, `HEAD` and `OPTIONS` need the `viewer` role, i.e. no login if
   anonymous viewing is allowed.

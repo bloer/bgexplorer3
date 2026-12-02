@@ -25,7 +25,7 @@ dependencies = [
     "blinker",
     "mongoengine",
     "mendeleev",
-    "flask>=3.0",
+    "flask>=3.1",
     "flask-login",
     "flask-wtf",
     "bootstrap-flask",

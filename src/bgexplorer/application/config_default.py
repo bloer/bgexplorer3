@@ -12,6 +12,27 @@ SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 # set True when served over https
 SESSION_COOKIE_SECURE = False
+# where the app is served, like '/bgexplorer' behind a reverse proxy, which
+# must forward that path unchanged. Nothing outside it is served
+APPLICATION_ROOT = '/'
+# how many reverse proxies in front append to X-Forwarded-Proto and -Host; 0
+# trusts none. The nginx config in deploy/ replaces both headers, so this is 1
+# even behind another proxy; if that one ends https, make nginx forward its
+# X-Forwarded-Proto instead of $scheme
+PROXY_COUNT = 0
+# The reverse proxy can log users in: after it authenticates them, say with
+# LDAP, it sends their account name in X-Remote-User and this secret in
+# X-Proxy-Secret, replacing both headers of every request. Accounts and roles
+# stay here, but passwords aren't used. None or '' logs in with passwords.
+# Anyone who can reach the server's port can send the headers, so only the
+# proxy may. Must be a string: python -c "import secrets;
+# print(secrets.token_urlsafe(32))" makes one
+PROXY_AUTH_SECRET = None
+# Flask-Login only asks the proxy login who a request is from if the request
+# has no remember cookie. This app never sets one, but another Flask-Login
+# app on the same host does, as 'remember_token' for the whole host, which
+# would turn the proxy login off for its users
+REMEMBER_COOKIE_NAME = 'bgexplorer_remember'
 
 # Background jobs: slow edits run as jobs that the web UI and API can watch.
 # JOBS_MODE is 'thread' or 'process' (a pool in each server process), or

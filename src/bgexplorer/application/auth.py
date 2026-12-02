@@ -8,6 +8,7 @@ With the LOGIN_DISABLED config option, everyone has every role.
 from functools import wraps
 from typing import Optional
 from urllib.parse import urlsplit
+import hmac
 import logging
 import flask
 from flask_login import LoginManager, current_user, login_user, logout_user
@@ -32,9 +33,45 @@ PUBLIC_ENDPOINTS = {'auth.login', 'auth.logout', 'auth.setup', 'static',
 SETUP_TOKEN = 'setup_token'
 
 
+def proxy_auth_enabled() -> bool:
+    """ Whether the reverse proxy does the logging in """
+    return bool(flask.current_app.config.get('PROXY_AUTH_SECRET'))
+
+
+def proxy_user_name() -> Optional[str]:
+    """ The name that the proxy sent, if it also sent the secret """
+    secret = flask.current_app.config.get('PROXY_AUTH_SECRET')
+    if not secret:
+        return None
+    headers = flask.request.headers
+    try:
+        # header values are the bytes sent, read as latin-1
+        sent = headers.get('X-Proxy-Secret', '').encode('latin-1')
+        name = headers.get('X-Remote-User', '').encode('latin-1') \
+            .decode('utf-8').strip()
+    except UnicodeError:
+        return None
+    # bytes, so that a secret with accents can't raise an error
+    if not hmac.compare_digest(sent, secret.encode('utf-8')):
+        return None
+    return name or None
+
+
+# Both loaders are shared by every app, so each looks at its app's config.
+# In proxy mode a session can't log anyone in, or it could outlast the proxy's
+# word: the user is whoever the proxy says it is now
 @login_manager.user_loader
 def load_user(session_id: str) -> Optional[User]:
+    if proxy_auth_enabled():
+        return None
     return User.from_session_id(session_id)
+
+
+@login_manager.request_loader
+def load_proxy_user(request) -> Optional[User]:
+    if (name := proxy_user_name()) is None:
+        return None
+    return User.objects(name=name, active=True).first()
 
 
 def login_disabled() -> bool:
@@ -131,6 +168,8 @@ def create_auth_blueprint() -> flask.Blueprint:
 
     @bp.route('/login', methods=['GET', 'POST'])
     def login():
+        if proxy_auth_enabled():
+            flask.abort(401, "Logging in is done by the reverse proxy")
         error = None
         if flask.request.method == 'POST':
             form = flask.request.form
@@ -237,6 +276,13 @@ def init_app(app: flask.Flask) -> None:
     """ Set up logins for `app`. Call before registering other
     before_request functions, so that login is checked first
     """
+    secret = app.config.get('PROXY_AUTH_SECRET')
+    if secret is not None and not isinstance(secret, str):
+        # FLASK_* values are read as JSON, so 12345 would be a number
+        raise ValueError(
+            f"PROXY_AUTH_SECRET must be a string, not {secret!r}. Use "
+            "secrets.token_urlsafe(32), or put a number-like secret in a "
+            "second pair of quotes: FLASK_PROXY_AUTH_SECRET='\"12345\"'")
     login_manager.init_app(app)
     app.register_blueprint(create_auth_blueprint())
 
@@ -244,6 +290,14 @@ def init_app(app: flask.Flask) -> None:
     def check_view_permission():
         if flask.request.endpoint in PUBLIC_ENDPOINTS:
             return None
+        # not in the loader, which also runs for the error page. Anonymous
+        # would be wrong for someone the proxy has vouched for
+        if (not login_disabled() and not current_user.is_authenticated
+                and (name := proxy_user_name()) is not None):
+            log.warning("The proxy logged in %r, which has no active account",
+                        name)
+            flask.abort(403, f"There is no active account named {name!r}. "
+                        "A site admin can create one")
         return require(Role.viewer)
 
     with app.app_context():
@@ -257,3 +311,4 @@ def init_app(app: flask.Flask) -> None:
     app.add_template_global(needs_setup, 'needs_setup')
     app.add_template_global(has_role, 'has_role')
     app.add_template_global(login_disabled, 'login_disabled')
+    app.add_template_global(proxy_auth_enabled, 'proxy_auth_enabled')

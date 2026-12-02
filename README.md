@@ -24,6 +24,11 @@ given as `FLASK_<NAME>`:
 - `FLASK_SECRET_KEY`: optional, see below.
 - `FLASK_SESSION_COOKIE_SECURE=true`: when users reach the server over https,
   e.g. through a reverse proxy, which should also handle TLS.
+- `FLASK_APPLICATION_ROOT`, `FLASK_PROXY_COUNT` and `FLASK_TRUSTED_HOSTS`: for
+  a reverse proxy that serves it at a path such as `/bgexplorer`, see
+  [Running behind a reverse proxy](docs/admin.md#running-behind-a-reverse-proxy).
+- `FLASK_PROXY_AUTH_SECRET`: lets the reverse proxy log the users in, see
+  [Logging users in at the proxy](docs/admin.md#logging-users-in-at-the-proxy).
 - `GUNICORN_CMD_ARGS`: gunicorn's options, by default
   `--workers 2 --threads 4 --timeout 120 --access-logfile -`.
 

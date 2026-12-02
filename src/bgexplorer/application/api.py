@@ -22,7 +22,7 @@ from ..versioning.control import ProtectedVersionError
 from ..versioning.verdoc import ReadOnlyVersionError, VersionedDocument
 from ..jobs import maintenance as job_maintenance, models as job_models
 from . import jobs as appjobs
-from .auth import require, has_role, Role, SAFE_METHODS
+from .auth import require, has_role, Role, SAFE_METHODS, proxy_auth_enabled
 
 API_VERSION = 'v1'
 
@@ -403,6 +403,13 @@ def create_api() -> flask.Blueprint:
                 and flask.request.endpoint not in UPLOAD_ENDPOINTS
                 and not flask.request.is_json):
             raise APIError("Content-Type must be application/json", 415)
+        # A proxy login has no such cookie: browsers also send what the proxy
+        # asks for, like basic auth, cross-site. This header can't be sent
+        # cross-site without a CORS preflight
+        if (flask.request.endpoint in UPLOAD_ENDPOINTS and proxy_auth_enabled()
+                and 'X-Requested-With' not in flask.request.headers):
+            raise APIError("Uploads need an X-Requested-With header when the "
+                           "reverse proxy logs users in", 403)
 
     @api.after_request
     def say_what_was_preferred(response):
