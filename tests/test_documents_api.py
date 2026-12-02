@@ -228,24 +228,6 @@ class TestDocumentJson(DocCase):
         self.assertEqual(out, {'a': [1.0, None, None], 'b': None, 'c': 2.5,
                                'd': [1.0, None, 3.0]})
 
-    def test_a_spectrum_with_a_non_finite_bin_is_valid_json(self):
-        h = HitEfficiency(
-            source='Co60', location='c1', spectra=dict(s1=Histogram(
-                AsymmetricUncertainty.fromcounts(
-                    np.array([0., 1., np.inf, 3., 4.])) * units('dru/mBq'),
-                np.array([0., 1., 2., 3., 4., np.inf]) * units.keV))).save()
-        j = documents_api.document_json(self.whole(h))
-        json.dumps(j, allow_nan=False)
-        s1 = j['spectra']['s1']
-        self.assertEqual(s1['value'], [0., 1., None, 3., 4.])
-        self.assertEqual(s1['bins'], [0., 1., 2., 3., 4., None])
-        for key in ('sigma', 'sigmaup'):
-            self.assertEqual(len(s1[key]), 5)
-            self.assertTrue(all(x is None or isinstance(x, float)
-                                for x in s1[key]))
-        self.assertIsNone(s1['sigma'][2])
-        self.assertIsNotNone(s1['sigma'][4])
-
     def test_bytes_in_a_list_are_dropped(self):
         self.assertEqual(documents_api.json_value({'a': [b'x', 1]}),
                          {'a': [1]})

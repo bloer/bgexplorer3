@@ -262,7 +262,7 @@ class TestRoiUpdates(unittest.TestCase):
         # nothing stale is left to be used by a later save
         self.assertFalse(hasattr(settings, '_roi_results'))
         # a later save sees hit efficiencies that were edited meanwhile
-        he = HitEfficiency.select_version('main').get(location='l1')
+        he = HitEfficiency.select_version('main').all_fields().get(location='l1')
         he.spectra['v1'] = he.spectra['v1'] * 2
         he.save()
         roi.stop = 5 * units.keV

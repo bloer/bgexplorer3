@@ -266,7 +266,7 @@ SOURCETERM_CELLS = {
 
 
 def sourceterms(obj, relativeto, version, fmt, paths, draw=0, start=0,
-                length=100, search='', order=None):
+                length=100, search='', order=None, nohiteff=False):
     """ One page of the source terms of ``obj`` (optionally relative to an
     assembly), the cells ``paths`` of each, in the shape of DataTables'
     server-side processing. ``order`` is ``(field, 'asc' | 'desc')``; raises
@@ -287,12 +287,16 @@ def sourceterms(obj, relativeto, version, fmt, paths, draw=0, start=0,
                     + field.replace('.', '__'))
     terms = find_sourceterms(obj, relativeto, version)
     total = terms.count()
+    if nohiteff:
+        terms = terms.filter(me.Q(hiteffs__exists=False) |
+                             me.Q(hiteffs__size=0))
+
     if search:
         terms = terms.filter(
             me.Q(assemblyPathStr__icontains=search) |
             me.Q(source__name__icontains=search) |
             me.Q(location__icontains=search))
-    filtered = terms.count() if search else total
+    filtered = terms.count()
     page = listed_sourceterms(terms.order_by(*keys).skip(start).limit(length))
     active_id = getattr(obj, 'original_id', None)
     rows = [td.row(str(st.original_id),

@@ -454,6 +454,7 @@ def _check_rois(version_tag: str, rois) -> dict:
     query = HitEfficiency.select_version(version_tag)(
         spectra_keys__in=list(spectra))
     for he in with_spectra(query, spectra).no_cache():
+        values = {}
         for roi in rois:
             try:
                 result = roi.evaluate(he, store=False)

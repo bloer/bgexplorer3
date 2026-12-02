@@ -143,7 +143,9 @@ def sourceterms_table(obj, fmt, version):
         start=query_int('start', 0, 0),
         length=query_int('length', 100, 1, MAX_TABLE_PAGE),
         search=args.get('search[value]', '').strip(),
-        order=(field, args.get('order[0][dir]', 'asc')) if field else None)
+        order=(field, args.get('order[0][dir]', 'asc')) if field else None,
+        nohiteff=args.get('nohiteff') == '1',
+        )
 
 
 def register(api):

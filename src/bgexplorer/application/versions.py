@@ -12,7 +12,7 @@ from ..versioning.diff import diff_versions, compare_document
 from ..models.hiteff import HitEfficiency
 from ..models.histogram import describe_bins
 from .api import (APIError, validate_new_version, validation_fields,
-                  prepare_import, check_deletable, job_error)
+                  prepare_import, check_deletable, check_editable, job_error)
 from .forms import update_object, LISTFIELDS_KEY
 from . import jobs as appjobs
 from .jobs import reject_read_only
@@ -159,7 +159,7 @@ def create_versions_blueprint() -> flask.Blueprint:
         if (response := require(Role.admin)) is not None:
             return response
         tag = flask.g.active_version
-        check_writable(tag)
+        check_editable(tag)
         key = flask.request.form.get('key')
         if not key:
             flask.abort(400, "Choose a spectrum")

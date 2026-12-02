@@ -93,6 +93,8 @@ MAX_LISTED = 5
 def error_text(error: BaseException) -> str:
     """ What a page shows for an error: its first argument, if it has one,
     so that a KeyError isn't shown in quotes """
+    if message := getattr(error, 'message', None):
+        return message
     if error.args:
         return str(error.args[0])
     return type(error).__name__
