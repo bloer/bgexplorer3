@@ -100,6 +100,10 @@ class Spectra:
         """ The names of the spectra that are in memory """
         return list(self._d)
 
+    def loaded_items(self) -> list:
+        """ `(name, spectrum)` of the spectra that are in memory """
+        return list(self._d.items())
+
     def is_complete(self) -> bool:
         """ Whether every spectrum is in memory. False if the names are not
         known; never fetches or raises

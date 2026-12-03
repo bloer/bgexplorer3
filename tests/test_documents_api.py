@@ -561,10 +561,10 @@ class TestFetchDocument(DocCase):
         self.assertEqual(whole.attachments[0].data, b'\x00binary\xff')
         h = documents_api.fetch_document(
             HitEfficiency, 'main', self.pid(self.hiteff))
-        self.assertFalse(h.spectra)
+        self.assertEqual(h.spectra.loaded(), [])
         h = documents_api.fetch_document(
             HitEfficiency, 'main', self.pid(self.hiteff), whole=True)
-        self.assertEqual(list(h.spectra), ['s1'])
+        self.assertEqual(h.spectra.loaded(), ['s1'])
 
 
 class TestFieldsQuery(DocCase):
@@ -576,7 +576,7 @@ class TestFieldsQuery(DocCase):
         h = documents_api.fields_query(
             HitEfficiency.select_version('main'), {'spectra'}).get(
                 original_id=self.hiteff.original_id)
-        self.assertEqual(list(h.spectra), ['s1'])
+        self.assertEqual(h.spectra.loaded(), ['s1'])
 
     def test_only_the_asked_fields_and_the_id_are_loaded(self):
         c = documents_api.fields_query(

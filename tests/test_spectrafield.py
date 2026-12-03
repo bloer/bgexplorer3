@@ -203,6 +203,16 @@ class TestPartial(SpectraTestCase):
                              dict(a='x', b='y', c='z'))
             whole.spectra.require_complete()
 
+    def test_loaded_items_is_what_is_in_memory(self):
+        doc = self.saved()
+        part = Doc.objects.all_fields().only('title', 'spectra_keys',
+                                             'spectra_digest', 'spectra.b'
+                                             ).get(id=doc.id)
+        with strict():
+            self.assertEqual(part.spectra.loaded_items(), [('b', 'y')])
+        with strict():
+            self.assertEqual(self.excluded().spectra.loaded_items(), [])
+
     def test_require_complete_raises_in_both_modes(self):
         doc = self.excluded()
         for mode in (strict, lazy):
@@ -335,15 +345,18 @@ class TestDottedNames(SpectraTestCase):
 
     def test_dotted_name_set_and_remove_on_excluded_document(self):
         doc = self.excluded(c='y')
-        doc.spectra.set('a.b', 'x')
+        with lazy(), self.assertLogs('bgexplorer.models.spectrafield',
+                                     'WARNING'):
+            doc.spectra.set('a.b', 'x')
         doc.save()
         self.assertEqual(raw(doc)['spectra'], {'a.b': 'x', 'c': 'y'})
         again = Doc.objects.get(id=doc.id)
-        again.spectra.remove('a.b')
+        with lazy(), self.assertLogs('bgexplorer.models.spectrafield',
+                                     'WARNING'):
+            again.spectra.remove('a.b')
         again.save()
         self.assertEqual(raw(doc)['spectra'], {'c': 'y'})
         self.assertEqual(raw(doc)['spectra_keys'], ['c'])
-
 
     def test_dotted_name_write_needs_everything_in_strict_mode(self):
         doc = self.excluded(c='y')

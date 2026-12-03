@@ -355,18 +355,24 @@ hooks.version_merged.connect(after_merge)
 
 
 def rebuild_spectra_digests(version_tag: str) -> int:
-    """ Recompute `spectra_digest` for the hit efficiencies of a version
-    whose stored digest differs (archive import inserts raw documents, so
-    `clean()` has not run). Returns the number updated
+    """ Recompute `spectra_digest` and `spectra_keys` for the hit
+    efficiencies of a version whose stored ones differ (archive import
+    inserts raw documents, so `clean()` has not run). Returns the number
+    updated
     """
     coll = HitEfficiency._get_collection()
     ops = []
     for doc in coll.find({'version_tags': version_tag},
-                         {'spectra': 1, 'spectra_digest': 1}):
-        digest = HitEfficiency.digests_from_son(doc.get('spectra') or {})
-        if digest != doc.get('spectra_digest'):
+                         {'spectra': 1, 'spectra_digest': 1,
+                          'spectra_keys': 1}):
+        spectra = doc.get('spectra') or {}
+        digest = HitEfficiency.digests_from_son(spectra)
+        keys = list(spectra)
+        if (digest != doc.get('spectra_digest')
+                or keys != doc.get('spectra_keys')):
             ops.append(UpdateOne({'_id': doc['_id']},
-                                 {'$set': {'spectra_digest': digest}}))
+                                 {'$set': {'spectra_digest': digest,
+                                           'spectra_keys': keys}}))
     if ops:
         coll.bulk_write(ops)
     return len(ops)

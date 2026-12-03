@@ -182,7 +182,6 @@ class TermCalculator:
             return self._scaled[cache_key][1]
         except KeyError:
             pass
-        hiteff._check_spectra_loaded()
         scaled = []
         for key, val in hiteff.spectra.items():
             if not isinstance(val, Histogram):
@@ -285,11 +284,13 @@ class TermCalculator:
         values = {}
         if spectra:
             if spectra is True:
-                hiteff._check_spectra_loaded()
+                wanted = hiteff.spectra.items()
+            elif spectra in hiteff.spectra:
+                wanted = [(spectra, hiteff.spectra[spectra])]
             else:
-                hiteff._check_spectrum_loaded(spectra)
-            for key, val in hiteff.spectra.items():
-                if not isinstance(val, Histogram) or spectra not in (True, key):
+                wanted = []
+            for key, val in wanted:
+                if not isinstance(val, Histogram):
                     continue
                 m, unit = _split(val.hist)
                 display = self.config.spectrum_unit(key)
