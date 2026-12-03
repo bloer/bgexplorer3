@@ -4,7 +4,6 @@ from mongoengine import (Document, ReferenceField, ObjectIdField,
                          signals, ValidationError, ListField,
                          EmbeddedDocumentListField)
 from mongoengine.dereference import DeReference
-from mongoengine.queryset.field_list import QueryFieldList
 
 from mongoengine import CASCADE, NULLIFY, PULL
 from bson import ObjectId, DBRef
@@ -63,13 +62,9 @@ class VersionedQuerySet(QuerySet):
         super().__init__(*args, **kwargs)
 
     def _loaded(self, doc):
-        """ Set active_version on `doc` and remember which fields it was
-        loaded with, see VersionedDocument.is_loaded
-        """
+        """ Set active_version on `doc` """
         if isinstance(doc, VersionedDocument):
             doc.active_version = self.active_version
-            if self._loaded_fields:
-                doc._query_fields = self._loaded_fields
         return doc
 
     def __next__(self):
@@ -350,7 +345,7 @@ class VersionedDocument(Document):
     version from that collection.
     """
 
-    __slots__ = ['_active_version', '_query_fields']
+    __slots__ = ['_active_version']
     _DEFAULT_TAG = 'main'
 
     # Whether version control manages the collection: copies it for new
@@ -392,22 +387,7 @@ class VersionedDocument(Document):
             if active_version is None:
                 active_version = version_tag
         self._active_version = active_version
-        # set by VersionedQuerySet if only() or exclude() was used
-        self._query_fields = None
         super().__init__(*args, **kwargs)
-
-    def is_loaded(self, field: str) -> bool:
-        """ False if `field` was left out, entirely or in part, by only()
-        or exclude() in the query that loaded this document
-        """
-        fields = self._query_fields
-        if not fields or not fields.fields:
-            return True
-        name = self._fields[field].db_field if field in self._fields else field
-        if fields.value == QueryFieldList.ONLY:
-            return name in fields.fields
-        return not any(f == name or f.startswith(name + '.')
-                       for f in fields.fields)
 
     def other_versions(self) -> List[dict]:
         """ One row per version containing this item (any copy with the same
@@ -430,10 +410,9 @@ class VersionedDocument(Document):
         """ An unsaved copy of this document in its active version, as a new
         item with new ids for embedded documents. References are kept, so the
         copy of an Assembly shares its children. Attributes are set from
-        `overrides`.
+        `overrides`. A class with fields left out of its default query
+        refuses to copy a document that did not load them.
         """
-        if self._query_fields:
-            raise ValueError("Can't clone a partly loaded document")
         son = strip_identity(self.to_mongo().to_dict())
         renew_embedded_ids(son)
         copy = type(self)._from_son(son, created=True)
@@ -442,12 +421,6 @@ class VersionedDocument(Document):
         for key, value in overrides.items():
             setattr(copy, key, value)
         return copy
-
-    def reload(self, *fields, **kwargs):
-        result = super().reload(*fields, **kwargs)
-        if not fields:
-            self._query_fields = None
-        return result
 
     @property
     def created(self) -> datetime.datetime:

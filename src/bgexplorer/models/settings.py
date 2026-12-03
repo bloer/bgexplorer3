@@ -321,12 +321,14 @@ class SpectrumROI(HitEffConfig):
         """ Evaluate the given ROI. Like a hit efficiency's scalars, the
         result must have units that `display_unit` accepts once multiplied
         by the hit efficiency's norm. Raises ValidationError if not, and
-        ValueError if the linked spectrum exists but was not loaded.
+        SpectrumNotLoaded (a ValueError) if the linked spectrum exists but
+        was not loaded.
         """
-        hiteff._check_spectrum_loaded(self.link_spectrum)
+        # outside the try: SpectrumNotLoaded is a ValueError
+        hist = hiteff.spectra.get(self.link_spectrum)
         result = None
         try:
-            if (hist := hiteff.spectra.get(self.link_spectrum)) is not None:
+            if hist is not None:
                 average = self.mode is ROIType.average
                 weights = hist.roi_weights(self.start, self.stop,
                                            self.binwidths, average,
@@ -376,8 +378,10 @@ class HitEffDbConfig(EmbeddedDocument):
         taken from `hiteff` if it doesn't have one, and every spectrum the
         bins of the one in `hiteff` if it doesn't have any
         """
-        for type_ in ('scalars', 'spectra'):
-            for k, v in getattr(hiteff, type_).items():
+        # a save that loaded only some of the spectra has only those to give
+        for type_, items in (('scalars', hiteff.scalars.items()),
+                             ('spectra', hiteff.spectra.loaded_items())):
+            for k, v in items:
                 register = getattr(self, f'display_{type_}')
                 cf = register.setdefault(k, HitEffConfig())
                 if cf.display_unit is None:

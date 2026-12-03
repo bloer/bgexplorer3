@@ -38,7 +38,7 @@ log = logging.getLogger(__name__)
 
 # Increase when a change needs a migration, and add the `@migration` for it.
 # Index changes don't: they are synchronised from the models' `meta`.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 # The version of a database that has data but no recorded version. It is the
 # data layout of the last release before versions were recorded, so a
 # migration from it is a migration from that layout.
@@ -512,3 +512,18 @@ def add_spectra_digest(db):
     for name in ('component', 'emission_spec', 'activated_material'):
         db[name].update_many({'attachments.thumbnail': {'$exists': True}},
                              {'$unset': {'attachments.$[].thumbnail': ''}})
+
+
+@migration(2)
+def add_spectra_keys(db):
+    """ 2 -> 3: store `spectra_keys` on every hit efficiency that has none (or
+    has null, which now means that the names are not known). Re-runnable;
+    leaves everything else alone, `modified` and `revision` included, and
+    migrates every stored copy in every version. Done by the server, so no
+    spectrum is read into this process.
+    """
+    db['hit_efficiency'].update_many(
+        {'spectra_keys': None},
+        [{'$set': {'spectra_keys': {'$map': {
+            'input': {'$objectToArray': {'$ifNull': ['$spectra', {}]}},
+            'in': '$$this.k'}}}}])

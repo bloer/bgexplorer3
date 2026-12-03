@@ -9,7 +9,6 @@ import flask
 from bson import ObjectId
 from bson.errors import InvalidId
 from mongoengine import EmbeddedDocumentField, ListField, MapField
-from mongoengine.queryset.field_list import QueryFieldList
 from werkzeug.routing import BaseConverter
 from werkzeug.test import EnvironBuilder
 from ..models.arrays import decode_array, is_encoded_array
@@ -17,6 +16,7 @@ from ..models.asymmetric import AsymmetricUncertainty
 from ..models.fields import (HistogramField, QuantityField, get_fromstr,
                              utostr)
 from ..models.sourceterm import SourceTerm
+from ..models.spectrafield import SpectraField
 from ..versioning.verdoc import derived_fields
 from .api import (APIError, check_editable, get_json_object,
                   get_version_record, parse_field, submit_for_api)
@@ -51,19 +51,13 @@ def public_names(cls) -> list:
 
 
 def left_out(doc, name: str) -> bool:
-    """ True if the query that loaded `doc` did not load the field `name`.
-    `to_mongo()` of such a document still emits a default for the field, which
-    must not be mistaken for a value. A field that is only partly excluded
-    (`attachments__data`) was loaded. Reads MongoEngine's field list, which
-    `VersionedDocument` keeps as `_query_fields`. Unlike `is_loaded`, a field
-    that was loaded in part counts as loaded here, so it is shown """
-    fields = getattr(doc, '_query_fields', None)
-    if not fields or not fields.fields:
-        return False
-    if fields.value == QueryFieldList.ONLY:
-        return not any(f == name or f.startswith(name + '.')
-                       for f in fields.fields)
-    return name in fields.fields
+    """ True if `name` is a field whose data `doc` did not load, so that
+    `to_mongo()`, which still emits an empty value for it, must not be taken
+    for the value. Only the spectra can be partly or wholly left out; the
+    data of the attachments is shown as loaded """
+    field = type(doc)._fields.get(name)
+    return (isinstance(field, SpectraField)
+            and not getattr(doc, name).is_complete())
 
 
 ARRAY_KEYS = {'dtype', 'shape', 'data', 'zlib'}
@@ -362,6 +356,9 @@ def fields_query(qs, fields):
     if fields is None:
         return qs
     names = (set(fields) - {'id', 'type'}) | {'original_id', 'version_tags'}
+    if 'spectra' in names:
+        # which spectra there are: without it the field counts as left out
+        names.add('spectra_keys')
     return qs.all_fields().only(*sorted(names))
 
 

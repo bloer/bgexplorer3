@@ -463,10 +463,10 @@ class TestDashboard(AppTestCase):
                 # c3 has no s2
                 if name == 's2' and hiteff.location == 'c3':
                     continue
-                hiteff.spectra[name] = Histogram(
+                hiteff.spectra.set(name, Histogram(
                     AsymmetricUncertainty(np.ones(10) * scale,
                                           np.ones(10) * .1)
-                    * unitreg('dru/mBq/keV'), np.arange(11) * unitreg.keV)
+                    * unitreg('dru/mBq/keV'), np.arange(11) * unitreg.keV))
             hiteff.save()
         clear_results_cache()
         everything = term_table(self.a2, spectra=True)
@@ -481,7 +481,7 @@ class TestDashboard(AppTestCase):
             s2 = term_table(self.a2, spectra='s2')
         for name in ('s1', 's2'):
             self.assertEqual({key for h in loaded[name].values()
-                              for key in h.spectra}, {name})
+                              for key in h.spectra.loaded()}, {name})
         # a table for each spectrum, shared
         self.assertIs(term_table(self.a2, spectra='s1'), s1)
         self.assertIsNot(s1, s2)
@@ -610,9 +610,9 @@ class TestDashboard(AppTestCase):
         # a flat 1 dru/mBq/keV spectrum, so the 0-5 keV ROI is 5 dru/mBq
         # all fields, so that the stored spectra keys and digest follow
         for hiteff in HitEfficiency.select_version('main').all_fields():
-            hiteff.spectra['s1'] = Histogram(
+            hiteff.spectra.set('s1', Histogram(
                 AsymmetricUncertainty(np.ones(10), np.zeros(10))
-                * unitreg('dru/mBq/keV'), np.arange(11) * unitreg.keV)
+                * unitreg('dru/mBq/keV'), np.arange(11) * unitreg.keV))
             hiteff.save()
         settings = get_settings('main')
         settings.hiteffdbconfig.rois = [

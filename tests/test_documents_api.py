@@ -124,7 +124,7 @@ class TestPublicNames(unittest.TestCase):
 
 
 class TestLeftOut(DocCase):
-    """ These need plan 02's default query, which leaves out `spectra` """
+    """ The default query of a HitEfficiency leaves out `spectra` """
     def test_a_whole_or_unsaved_document_leaves_nothing_out(self):
         for doc in (self.whole(self.hiteff), HitEfficiency()):
             self.assertFalse(documents_api.left_out(doc, 'spectra'))
@@ -135,17 +135,35 @@ class TestLeftOut(DocCase):
         self.assertTrue(documents_api.left_out(h, 'spectra'))
         self.assertFalse(documents_api.left_out(h, 'source'))
 
-    def test_an_only_query_leaves_out_everything_else(self):
-        h = HitEfficiency.select_version('main').all_fields().only(
-            'source', 'original_id').get(original_id=self.hiteff.original_id)
-        self.assertTrue(documents_api.left_out(h, 'scalars'))
-        self.assertTrue(documents_api.left_out(h, 'spectra'))
-        self.assertFalse(documents_api.left_out(h, 'source'))
 
-    def test_a_partly_excluded_field_is_not_left_out(self):
-        c = Component(name='f', mass='1 kg', attachments=[InlineAttachment(
-            filename='a.txt', data=b'x')]).save()
-        self.assertFalse(documents_api.left_out(self.fresh(c), 'attachments'))
+class TestLeftOutThroughTheFacade(DocCase):
+    def test_a_partly_loaded_spectra_field_is_left_out(self):
+        whole = self.whole(self.hiteff)
+        whole.spectra.set('s2', whole.spectra['s1'])
+        whole.save()
+        part = HitEfficiency.select_version('main').all_fields().only(
+            'source', 'original_id', 'spectra_keys', 'spectra.s1').get(
+            original_id=self.hiteff.original_id)
+        self.assertFalse(part.spectra.is_complete())
+        self.assertTrue(documents_api.left_out(part, 'spectra'))
+
+    def test_only_spectra_can_be_left_out(self):
+        h = self.fresh(self.hiteff)
+        self.assertFalse(any(documents_api.left_out(h, name)
+                             for name in documents_api.public_names(
+                                 HitEfficiency) if name != 'spectra'))
+
+    def test_document_json_shows_spectra_only_when_complete(self):
+        self.assertIn('spectra', documents_api.document_json(
+            self.whole(self.hiteff)))
+        self.assertNotIn('spectra', documents_api.document_json(
+            self.fresh(self.hiteff)))
+
+    def test_document_json_limited_to_fields(self):
+        j = documents_api.document_json(self.whole(self.hiteff),
+                                        fields=['source'])
+        self.assertEqual(set(j), {'id', 'source'})
+        self.assertEqual(j['source'], self.hiteff.source)
 
 
 class TestDocumentJson(DocCase):
@@ -252,7 +270,8 @@ class TestDocumentJson(DocCase):
             self.assertEqual(sorted(j), keys)
 
     def test_a_source_term_shows_only_its_list(self):
-        term = SourceTerm.select_version('main').first()
+        # the spec's U238 also makes terms for its daughters, in no set order
+        term = SourceTerm.select_version('main')(source__name='U238').first()
         self.assertIsNotNone(term)
         j = documents_api.document_json(term)
         json.dumps(j)
@@ -561,10 +580,10 @@ class TestFetchDocument(DocCase):
         self.assertEqual(whole.attachments[0].data, b'\x00binary\xff')
         h = documents_api.fetch_document(
             HitEfficiency, 'main', self.pid(self.hiteff))
-        self.assertFalse(h.spectra)
+        self.assertEqual(h.spectra.loaded(), [])
         h = documents_api.fetch_document(
             HitEfficiency, 'main', self.pid(self.hiteff), whole=True)
-        self.assertEqual(list(h.spectra), ['s1'])
+        self.assertEqual(h.spectra.loaded(), ['s1'])
 
 
 class TestFieldsQuery(DocCase):
@@ -576,7 +595,7 @@ class TestFieldsQuery(DocCase):
         h = documents_api.fields_query(
             HitEfficiency.select_version('main'), {'spectra'}).get(
                 original_id=self.hiteff.original_id)
-        self.assertEqual(list(h.spectra), ['s1'])
+        self.assertEqual(h.spectra.loaded(), ['s1'])
 
     def test_only_the_asked_fields_and_the_id_are_loaded(self):
         c = documents_api.fields_query(
@@ -584,7 +603,6 @@ class TestFieldsQuery(DocCase):
                 original_id=self.comp.original_id)
         self.assertEqual(c.name, 'c1')
         self.assertEqual(str(c.original_id), self.pid(self.comp))
-        self.assertTrue(documents_api.left_out(c, 'mass'))
 
     def test_a_branch_loads_with_its_version_tags(self):
         vc.create_version('b', 'main')

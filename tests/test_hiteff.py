@@ -263,7 +263,7 @@ class TestRoiUpdates(unittest.TestCase):
         self.assertFalse(hasattr(settings, '_roi_results'))
         # a later save sees hit efficiencies that were edited meanwhile
         he = HitEfficiency.select_version('main').all_fields().get(location='l1')
-        he.spectra['v1'] = he.spectra['v1'] * 2
+        he.spectra.set('v1', he.spectra['v1'] * 2)
         he.save()
         roi.stop = 5 * units.keV
         settings.save()
@@ -388,19 +388,6 @@ class TestPartialLoad(unittest.TestCase):
         (roi,) = h.rois.values()
         self.assertEqual(str(roi), str(self.roi))
         return h
-
-    def test_is_loaded(self):
-        h = HitEfficiency.select_version('main').exclude('spectra').get()
-        self.assertFalse(h.is_loaded('spectra'))
-        self.assertTrue(h.is_loaded('scalars'))
-        h = HitEfficiency.select_version('main').only('source').get()
-        self.assertTrue(h.is_loaded('source'))
-        self.assertFalse(h.is_loaded('scalars'))
-        h = HitEfficiency.select_version('main').all_fields().first()
-        self.assertTrue(h.is_loaded('spectra'))
-        h = HitEfficiency.select_version('main').exclude('spectra').get()
-        h.reload()
-        self.assertTrue(h.is_loaded('spectra'))
 
     def test_active_version_not_dynamic(self):
         """ setting active_version doesn't create a saved dynamic field """

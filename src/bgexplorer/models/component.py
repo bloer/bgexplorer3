@@ -213,8 +213,7 @@ class Component(HasAttachments, VersionedDocument):
         track an exposure that started as a nominal estimate. Its confidence
         and location settings follow the copy. Returns the saved copy
         """
-        if not spec.is_loaded('attachments'):
-            spec.reload()
+        spec.load_attachments()
         copy = spec.clone(owner=self, name=f"{spec.name} ({self.name})")
         copy.save()
         self._replace_spec(spec, copy)
@@ -239,8 +238,7 @@ class Component(HasAttachments, VersionedDocument):
             if ref_id(spec._data.get('owner')) == self.original_id:
                 # so the copies of our specs can refer to it before it's saved
                 copy.original_id = copy.original_id or ObjectId()
-                if not spec.is_loaded('attachments'):
-                    spec.reload()
+                spec.load_attachments()
                 specclone = spec.clone(owner=copy)
                 specclone.original_id = ObjectId()
                 copy._replace_spec(spec, specclone)

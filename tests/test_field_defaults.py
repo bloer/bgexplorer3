@@ -17,11 +17,12 @@ from bgexplorer.models.hiteff import (HitEfficiency, _check_rois,
                                       with_spectra)
 from bgexplorer.models.histogram import Histogram
 from bgexplorer.models.importexport import import_documents
-from bgexplorer.models.schema import add_spectra_digest
+from bgexplorer.models.schema import add_spectra_digest, add_spectra_keys
 from bgexplorer.models.settings import SpectrumROI, get_settings
 from bgexplorer.models.signals import after_import, rebuild_spectra_digests
 from bgexplorer.models.sourceterm import (SourceTerm, check_version_units,
                                           load_hiteffs)
+from bgexplorer.models.spectrafield import SpectrumNotLoaded
 from bgexplorer.models.termcalc import TermCalculator
 from bgexplorer.versioning import control as vc
 from bgexplorer.versioning.diff import compare_document
@@ -153,13 +154,13 @@ class TestReaders(DbTestCase):
             with self.subTest(spectra=spectra):
                 he = load_hiteffs([self.term], spectra)[self.h.original_id]
                 # a named spectrum is a partial load of `spectra`
-                self.assertEqual(he.is_loaded('spectra'), spectra is True)
-                self.assertEqual(sorted(he.spectra), expected)
+                self.assertEqual(he.spectra.is_complete(), spectra is True)
+                self.assertEqual(sorted(he.spectra.loaded()), expected)
                 # all the other fields are there in every case
                 self.assertIn('v1', he.scalars)
                 self.assertEqual(sorted(he.spectra_keys), ['s1', 's2'])
         he = load_hiteffs([self.term], False)[self.h.original_id]
-        self.assertFalse(he.is_loaded('spectra'))
+        self.assertFalse(he.spectra.is_complete())
 
     def test_termcalc_spectra(self):
         hiteffs = load_hiteffs([self.term])
@@ -201,7 +202,7 @@ class TestReaders(DbTestCase):
         bad = make_hiteff(scalars=dict(v1='1 dru/mBq'),
                           spectra=dict(s1=make_hist()))
         # validation rejects this, so go around it
-        bad.spectra['s1'] = make_hist(unit='kg')
+        bad.spectra.set('s1', make_hist(unit='kg'))
         bad.save(validate=False)
         problems = check_version_units('main')
         self.assertEqual(len(problems), 1)
@@ -226,12 +227,12 @@ class TestWithSpectra(DbTestCase):
                                 (['nope'], []), ({'s1'}, ['s1'])):
             with self.subTest(names=names):
                 he = self.load(names)
-                self.assertEqual(sorted(he.spectra), expected)
+                self.assertEqual(sorted(he.spectra.loaded()), expected)
                 self.assertEqual(he.source, 'K40')
                 self.assertIn('v1', he.scalars)
                 self.assertEqual(sorted(he.spectra_keys),
                                  ['a b', 's1', 's2'])
-                self.assertEqual(he.is_loaded('spectra'), names is None)
+                self.assertEqual(he.spectra.is_complete(), names is None)
 
     def test_names_that_are_not_projection_paths_load_everything(self):
         # such a name is accepted and stored today; a projection on it would
@@ -269,7 +270,7 @@ class TestRoiLoads(DbTestCase):
         original = SpectrumROI.evaluate
 
         def spy(roi, hiteff, store=True):
-            self.seen.append(sorted(hiteff.spectra))
+            self.seen.append(sorted(hiteff.spectra.loaded()))
             return original(roi, hiteff, store)
         patcher = mock.patch.object(SpectrumROI, 'evaluate', spy)
         patcher.start()
@@ -334,7 +335,7 @@ class TestDefaultExclusions(DbTestCase):
     def test_hitefficiency_leaves_spectra_out(self):
         make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
         he = HitEfficiency.select_version('main').get(source='K40')
-        self.assertFalse(he.is_loaded('spectra'))
+        self.assertFalse(he.spectra.is_complete())
         self.assertEqual(he.spectra_keys, ['s1', 's2'])
 
     def test_mixin_before_versioned_document(self):
@@ -348,12 +349,12 @@ class TestDefaultExclusions(DbTestCase):
         self.assertEqual(
             HitEfficiency.objects.all_fields()._loaded_fields.as_dict(), {})
         self.assertTrue(HitEfficiency.objects.all_fields().get(
-            id=he.id).is_loaded('spectra'))
+            id=he.id).spectra.is_complete())
         # reload() ignores the default exclude, so it completes a partial one
         partial = HitEfficiency.objects.get(id=he.id)
-        self.assertFalse(partial.is_loaded('spectra'))
+        self.assertFalse(partial.spectra.is_complete())
         partial.reload()
-        self.assertTrue(partial.is_loaded('spectra'))
+        self.assertTrue(partial.spectra.is_complete())
         self.assertEqual(list(partial.spectra), ['s1'])
 
     def test_only_does_not_load_excluded_fields(self):
@@ -362,16 +363,17 @@ class TestDefaultExclusions(DbTestCase):
         he = make_hiteff()
         partial = HitEfficiency.objects.only('source', 'spectra').get(
             id=he.id)
-        self.assertFalse(partial.is_loaded('spectra'))
+        self.assertFalse(partial.spectra.is_complete())
         full = HitEfficiency.objects.all_fields().only(
             'source', 'spectra').get(id=he.id)
-        self.assertEqual(list(full.spectra), ['s1'])
+        self.assertEqual(full.spectra.loaded(), ['s1'])
 
     def test_exclude_one_spectrum(self):
         he = make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
         part = HitEfficiency.objects.all_fields().exclude('spectra.s2').get(
             id=he.id)
-        self.assertEqual(list(part.spectra), ['s1'])
+        self.assertEqual(part.spectra.loaded(), ['s1'])
+        self.assertEqual(part.spectra.names(), ['s1', 's2'])
 
     def test_partial_save_keeps_excluded_data(self):
         he = make_hiteff(scalars=dict(v1='1 dru/mBq'))
@@ -389,7 +391,7 @@ class TestDefaultExclusions(DbTestCase):
         c = Component(name='c', mass='1 kg',
                       attachments=[attachment()]).save()
         part = Component.objects.get(id=c.id)
-        self.assertFalse(part.is_loaded('attachments'))
+        self.assertFalse(part.attachments_loaded())
         self.assertEqual(part.attachments[0].filename, 'hello.txt')
         part.mass = '2 kg'
         part.save()
@@ -407,15 +409,89 @@ class TestDefaultExclusions(DbTestCase):
 
     def test_subclasses_inherit(self):
         c = Assembly(name='a', attachments=[attachment()]).save()
-        self.assertFalse(Assembly.objects.get(id=c.id).is_loaded(
-            'attachments'))
-        self.assertFalse(Component.objects.get(id=c.id).is_loaded(
-            'attachments'))
+        self.assertFalse(Assembly.objects.get(id=c.id).attachments_loaded())
+        self.assertFalse(Component.objects.get(id=c.id).attachments_loaded())
+
+
+class TestAttachmentsLoaded(DbTestCase):
+    """ Whether attachment data is there is read from the data, not from how
+    the document was loaded, so it holds after a reload() too
+    """
+    def stored(self):
+        return Component(name='c', mass='1 kg',
+                         attachments=[attachment()]).save()
+
+    def test_the_default_query_has_not_loaded_the_data(self):
+        part = Component.objects.get(id=self.stored().id)
+        self.assertFalse(part.attachments_loaded())
+        self.assertEqual(part.attachments[0].filename, 'hello.txt')
+
+    def test_whole_new_and_attachmentless_documents_are_loaded(self):
+        c = self.stored()
+        for doc in (Component.objects.all_fields().get(id=c.id), c,
+                    Component(name='n'), Component(name='n', attachments=[]),
+                    Component.objects.get(id=Component(name='m').save().id)):
+            self.assertTrue(doc.attachments_loaded())
+
+    def test_a_reloaded_document_is_loaded(self):
+        part = Component.objects.get(id=self.stored().id)
+        part.reload()
+        self.assertTrue(part.attachments_loaded())
+        self.assertEqual(part.attachments[0].data, b'hello')
+
+    def test_load_attachments_loads_only_when_needed(self):
+        part = Component.objects.get(id=self.stored().id)
+        part.load_attachments()
+        self.assertEqual(part.attachments[0].data, b'hello')
+        with mock.patch.object(Component, 'reload') as reload:
+            part.load_attachments()
+        reload.assert_not_called()
+
+    def test_clone_of_a_document_without_the_data_raises(self):
+        part = Component.objects.get(id=self.stored().id)
+        with self.assertRaisesRegex(ValueError, 'Attachment data was not'):
+            part.clone()
+
+    def test_clone_copies_the_data_once_loaded(self):
+        c = self.stored()
+        for load in (lambda: Component.objects.all_fields().get(id=c.id),
+                     lambda: Component.objects.get(id=c.id)):
+            doc = load()
+            doc.load_attachments()
+            copy = doc.clone(name='copy')
+            self.assertEqual(bytes(copy.attachments[0].data), b'hello')
+
+    def test_clone_of_a_partly_loaded_document_needs_no_flag(self):
+        c = self.stored()
+        part = Component.objects.all_fields().only('name', 'attachments'
+                                                   ).get(id=c.id)
+        self.assertEqual(
+            bytes(part.clone(name='copy').attachments[0].data), b'hello')
+
+
+class TestScalarsKeysOnPartialSave(DbTestCase):
+    def test_a_save_that_loaded_only_the_source_keeps_the_keys(self):
+        he = make_hiteff(scalars=dict(v1='1 dru/mBq', v2='2 dru/mBq'))
+        part = HitEfficiency.objects.only('source', 'location').get(id=he.id)
+        part.source = 'U238'
+        part.save()
+        stored = raw(he)
+        self.assertEqual(stored['source'], 'U238')
+        self.assertEqual(sorted(stored['scalars_keys']), ['v1', 'v2'])
+        self.assertEqual(sorted(stored['scalars']), ['v1', 'v2'])
+
+    def test_a_save_that_changed_the_scalars_updates_the_keys(self):
+        he = make_hiteff(scalars=dict(v1='1 dru/mBq'))
+        whole = HitEfficiency.objects.get(id=he.id)
+        whole.scalars['v2'] = scalar(2.)
+        del whole.scalars['v1']
+        whole.save()
+        self.assertEqual(raw(he)['scalars_keys'], ['v2'])
 
 
 class TestOwnedSpecClone(DbTestCase):
-    """ Specs reached through a reference are partial, so the copies of
-    their attachments must load them first
+    """ Specs reached through a reference are loaded without attachment
+    data, so cloning them must load it first
     """
     def stored_specs(self, name):
         return list(EmissionSpec._get_collection().find({'name': name}))
@@ -425,11 +501,10 @@ class TestOwnedSpecClone(DbTestCase):
         spec = c.add_owned_spec(EmissionSpec(name='own', sources=dict(
             K40='1 mBq/kg')))
         spec.modify(push__attachments=attachment())
+        # the component has no attachments of its own, so it clones from the
+        # default query, and the copy of its spec loads the spec's data
         partial = Component.select_version('main').get(name='c')
-        with self.assertRaisesRegex(ValueError, 'partly loaded'):
-            partial.clone()
-        fresh = Component.select_version('main').all_fields().get(name='c')
-        copy = fresh.clone(name='c2')
+        copy = partial.clone(name='c2')
         copy.save()
         stored = self.stored_specs('own')
         self.assertEqual(len(stored), 2)
@@ -531,7 +606,7 @@ class TestSpectraDigest(DbTestCase):
         full = HitEfficiency.objects.all_fields().get(id=h.id)
         full.add_spectrum('s2', make_hist(2))
         self.assertEqual(sorted(raw(h)['spectra_digest']), ['s1', 's2'])
-        full.spectra['s1'] = make_hist(5)
+        full.spectra.set('s1', make_hist(5))
         full.save()
         self.assertEqual(raw(h)['spectra_digest']['s1'],
                          spectrum_digest(make_hist(5)))
@@ -557,7 +632,7 @@ class DigestDiffMixin:
         vc.create_version('b', 'main')
         edited = HitEfficiency.select_version('b').all_fields().get(
             source='K40')
-        edited.spectra['s1'] = make_hist(5)
+        edited.spectra.set('s1', make_hist(5))
         edited.save()
         self.old = spectrum_digest(make_hist())
         self.new = spectrum_digest(make_hist(5))
@@ -582,13 +657,13 @@ class TestDigestDiff(DigestDiffMixin, DbTestCase):
         result = compare_document(HitEfficiency, self.h.original_id,
                                   'main', 'b')
         for doc in (result.left, result.right):
-            self.assertFalse(doc.is_loaded('spectra'))
+            self.assertFalse(doc.spectra.is_complete())
 
     def test_added_and_removed_spectra(self):
         self.make_versions()
         edited = HitEfficiency.select_version('b').all_fields().get(
             source='K40')
-        edited.spectra['s2'] = make_hist(2)
+        edited.spectra.set('s2', make_hist(2))
         edited.save()
         entries = self.entries()
         self.assertEqual(entries['spectra_digest.s2'].kind, 'added')
@@ -604,7 +679,7 @@ class TestDigestDiff(DigestDiffMixin, DbTestCase):
         vc.create_version('b', 'main')
         edited = HitEfficiency.select_version('b').all_fields().get(
             source='K40')
-        edited.spectra['s1'] = make_hist(unit='dru/mBq/eV')
+        edited.spectra.set('s1', make_hist(unit='dru/mBq/eV'))
         edited.save()
         entry = self.entries()['spectra_digest.s1']
         self.assertIn('dru/keV/mBq', entry.left)
@@ -639,7 +714,7 @@ class TestDigestDiff(DigestDiffMixin, DbTestCase):
         vc.create_version('b', 'main')
         edited = HitEfficiency.select_version('b').all_fields().get(
             source='K40')
-        edited.spectra['s1'] = make_hist(5)
+        edited.spectra.set('s1', make_hist(5))
         edited.save()
         entries = self.entries()
         self.assertEqual(list(entries), ['spectra_digest'])
@@ -723,6 +798,145 @@ class TestMigrationAddSpectraDigest(DbTestCase):
             self.assertEqual(doc['spectra_digest'],
                              {'s1': spectrum_digest(make_hist())})
         self.assertIn(h.id, {doc['_id'] for doc in stored})
+
+
+class TestMigrationAddSpectraKeys(DbTestCase):
+    def unset_keys(self, *docs):
+        HitEfficiency._get_collection().update_many(
+            {'_id': {'$in': [d.id for d in docs]}},
+            {'$unset': {'spectra_keys': ''}})
+
+    def test_backfills_from_the_stored_spectra(self):
+        h = make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
+        self.unset_keys(h)
+        self.assertNotIn('spectra_keys', raw(h))
+        add_spectra_keys(mongoengine.get_db())
+        self.assertEqual(raw(h)['spectra_keys'], ['s1', 's2'])
+
+    def test_null_is_unknown_too(self):
+        h = make_hiteff()
+        HitEfficiency._get_collection().update_one(
+            {'_id': h.id}, {'$set': {'spectra_keys': None}})
+        add_spectra_keys(mongoengine.get_db())
+        self.assertEqual(raw(h)['spectra_keys'], ['s1'])
+
+    def test_documents_without_spectra(self):
+        h = make_hiteff(spectra={})
+        self.unset_keys(h)
+        add_spectra_keys(mongoengine.get_db())
+        self.assertEqual(raw(h)['spectra_keys'], [])
+
+    def test_leaves_the_rest_alone_and_is_rerunnable(self):
+        h = make_hiteff()
+        other = make_hiteff(source='Co60')
+        self.unset_keys(h)
+        before, before_other = raw(h), raw(other)
+        add_spectra_keys(mongoengine.get_db())
+        add_spectra_keys(mongoengine.get_db())
+        self.assertEqual(raw(other), before_other)
+        after = raw(h)
+        self.assertEqual(after.pop('spectra_keys'), ['s1'])
+        self.assertEqual(after, before)
+
+    def test_every_version_is_migrated(self):
+        make_hiteff()
+        vc.create_version('b', 'main')
+        edited = HitEfficiency.select_version('b').get(source='K40')
+        edited.scalars['v1'] = scalar(2.)
+        edited.save()
+        coll = HitEfficiency._get_collection()
+        coll.update_many({}, {'$unset': {'spectra_keys': ''}})
+        add_spectra_keys(mongoengine.get_db())
+        self.assertEqual([d['spectra_keys'] for d in coll.find()],
+                         [['s1'], ['s1']])
+
+    def test_import_rebuilds_the_keys(self):
+        h = make_hiteff()
+        self.unset_keys(h)
+        self.assertEqual(rebuild_spectra_digests('main'), 1)
+        self.assertEqual(raw(h)['spectra_keys'], ['s1'])
+        self.assertEqual(rebuild_spectra_digests('main'), 0)
+
+
+class TestHitEffSpectra(DbTestCase):
+    def test_new_document_answers_from_its_spectra(self):
+        h = HitEfficiency(source='K40', location='c1',
+                          spectra=dict(s1=make_hist(), s2=make_hist(1)))
+        self.assertEqual(h.spectra.names(), ['s1', 's2'])
+        self.assertTrue(h.spectra.is_complete())
+        self.assertIsNone(h.spectra_keys)
+        h.save()
+        self.assertEqual(h.spectra_keys, ['s1', 's2'])
+        self.assertEqual(raw(h)['spectra_keys'], ['s1', 's2'])
+
+    def test_a_document_without_spectra_stores_an_empty_list(self):
+        h = make_hiteff(spectra={})
+        self.assertEqual(raw(h)['spectra_keys'], [])
+        self.assertEqual(raw(h)['spectra_digest'], {})
+
+    def test_default_query_knows_names_not_data(self):
+        make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
+        he = HitEfficiency.select_version('main').get(source='K40')
+        self.assertEqual(he.spectra.names(), ['s1', 's2'])
+        self.assertEqual(he.spectra.loaded(), [])
+        self.assertFalse(he.spectra.is_complete())
+        with self.assertRaises(SpectrumNotLoaded):
+            he.spectra['s1']
+
+    def test_metadata_save_keeps_spectra_and_rois(self):
+        settings = get_settings('main')
+        settings.hiteffdbconfig.rois = [SpectrumROI(
+            spectrum='s1', start=0 * units.keV, stop=5 * units.keV,
+            mode='integrate')]
+        settings.save()
+        he = make_hiteff()
+        before = raw(he)
+        self.assertEqual(len(before['rois']), 1)
+        part = HitEfficiency.select_version('main').get(source='K40')
+        part.nprimaries = 5
+        part.save()
+        after = raw(he)
+        for key in ('spectra', 'spectra_keys', 'spectra_digest', 'rois'):
+            self.assertEqual(after[key], before[key], key)
+        self.assertEqual(after['nprimaries'], 5)
+
+    def test_edits_need_every_spectrum_loaded(self):
+        he = make_hiteff()
+        before = raw(he)
+        part = HitEfficiency.select_version('main').get(source='K40')
+        with self.assertRaises(SpectrumNotLoaded):
+            part.add_spectrum('s2', make_hist(1))
+        with self.assertRaises(SpectrumNotLoaded):
+            part.rename_spectrum('s1', 's3')
+        with self.assertRaises(SpectrumNotLoaded):
+            part.remove_spectrum('s1')
+        self.assertEqual(raw(he), before)
+
+    def test_edits_of_a_loaded_document_write_only_what_changed(self):
+        he = make_hiteff(spectra=dict(s1=make_hist(), s2=make_hist(1)))
+        whole = HitEfficiency.select_version('main').all_fields().get(
+            source='K40')
+        whole.add_spectrum('s3', make_hist(2))
+        whole.rename_spectrum('s1', 'a1')
+        whole.remove_spectrum('s2')
+        stored = raw(he)
+        self.assertEqual(sorted(stored['spectra']), ['a1', 's3'])
+        self.assertEqual(sorted(stored['spectra_keys']), ['a1', 's3'])
+        self.assertEqual(stored['spectra_digest'],
+                         {'a1': spectrum_digest(make_hist()),
+                          's3': spectrum_digest(make_hist(2))})
+
+    def test_clone_needs_every_spectrum_loaded(self):
+        he = make_hiteff()
+        part = HitEfficiency.select_version('main').get(source='K40')
+        with self.assertRaises(SpectrumNotLoaded):
+            part.clone()
+        whole = HitEfficiency.select_version('main').all_fields().get(
+            source='K40')
+        copy = whole.clone()
+        self.assertEqual(copy.spectra.names(), ['s1'])
+        self.assertIsNotNone(copy.spectra['s1'])
+        self.assertNotEqual(copy.id, he.id)
 
 
 class TestRoiGuards(DbTestCase):

@@ -8,6 +8,7 @@ from .. import jobs
 from ..versioning.verdoc import DynamicVersionedDocument, check_writable
 from .fields import (QuantityField, UncertainQuantityField, HistogramField,
                      utostr)
+from .spectrafield import SpectraField
 from .common import units as unitreg
 from .histogram import (Histogram, check_bin_edges, bins_match,
                         describe_bins)
@@ -121,8 +122,9 @@ class HitEfficiency(DynamicVersionedDocument):
                      default=NormMultiplier.rate)
     scalars = MapField(UncertainQuantityField(allownone=True),
                       required=False, default=dict)
-    spectra = MapField(HistogramField(allownone=True),
-                       required=False, default=dict)
+    spectra = SpectraField(HistogramField(allownone=True),
+                           digest=spectrum_digest, required=False,
+                           default=dict)
     rois = MapField(UncertainQuantityField(allownone=True),
                     required=False, default=dict, derived=True)
 
@@ -144,7 +146,8 @@ class HitEfficiency(DynamicVersionedDocument):
 
     # for internal use
     scalars_keys = ListField(StringField(), derived=True)
-    spectra_keys = ListField(StringField(), derived=True)
+    # None until the names are known: a document stored without them
+    spectra_keys = ListField(StringField(), derived=True, default=None)
     # `spectrum_digest` of each spectrum, so versions can be compared
     # without loading the spectra
     spectra_digest = MapField(StringField(), derived=True)
@@ -169,12 +172,11 @@ class HitEfficiency(DynamicVersionedDocument):
         # make sure units match the desired output, and bins the other
         # spectra of the same name
         binning = []
-        for type_ in ('scalars', 'spectra'):
-            if not self.is_loaded(type_):
-                continue
-            register = getattr(self, type_)
-            for key, val in register.items():
-                display_register = getattr(dbconfig, f'display_{type_}')
+        loaded = {'scalars': self.scalars.items(),
+                  'spectra': self.spectra.loaded_items()}
+        for type_, items in loaded.items():
+            display_register = getattr(dbconfig, f'display_{type_}')
+            for key, val in items:
                 if val is None or key not in display_register:
                     continue
                 cfg = display_register[key]
@@ -193,8 +195,8 @@ class HitEfficiency(DynamicVersionedDocument):
                 "delete the spectra and ask an administrator to reset the "
                 "binning in the settings")
 
-        # evaluate all ROIs
-        if not self.is_loaded('spectra'):
+        # evaluate all ROIs, unless some spectrum is missing
+        if not self.spectra.is_complete():
             return
         self.rois = dict()
         for roi in dbconfig.rois:
@@ -204,12 +206,11 @@ class HitEfficiency(DynamicVersionedDocument):
         super().clean()
         dbconfig = settings.get_settings(self.active_version).hiteffdbconfig
         self.check_dbconfig(dbconfig)
-        if self.is_loaded('scalars'):
+        # a document loaded without its scalars keeps the stored keys
+        if self._created or any(f == 'scalars' or f.startswith('scalars.')
+                                for f in self._get_changed_fields()):
             self.scalars_keys = list(self.scalars)
-        if self.is_loaded('spectra'):
-            self.spectra_keys = list(self.spectra)
-            self.spectra_digest = {key: spectrum_digest(value)
-                                   for key, value in self.spectra.items()}
+        self.spectra.derive_for_save()
 
     @classmethod
     def digests_from_son(cls, spectra_son: dict) -> dict:
@@ -222,38 +223,25 @@ class HitEfficiency(DynamicVersionedDocument):
     def __str__(self):
         return f"{self.source} - {self.location}"
 
-    def _check_spectra_loaded(self):
-        if not self.is_loaded('spectra'):
-            raise ValueError("Spectra were not loaded for this document")
-
-    def _check_spectrum_loaded(self, name):
-        """ Raise ValueError if spectrum `name` exists but is not in this
-        partly loaded document. A spectrum that does not exist is fine.
-        """
-        if (name in self.spectra or self.is_loaded('spectra')
-                or name not in (self.spectra_keys or ())):
-            return
-        raise ValueError(f"Spectrum '{name}' was not loaded for this document")
-
     def add_spectrum(self, name: str, hist: Histogram,
                      overwrite: bool = False) -> None:
         """ Add spectrum `name` and save. Raises KeyError if it exists and
-        not `overwrite`, ValidationError if units don't match the settings
+        not `overwrite`, ValidationError if units don't match the settings,
+        SpectrumNotLoaded if not all the spectra were loaded (the ROIs
+        would be wrong)
         """
-        self._check_spectra_loaded()
+        self.spectra.require_complete()
         name = name.strip()
         if not name:
             raise ValueError("A spectrum name is required")
         if name in self.spectra and not overwrite:
             raise KeyError(f"Spectrum '{name}' already exists")
-        spectra = dict(self.spectra)
-        spectra[name] = hist
-        self.spectra = spectra
+        self.spectra.set(name, hist)
         self.save()
 
     def rename_spectrum(self, old: str, new: str) -> None:
         """ Rename spectrum `old` to `new` and save """
-        self._check_spectra_loaded()
+        self.spectra.require_complete()
         new = new.strip()
         if old not in self.spectra:
             raise KeyError(f"No spectrum '{old}'")
@@ -263,17 +251,21 @@ class HitEfficiency(DynamicVersionedDocument):
             return
         if new in self.spectra:
             raise KeyError(f"Spectrum '{new}' already exists")
-        self.spectra = {new if k == old else k: v
-                        for k, v in self.spectra.items()}
+        self.spectra.rename(old, new)
         self.save()
 
     def remove_spectrum(self, name: str) -> None:
         """ Delete spectrum `name` and save """
-        self._check_spectra_loaded()
+        self.spectra.require_complete()
         if name not in self.spectra:
             raise KeyError(f"No spectrum '{name}'")
-        self.spectra = {k: v for k, v in self.spectra.items() if k != name}
+        self.spectra.remove(name)
         self.save()
+
+    def clone(self, **overrides):
+        """ See `VersionedDocument.clone`. All the spectra must be loaded """
+        self.spectra.require_complete()
+        return super().clone(**overrides)
 
     @property
     def key(self):
