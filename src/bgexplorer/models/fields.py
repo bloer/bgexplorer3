@@ -47,7 +47,9 @@ def AttachmentsField(**kwargs):
 class HasAttachments:
     """ Mixin for versioned documents that carry attachments: declares the
     `attachments` field and makes the default queryset leave out the (large)
-    attachment data. Load it with `.all_fields()`.
+    attachment data. Load it with `.all_fields()`, or `load_attachments()`.
+    `attachments_loaded()` looks at the data itself, so it is right however
+    the document was loaded, including after a `reload()`.
 
     WARNING: MongoEngine managers do not chain. A class that uses this mixin
     AND wants another default exclude must define its own `objects` that
@@ -62,6 +64,26 @@ class HasAttachments:
     @queryset_manager
     def objects(cls, qs):
         return qs.exclude('attachments__data')
+
+    def attachments_loaded(self) -> bool:
+        """ False if some attachment is without its data, as the default
+        query loads them
+        """
+        return all(att.data is not None for att in self.attachments)
+
+    def load_attachments(self) -> None:
+        """ Load the data of the attachments, if it was not """
+        if not self.attachments_loaded():
+            self.reload()
+
+    def clone(self, **overrides):
+        """ See VersionedDocument.clone. The attachment data must be loaded,
+        or the copy would not have it
+        """
+        if not self.attachments_loaded():
+            raise ValueError("Attachment data was not loaded; load the "
+                             "document with all_fields()")
+        return super().clone(**overrides)
 
 
 def compress(doc: dict) -> dict:

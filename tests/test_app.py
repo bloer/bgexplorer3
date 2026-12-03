@@ -197,7 +197,10 @@ class TestAppSmall(AppSmokeTest, unittest.TestCase):
             url = flask.url_for(endpoint, object=obj)
         with self.app.test_request_context(url):
             self.app.preprocess_request()
-            return flask.g.object.is_loaded(field)
+            obj = flask.g.object
+            if field == 'spectra':
+                return obj.spectra.is_complete()
+            return obj.attachments_loaded()
 
     def test4_deferred_fields(self):
         """ Large fields are left out of the default queries, so pages that

@@ -65,8 +65,26 @@ The per-version settings are an ordinary versioned document of the application,
 
 Large fields (the `data` of attachments, a hit efficiency's `spectra`) are
 excluded from queries by default, so a document is often only partly loaded.
-`SpectrumROI.evaluate` raises `ValueError` if the spectrum it links to exists
-but was not loaded; load it with `with_spectra` or `all_fields()`.
+There is no general "is this loaded" flag: it can't be kept right across
+`reload()` and `.only()`. What needs the data checks for it.
+
+- Spectra are reached only through the `Spectra` facade
+  (`models/spectrafield.py`, `doc.spectra`). The names are always known, from
+  the stored `spectra_keys`; the data is what was loaded. Asking for data that
+  was not loaded raises `SpectrumNotLoaded` (a `ValueError`) when
+  `BGEXPLORER_SPECTRA_FETCH=strict`, which the tests set. By default (`lazy`)
+  it fetches just that spectrum and logs a warning, so the places that should
+  have loaded it can be found. Writes (`set`, `remove`, `rename`, `replace`)
+  change only the spectra they name and keep `spectra_keys` and
+  `spectra_digest` in step, so a document without its spectra can be edited and
+  saved safely. `spectra.is_complete()` and `require_complete()` ask whether all
+  of them are in memory. Load them with `with_spectra` or `all_fields()`.
+  Don't read `doc._data['spectra']` or `doc.to_mongo()['spectra']`; a test
+  checks that.
+- Attachments: `InlineAttachment.data` is None when not loaded.
+  `attachments_loaded()` says whether all of it is, `load_attachments()`
+  reloads the document if not, and `clone()` raises `ValueError` rather than
+  copy a document without it.
 
 Conventions:
 
@@ -79,8 +97,6 @@ Conventions:
 - Opt in to the excluded fields with `.all_fields()` on the queryset, or
   `doc.reload()` on a document that is already loaded. To select fields with
   `.only()`, start from `.all_fields()`: `.all_fields().only(...)`.
-- `clone()` needs a fully loaded document and raises `ValueError` otherwise;
-  `reload()` it first.
 - `derived=True` on a field constructor marks a field that is recomputed from
   others (`derived_fields(cls)` in `versioning/verdoc.py` lists them). An
   import drops them and rebuilds them.
@@ -90,9 +106,9 @@ Conventions:
   (`rebuild_spectra_digests` in `models/signals.py`) for archives that
   predate it.
 
-Known gap: when `norm` is edited on a partly loaded hit efficiency, the check
-that the ROIs' units still agree with the new `norm` is skipped, because the
-ROIs can't be evaluated without the spectra.
+Known gap: when `norm` is edited on a hit efficiency whose spectra are not all
+loaded, the check that the ROIs' units still agree with the new `norm` is
+skipped, because the ROIs can't be evaluated without the spectra.
 
 ## Running the tests
 

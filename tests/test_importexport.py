@@ -150,5 +150,3 @@ class TestImport(unittest.TestCase):
         copy = c1.clone()
         copy.save()
         self.assertEqual(copy.specs, c1.specs)
-        with self.assertRaises(ValueError):
-            Component.select_version('c').exclude('spec_entries').first().clone()

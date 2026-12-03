@@ -172,8 +172,7 @@ class HitEfficiency(DynamicVersionedDocument):
         # make sure units match the desired output, and bins the other
         # spectra of the same name
         binning = []
-        loaded = {'scalars': self.scalars.items() if self.is_loaded('scalars')
-                  else (),
+        loaded = {'scalars': self.scalars.items(),
                   'spectra': self.spectra.loaded_items()}
         for type_, items in loaded.items():
             display_register = getattr(dbconfig, f'display_{type_}')
@@ -207,7 +206,9 @@ class HitEfficiency(DynamicVersionedDocument):
         super().clean()
         dbconfig = settings.get_settings(self.active_version).hiteffdbconfig
         self.check_dbconfig(dbconfig)
-        if self.is_loaded('scalars'):
+        # a document loaded without its scalars keeps the stored keys
+        if self._created or any(f == 'scalars' or f.startswith('scalars.')
+                                for f in self._get_changed_fields()):
             self.scalars_keys = list(self.scalars)
         self.spectra.derive_for_save()
 
