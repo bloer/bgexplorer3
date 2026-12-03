@@ -6,7 +6,7 @@ import mongomock
 from bgexplorer.versioning.verdoc import (
     VersionedDocument, VersionedReferenceField, VersionedListField,
     VersionedEmbeddedDocumentListField, get_active_version)
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 class A(VersionedDocument):
     VERSION_REGISTER = False
@@ -47,9 +47,6 @@ class E(VersionedDocument):
 
 
 
-DROPONTEARDOWN = False
-
-
 class TestVersionedDocument(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -61,20 +58,7 @@ class TestVersionedDocument(unittest.TestCase):
 
     def setUp(self):
         self.default_tag = VersionedDocument.get_default_tag()
-        A.drop_collection()
-        B.drop_collection()
-        C.drop_collection()
-        C2.drop_collection()
-        C3.drop_collection()
-        D.drop_collection()
-        E.drop_collection()
-
-
-    def tearDown(self):
-        if DROPONTEARDOWN:
-            A.drop_collection()
-            B.drop_collection()
-            C.drop_collection()
+        reset_collections(A, B, C, C2, C3, D, E)
 
     def test1_creation(self):
         a1 = A(name="a1").save()

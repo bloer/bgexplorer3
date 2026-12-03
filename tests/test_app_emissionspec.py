@@ -72,7 +72,8 @@ class TestEmissionSpecPages(AppTestCase):
         vc.create_tag('t', 'main')
 
     def get(self, name='e1', version='b'):
-        return EmissionSpec.select_version(version).get(name=name)
+        return EmissionSpec.select_version(version).all_fields().get(
+            name=name)
 
     def edit_form(self, spec=None, version='b'):
         spec = spec or self.e1

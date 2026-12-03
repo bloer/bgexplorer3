@@ -1,5 +1,7 @@
+{%- import "overview_heads.html" as heads with context -%}
 {% macro formscripts() %}
 <!-- scripts for interactive forms -->
+<script src="{{ url_for('static', filename='bgtables.js') }}"></script>
 <script>
     // one request per url, shared by every datalist that uses it
     const datalistOptions = {};
@@ -32,7 +34,7 @@
         if(!selector)
             return addRow();
         // rows that refer to something are only made for what is chosen
-        showReferencePicker(selector.dataset.url, {
+        showReferencePicker(selector.dataset.collection, selector.dataset.url, {
             multiple: true,
             onPick: picks => picks.forEach(addRow)
         });
@@ -46,7 +48,8 @@
     function loadReferenceSelector(caller){
         event.preventDefault();
         event.stopPropagation();
-        showReferencePicker(caller.dataset.url, {onPick: picks => setReference(caller, picks[0])});
+        showReferencePicker(caller.dataset.collection, caller.dataset.url,
+                            {onPick: picks => setReference(caller, picks[0])});
     }
 
     function setReference(button, pick){
@@ -61,27 +64,30 @@
         }
     }
 
-    // The reference picker shows an overview table in the shared modal. The
-    // rows are loaded by DataTables as on the overview pages, and the rows
-    // ticked are Select's, so they stay selected while searching or scrolling.
-    // `picker` is set while it is open.
+    // The reference picker shows the table of a collection in the shared
+    // modal. The rows are loaded by DataTables from the collection's table
+    // endpoint as on the overview pages, and the rows ticked are Select's, so
+    // they stay selected while searching or scrolling. `picker` is set while
+    // it is open.
     let picker = null;
-    let pickerRequest = 0;
 
-    function htmlText(html){
-        const div = document.createElement('div');
-        div.innerHTML = html;
-        return div.textContent.trim();
+    // the cell of the name, the first column after the checkboxes
+    function nameCell(row){
+        return bgtables.renderers[picker.nameSpec.render](row, picker.nameSpec);
+    }
+
+    // a link to the document of `row` if the cell has one, else its name
+    function nameLink(row){
+        const cell = nameCell(row);
+        return bgtables.cellNode(cell).querySelector('a') ||
+               document.createTextNode(cell.text);
     }
 
     // [{id, link}] for the selected rows, including any the search hides
     function pickedRows(){
         const picks = [];
         picker.dtable.rows({selected: true}).every(function(){
-            const div = document.createElement('div');
-            div.innerHTML = this.data().c[0][0];
-            picks.push({id: this.id(), link: div.querySelector('a') ||
-                                             document.createTextNode(div.textContent.trim())});
+            picks.push({id: this.id(), link: nameLink(this.data())});
         });
         return picks;
     }
@@ -89,7 +95,7 @@
     // everything the user is told about the selection is set here
     function showSelection(){
         const dtable = picker.dtable;
-        const names = dtable.rows({selected: true}).data().toArray().map(row => htmlText(row.c[0][0]));
+        const names = dtable.rows({selected: true}).data().toArray().map(row => bgtables.cellText(nameCell(row)));
         const n = names.length;
         const footer = document.getElementById('selectReferenceFooter');
         const summary = document.getElementById('selectReferenceSummary');
@@ -117,7 +123,6 @@
     }
 
     function closeReferencePicker(){
-        pickerRequest++;
         if(picker){
             const xhr = picker.dtable.settings()[0].jqXHR;
             if(xhr && xhr.readyState !== 4) xhr.abort();
@@ -127,50 +132,43 @@
         document.getElementById('selectReferenceModalBody').innerHTML = '';
     }
 
+    // `collection` and `url` are the table endpoint of what is picked from.
     // `options.multiple`: rows can be ticked; `options.onPick` is called with
     // [{id, link}] for what was chosen, and not at all if the modal is dismissed
-    function showReferencePicker(url, options){
+    function showReferencePicker(collection, url, options){
         closeReferencePicker();
-        const request = pickerRequest;
         const modalEl = document.getElementById('selectReferenceModal');
         const body = document.getElementById('selectReferenceModalBody');
-        body.innerHTML = '<div class="spinner-border" role="status"><span class="visually-hidden">Loading...</span></div>';
         document.getElementById('selectReferenceFooter').hidden = !options.multiple;
         bootstrap.Modal.getOrCreateInstance(modalEl).show();
-        const fail = message => {
+        const table = bgtables.pickerTable(collection);
+        body.replaceChildren(table);
+        const specs = bgtables.headerSpecs(table);
+        const dtOptions = bgtables.dataTableOptions(table, url, false);
+        dtOptions.scrollY = '50vh';
+        dtOptions.ajax.error = (xhr, status, error) => {
+            if(status === 'abort') return;
             const alert = document.createElement('div');
             alert.className = 'alert alert-danger';
-            alert.textContent = 'Could not load the table: ' + message;
+            alert.textContent = 'Could not load the table: ' + (xhr.responseJSON && xhr.responseJSON.error ?
+                                xhr.responseJSON.error.message : xhr.status + ' ' + (error || status));
             body.replaceChildren(alert);
         };
-        fetch(url)
-        .then(response => response.text())
-        .then(text => {
-            if(request !== pickerRequest) return;  // dismissed meanwhile
-            body.innerHTML = text;
-            const table = body.querySelector("table.datatable");
-            const dtOptions = ajaxTableOptions(table);
-            dtOptions.scrollY = '50vh';
-            dtOptions.ajax.error = (xhr, status, error) => {
-                if(status !== 'abort') fail(xhr.status + ' ' + (error || status));
-            };
-            if(!options.multiple){
-                dtOptions.select = false;
-                dtOptions.columns[0].visible = false;
-            }
-            const dtable = new DataTable(table, dtOptions);
-            picker = {dtable: dtable, onPick: options.onPick, done: false};
-            if(options.multiple){
-                dtable.on('select deselect draw', showSelection);
-                showSelection();
-            }
-            dtable.on('init', () => {
-                fitReferencePicker();
-                const search = body.querySelector('input[type=search]');
-                if(search) search.focus();
-            });
-        })
-        .catch(error => request === pickerRequest && fail(error));
+        if(!options.multiple){
+            dtOptions.select = false;
+            dtOptions.columns[0].visible = false;
+        }
+        const dtable = new DataTable(table, dtOptions);
+        picker = {dtable: dtable, nameSpec: specs[1], onPick: options.onPick, done: false};
+        if(options.multiple){
+            dtable.on('select deselect draw', showSelection);
+            showSelection();
+        }
+        dtable.on('init', () => {
+            fitReferencePicker();
+            const search = body.querySelector('input[type=search]');
+            if(search) search.focus();
+        });
     }
 
     function finishReferencePicker(picks){
@@ -280,7 +278,7 @@ input{% if open %} type="{{ type }}"{% endif -%}
         {%- if value %}
         {%- if field.endpoint is defined -%}<a href="{{ url_for(field.endpoint~'.view', object=value) }}">{%- endif -%}{{ value.name or value.id }}{%- if field.endpoint is defined -%}</a>{%- endif -%}
         {%- else %}
-        <button class="btn btn-secondary referenceSelector" data-url="{{ url_for(field.endpoint~'.overview',embedded=1) }}" onClick="loadReferenceSelector(this);">choose</button>
+        <button class="btn btn-secondary referenceSelector" data-collection="{{ picker_collection(field.endpoint) }}" data-url="{{ collection_table_url(picker_collection(field.endpoint)) }}" onClick="loadReferenceSelector(this);">choose</button>
         {%- endif -%}
     {%- endif -%}
     {%- if field.suggestions or field.autocomplete %}
@@ -305,7 +303,7 @@ input{% if open %} type="{{ type }}"{% endif -%}
         <span class="text-secondary">none</span>
         {%- endif -%}
     </span>
-    <button type="button" class="btn btn-sm btn-secondary me-1 referenceSelector" data-picker="1" data-url="{{ url_for(field.endpoint~'.overview', embedded=1) }}" onClick="loadReferenceSelector(this);">Choose</button>
+    <button type="button" class="btn btn-sm btn-secondary me-1 referenceSelector" data-picker="1" data-collection="{{ picker_collection(field.endpoint) }}" data-url="{{ collection_table_url(picker_collection(field.endpoint)) }}" onClick="loadReferenceSelector(this);">Choose</button>
     <button type="button" class="btn btn-sm btn-outline-danger referenceClear" onClick="clearReference(this);">Clear</button>
 </div>
 {%- endmacro -%}
@@ -489,4 +487,8 @@ input{% if open %} type="{{ type }}"{% endif -%}
     </div>
   </div>
 </div>
+{#- the headings of the table the picker shows for each collection -#}
+{%- for collection, columns in (('component', heads.component), ('emission', heads.emission), ('hiteff', heads.hiteff), ('activation', heads.activation)) %}
+<template id="pickerheads-{{ collection }}"><table><thead><tr>{{ columns() }}</tr></thead></table></template>
+{%- endfor %}
 {%- endmacro -%}

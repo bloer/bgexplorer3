@@ -23,6 +23,7 @@ from bgexplorer.models.histogram import Histogram
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.users import User, Role
 from bgexplorer.versioning import control as vc
+from tests.dbutil import reset_collections
 from tests.test_app_components import AppTestCase
 from tests.test_radiopurity import fixture
 
@@ -500,6 +501,198 @@ class TestPlotsInBrowser(BrowserTestCase):
         self.assertLess(band['y'][4], hist[2].ppf(0.9))
 
 
+class TestTablesInBrowser(BrowserTestCase):
+    """ The tables rendered from the table data endpoints """
+    def setUp(self):
+        super().setUp()
+        vc.create_version('main')
+        HitEfficiency(source='Th232', location='c1',
+                      scalars=dict(v1='0.1 +- 0.01 dru/mBq')).save()
+        HitEfficiency(source='K40', location='c2',
+                      scalars=dict(v1='0.3 +- 0.03 dru/mBq')).save()
+        self.e1 = EmissionSpec(name='e1', sources=[
+            EmissionSource(name='Th232', rate='10 +- 1 mBq/kg'),
+            EmissionSource(name='K40', rate='<25 mBq/kg')]).save()
+        self.c1 = Component(name='c1', mass='2 kg', location='c1',
+                            material='copper', specs=[self.e1]).save()
+        self.c2 = Component(name='c2', mass='1 kg', location='c2',
+                            material='steel', specs=[self.e1]).save()
+        self.a1 = Assembly(name='a1', children=[
+            Placement(component=self.c1, weight=2),
+            Placement(component=self.c2)]).save()
+
+    def loaded(self, page, selector):
+        page.wait_for_function(
+            """(selector) => !document.querySelector(selector)
+                .classList.contains('loading')""", arg=selector, timeout=5000)
+
+    def test_results_table(self):
+        page = self.open(self.url('component.results', object=self.a1))
+        self.loaded(page, '#resultstable')
+        self.assertEqual(page.locator(
+            '#resultstable tbody td:first-child').all_inner_texts(),
+            ['a1', 'c1', 'c2'])
+        self.assertEqual(page.locator(
+            '#resultstable tr.component.depth1').count(), 2)
+        # typeset by MathJax or plain, but never empty
+        self.assertTrue(page.locator(
+            '#resultstable tbody tr:first-child td:nth-child(2)'
+            ).inner_text().strip())
+
+    def test_bom(self):
+        self.c1.description = '<script>window.injected = 1</script>'
+        self.c1.save()
+        page = self.open(self.url('component.billofmaterials',
+                                  objid=str(self.a1.original_id)))
+        page.wait_for_selector('#bom tbody tr')
+        self.assertEqual(page.locator('#bom tbody tr').count(), 3)
+        self.assertEqual(page.locator('#bom tbody tr.bom-assembly').count(), 1)
+        link = page.locator('#bom tbody a[href*="/component/"] >> nth=0')
+        self.assertTrue(link.get_attribute('href'))
+        self.assertEqual(page.locator('#bom script').count(), 0)
+        self.assertIsNone(page.evaluate('window.injected'))
+
+    def test_overview(self):
+        """ the overview table is built from its headers and the data
+        endpoint, with server text shown as text """
+        self.c1.description = '<img src=x onerror="window.injected=1">'
+        self.c1.save()
+        page = self.open(self.url('component.overview'))
+        page.wait_for_selector('#dtable tbody td:nth-child(2) a')
+        names = page.locator('#dtable tbody td:nth-child(2) a'
+                             ).all_inner_texts()
+        self.assertIn('c1', names)
+        self.assertEqual(page.locator('#dtable tbody img').count(), 0)
+        self.assertIsNone(page.evaluate('window.injected'))
+        # sorting by mass is by value, in kg
+        # (DataTables keeps an invisible copy of the headings for sizing)
+        page.locator('th:visible', has_text='Mass').first.click()
+        # c2 (1 kg) comes first once the table is sorted
+        page.wait_for_function(
+            """() => { const link = document.querySelector(
+                '#dtable tbody td:nth-child(2) a');
+                return link && link.textContent === 'c2'; }""")
+        masses = [units(text).to('kg').m for text in page.locator(
+            '#dtable tbody td:nth-child(6)').all_inner_texts()]
+        self.assertEqual(masses, sorted(masses))
+        page.locator('#dtable_filter input').fill('img')
+        # (the description is searchable as the text it is, not as markup)
+        page.wait_for_function(
+            "() => document.querySelectorAll('#dtable tbody tr').length === 1"
+            " && document.querySelector('#dtable tbody td a')")
+        page.locator('#dtable tbody td.select-checkbox').first.click()
+        self.assertEqual(page.locator('#bulk-count').inner_text().strip(),
+                         '1 selected')
+
+    def select_first_row(self, page):
+        page.wait_for_selector('#dtable tbody td.select-checkbox')
+        page.locator('#dtable tbody td.select-checkbox').first.click()
+        page.wait_for_function(
+            "document.querySelector('#bulk-count').textContent.includes('1 selected')")
+
+    def test_bulk_clone_runs_once(self):
+        """ a double click on Clone makes one copy of each, and the page says so """
+        page = self.open(self.url('component.overview'))
+        self.select_first_row(page)
+        posts = []
+        page.on('request', lambda r: r.method == 'POST' and posts.append(r.url))
+        page.locator('#bulk-clone').dblclick()
+        page.wait_for_selector('.alert-success:has-text("Cloned 1 item")')
+        self.assertEqual(len(posts), 1)
+        self.assertEqual(Component.objects(name__endswith='(copy)').count()
+                         + Assembly.objects(name__endswith='(copy)').count(), 1)
+        # the message is shown once
+        page.reload()
+        page.wait_for_selector('#dtable tbody td.select-checkbox')
+        self.assertEqual(page.locator('.alert-success').count(), 0)
+
+    def test_bulk_network_failure(self):
+        """ a request that does not get through is reported, and can be retried """
+        page = self.open(self.url('component.overview'))
+        self.select_first_row(page)
+        page.route('**/bulk/clone', lambda route: route.abort())
+        messages = []
+
+        def answer(dialog):
+            messages.append(dialog.message)
+            dialog.accept()
+        page.on('dialog', answer)
+        page.locator('#bulk-clone').click()
+        page.wait_for_function(
+            "!document.querySelector('#bulk-clone').disabled")
+        self.assertEqual(len(messages), 1)
+        self.assertIn('The request failed', messages[0])
+        self.assertEqual(Component.objects(name__endswith='(copy)').count(), 0)
+        # the browser logs the failed request
+        self.errors[:] = [e for e in self.errors if 'ERR_FAILED' not in e]
+
+    def test_export_csv_has_one_header_row_of_the_columns(self):
+        page = self.open(self.url('component.overview'))
+        self.select_first_row(page)
+        with page.expect_download() as download:
+            page.locator('#bulk-export').click()
+        with open(download.value.path(), encoding='utf-8') as f:
+            lines = f.read().splitlines()
+        self.assertEqual(len(lines), 2)
+        header, row = (line.split('","') for line in lines)
+        self.assertEqual(len(header), len(row))
+        self.assertEqual(header[0], '"Name')
+
+    def test_sourceterms(self):
+        """ the source terms table pages, searches and sorts on the server """
+        page = self.open(self.url('component.sourceterms', object=self.a1))
+        rows = '#dtable tbody tr.sourceterm'
+        page.wait_for_selector(rows)
+        self.assertEqual(page.locator(rows).count(), 4)
+        # the path is a breadcrumb, the assembly of the page is the active one
+        self.assertEqual(page.locator(
+            rows + ':first-child .breadcrumb-item').first.inner_text(), 'a1')
+        self.assertEqual(page.locator(
+            rows + ':first-child .breadcrumb-item.active').count(), 1)
+        page.wait_for_selector('text=no match for K40 at c1')
+        # the server searches and sorts
+        page.fill('#dtable_filter input', 'K40')
+        page.wait_for_function(
+            "document.querySelectorAll('#dtable tbody tr.sourceterm').length"
+            " === 2")
+        page.fill('#dtable_filter input', '')
+        page.wait_for_function(
+            "document.querySelectorAll('#dtable tbody tr.sourceterm').length"
+            " === 4")
+        # (DataTables keeps an invisible copy of the headings for sizing)
+        page.locator('th:visible', has_text='Source').first.click()
+        page.wait_for_function(
+            "document.querySelector('#dtable tbody tr.sourceterm "
+            "td:nth-child(4)').textContent.startsWith('K40')")
+        # selecting a row
+        page.locator('#dtable tbody td.select-checkbox').first.click()
+        self.assertEqual(page.locator('#bulk-count').inner_text().strip(),
+                         '1 selected')
+
+    def test_reference_picker_table(self):
+        cu = ActivatedMaterial(name='Cu', material='copper').save()
+        page = self.open(self.url('emissionspec.edit',
+                                  type='cosmogenicactivation'))
+        page.click('button.referenceSelector')
+        link = '#selectReferenceModalBody tbody td a'
+        page.wait_for_selector(link)
+        self.assertEqual(page.locator(link).all_inner_texts(), ['Cu'])
+        page.click(link)
+        page.wait_for_selector('#selectReferenceModal', state='hidden')
+        self.assertEqual(page.input_value('#material input'),
+                         str(cu.original_id))
+
+    def test_reference_picker_error(self):
+        page = self.open(self.url('emissionspec.edit',
+                                  type='cosmogenicactivation'))
+        page.evaluate("document.querySelector('button.referenceSelector')"
+                      ".dataset.url = '/api/v1/versions/main/nonsense/tabledata'")
+        page.click('button.referenceSelector')
+        page.wait_for_selector('#selectReferenceModalBody:has-text("Could not load")')
+        # the console reports the failed request
+        self.errors[:] = [e for e in self.errors if '(NOT FOUND)' not in e]
+
+
 class TestEmissionSpecEditor(BrowserTestCase):
     def setUp(self):
         super().setUp()
@@ -707,7 +900,7 @@ class TestMultiReferencePicker(BrowserTestCase):
         page.click('#mainform button[type=submit] >> nth=0')
         page.wait_for_url(self.base + self.url('component.view',
                                                object=self.package))
-        self.assertEqual(Component.objects.get(name='package').specs, [])
+        self.assertEqual(Component.objects.get(name='package').specs, ())
 
     def test_dismissing_adds_no_child(self):
         page = self.open(self.url('component.edit', object=self.assembly))
@@ -793,7 +986,8 @@ class TestMultiReferencePicker(BrowserTestCase):
         page.locator('#selectReferenceModalBody a:text-is("radon")').click()
         page.wait_for_selector('#selectReferenceModal', state='hidden')
         self.assertEqual(page.locator(self.SPECS).count(), 1)
-        self.assertEqual(page.locator(self.SPECS + ' a').inner_text(), 'radon')
+        self.assertEqual(page.locator(self.SPECS + ' a:not(.btn)').inner_text(),
+                         'radon')
 
     def test_single_picker_has_no_checkboxes(self):
         cu = ActivatedMaterial(name='Cu', isotopes=[CosmogenicIsotope(
@@ -896,7 +1090,7 @@ class TestLoginInBrowser(BrowserTestCase):
 
     def setUp(self):
         super().setUp()
-        User.drop_collection()
+        reset_collections(User)
         vc.create_version('main')
         self.c1 = Component(name='c1', mass='1 kg').save()
         user = User(name='u1', role=Role.editor)

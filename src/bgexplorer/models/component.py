@@ -9,7 +9,7 @@ from typing import Optional
 
 from ..versioning.verdoc import (VersionedDocument, VersionedReferenceField,
                      VersionedEmbeddedDocumentListField, ref_id)
-from .fields import QuantityField, AttachmentsField
+from .fields import QuantityField, HasAttachments
 from .emissionspec import EmissionSpec
 from .common import units, validate_unique_ids
 
@@ -81,9 +81,8 @@ def _noslash(value):
         raise ValidationError("Component labels cannot contain '/'")
 
 
-class Component(VersionedDocument):
+class Component(HasAttachments, VersionedDocument):
     VERSION_TOUCH_TERMS_ONLY = True
-    VERSION_BULKY_FIELDS = ('attachments.data',)
     name = StringField(required=True, validation=_noslash)
     description = StringField()
     comment = StringField(input_type='textarea')
@@ -101,7 +100,7 @@ class Component(VersionedDocument):
         autocomplete="hitefflocations",
     )
 
-    hierarchy_level = IntField(default=1, help_text="how many levels of nested components are below us?")
+    hierarchy_level = IntField(default=1, derived=True, help_text="how many levels of nested components are below us?")
     confidence_rating = IntField(
         choices=[1, 2, 3, 4, 5],
         help_text="How well known are the parameters; how precise is the "
@@ -110,7 +109,6 @@ class Component(VersionedDocument):
     material_purchaseinfo = EmbeddedDocumentField(PurchaseInfo)
     purchaseinfo = EmbeddedDocumentField(PurchaseInfo)
     extra_metadata = DictField()
-    attachments = AttachmentsField()
     history = EmbeddedDocumentListField(HistoryEntry)
 
     spec_entries = VersionedEmbeddedDocumentListField(ComponentSpec)
@@ -215,6 +213,8 @@ class Component(VersionedDocument):
         track an exposure that started as a nominal estimate. Its confidence
         and location settings follow the copy. Returns the saved copy
         """
+        if not spec.is_loaded('attachments'):
+            spec.reload()
         copy = spec.clone(owner=self, name=f"{spec.name} ({self.name})")
         copy.save()
         self._replace_spec(spec, copy)
@@ -239,6 +239,8 @@ class Component(VersionedDocument):
             if ref_id(spec._data.get('owner')) == self.original_id:
                 # so the copies of our specs can refer to it before it's saved
                 copy.original_id = copy.original_id or ObjectId()
+                if not spec.is_loaded('attachments'):
+                    spec.reload()
                 specclone = spec.clone(owner=copy)
                 specclone.original_id = ObjectId()
                 copy._replace_spec(spec, specclone)

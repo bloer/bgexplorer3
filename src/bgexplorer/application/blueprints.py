@@ -3,11 +3,9 @@ import mongoengine as me
 from bson import ObjectId
 from bson.errors import InvalidId
 from io import BytesIO
-from ..models.sourceterm import (find_sourceterms, relativeto_choices,
-                                 listed_sourceterms, SourceTerm)
-from ..models.budget import (available_scalars, GROUPBY, dashboard, table,
-                             bom, bom_columns,
-                             table_headings, spectrum_breakdown,
+from ..models.sourceterm import find_sourceterms, relativeto_choices
+from ..models.budget import (available_scalars, GROUPBY, dashboard,
+                             bom_columns, table_headings, spectrum_breakdown,
                              spectrum_names, cached_filtered,
                              BudgetFilter)
 from ..models.component import (Component, Assembly, ComponentSpec,
@@ -15,65 +13,18 @@ from ..models.component import (Component, Assembly, ComponentSpec,
 from ..models.emissionspec import EmissionSpec
 from ..models.hiteff import HitEfficiency
 from ..models.cosmogenic import ActivatedMaterial, CosmogenicActivation
-from ..models.fields import InlineAttachment
-from ..models.importexport import iter_json_documents, import_documents
-from ..versioning.verdoc import check_writable
 from ..versioning.diff import compare_document, find_refs
-from ..versioning.control import (version_exists, import_document,
-                                     VersionControlError)
-from . import jobs as appjobs
+from ..versioning.control import version_exists
+from ..jobs import models as job_models
+from . import jobs as appjobs, job_kinds
 from .api import validation_fields
 from .auth import require_for_changes, Role
 from .relativeto import TARGETS
+from .documents import REFERENCED_CLASSES, subclass_named
 from .forms import update_object, list_snapshot, edited_rows
-from ..models.histogram import Histogram
 from pint.errors import PintError
 from .plotting import histogram_json, scalar_json, unit_str
-import json
-import math
 import markupsafe
-from bs4 import BeautifulSoup
-
-
-# table column (the first is the checkbox) -> stored SourceTerm field that the
-# source terms table can be sorted by on the server
-_SOURCETERM_SORT = {1: 'assemblyPathStr', 3: 'source.name', 5: 'location'}
-_MAX_PAGE = 1000
-
-
-def table_rows(html, oneline=False):
-    """ The `<tr>`s in `html` as rows for a DataTables `ajax` source: `c` is
-    [html, sort value] for each cell after the checkbox column. Cell classes
-    and titles are kept on a span. With `oneline`, line breaks become '; ',
-    so the rows all have the same height.
-    """
-    rows = []
-    for tr in BeautifulSoup(str(html), 'html.parser').find_all('tr'):
-        cells = []
-        for td in tr.find_all('td', recursive=False):
-            if td.find('input', class_='row-select'):
-                continue
-            if oneline:
-                for br in td.find_all('br'):
-                    br.replace_with('; ')
-            content = td.decode_contents().strip()
-            if td.get('class') or td.get('title'):
-                content = markupsafe.Markup(
-                    '<span class="{}" title="{}">{}</span>').format(
-                        ' '.join(td.get('class', [])), td.get('title', ''),
-                        markupsafe.Markup(content))
-            sort = td.get('data-order')
-            try:
-                sort = float(sort)
-                if not math.isfinite(sort):
-                    raise ValueError
-            except (TypeError, ValueError):
-                sort = td.get_text(' ', strip=True)
-            cells.append([str(content), sort])
-        rows.append({'DT_RowId': tr.get('data-original_id'),
-                     'DT_RowClass': ' '.join(tr.get('class', [])),
-                     'c': cells})
-    return rows
 
 
 def get_or_404(queryset, objid):
@@ -81,23 +32,6 @@ def get_or_404(queryset, objid):
         return queryset.get(original_id=ObjectId(objid))
     except queryset._document.DoesNotExist:
         flask.abort(404, f"No {queryset._document._class_name} with id {objid}")
-
-
-# versioned classes that documents refer to, and their blueprints
-REFERENCED_CLASSES = ((Component, 'component'),
-                      (EmissionSpec, 'emissionspec'),
-                      (HitEfficiency, 'hitefficiency'),
-                      (ActivatedMaterial, 'activatedmaterial'))
-
-
-def subclass_named(cls, name: str):
-    """ The subclass of `cls` (or `cls`) with the lowercase class `name`,
-    e.g. 'assembly' """
-    classes = {full.rsplit('.', 1)[-1].lower(): full
-               for full in cls._subclasses}
-    if name.lower() not in classes:
-        raise ValueError(f"Unknown type '{name}'")
-    return me.base.get_document(classes[name.lower()])
 
 
 def form_params(form) -> dict:
@@ -176,71 +110,20 @@ def format_raw_value(value, refs: dict, version: str, maxlen: int = 200):
     return esc(text)
 
 
-def flash_import_report(report) -> None:
-    """ Flash a summary of an ImportReport """
-    if report.created:
-        flask.flash(f"Imported {len(report.created)} documents", 'success')
-    if report.dropped_refs:
-        flask.flash(flask.render_template_string(
-            "Dropped references to documents not in this version:"
-            "<ul>{% for label, ref in refs %}<li>{{ label }}: {{ ref }}</li>"
-            "{% endfor %}</ul>", refs=report.dropped_refs), 'warning')
-    if report.errors:
-        flask.flash(flask.render_template_string(
-            "Not imported:<ul>{% for label, error in errors %}"
-            "<li>{{ label }}: {{ error }}</li>{% endfor %}</ul>",
-            errors=report.errors), 'danger')
-    if not (report.created or report.errors):
-        flask.flash("Nothing to import", 'warning')
-
-
 class CollectionViews(flask.Blueprint):
-    # large fields that are left out of queries unless an endpoint asks for
-    # them with `loads`
-    DEFERRED_FIELDS = ('attachments__data', 'spectra')
-
-    # fields to load for the overview table — only what the template renders
-    # (defined once here; new model fields are excluded automatically)
-    OVERVIEW_FIELDS = {
-        'component': (
-            'name', 'hierarchy_level', 'description', 'material',
-            'mass', 'confidence_rating', 'purchaseinfo', 'modified',
-            'original_id', 'version_tags',
-        ),
-    }
-
     def __init__(self, doc_cls, **kwargs):
         self.doc_cls = doc_cls
         self.clsname = doc_cls.__name__.lower()
         self.has_attachments = hasattr(self.doc_cls, 'attachments')
-        self.deferred_fields = [f for f in self.DEFERRED_FIELDS
-                                if f.split('__')[0] in doc_cls._fields]
-        # endpoint name: deferred fields it needs
-        self._endpoint_fields = {}
         super().__init__(f'{self.clsname}', __name__, **kwargs)
         self.doc_cls.objects.__class__.get_or_404 = get_or_404
         self._setup_processing()
         self._create_endpoints()
 
-    def loads(self, *fields):
-        """ Decorator: the endpoint needs the given DEFERRED_FIELDS. Apply it
-        below the route decorator.
-        """
-        def decorator(func):
-            self._endpoint_fields[f'{self.name}.{func.__name__}'] = set(fields)
-            return func
-        return decorator
-
     @property
     def queryset(self):
-        """ The active version, without the deferred fields that the
-        current endpoint doesn't need
-        """
-        qs = self.doc_cls.select_version(flask.g.active_version)
-        needed = self._endpoint_fields.get(flask.request.endpoint, ())
-        if skip := [f for f in self.deferred_fields if f not in needed]:
-            qs = qs.exclude(*skip)
-        return qs
+        """ The active version, with the class's default fields """
+        return self.doc_cls.select_version(flask.g.active_version)
 
     def new_document(self, type_: str = None):
         """ A new, unsaved document in the active version. `type_` selects
@@ -317,37 +200,15 @@ class CollectionViews(flask.Blueprint):
                         has_attachments=self.has_attachments)
 
     def _create_endpoints(self):
-        def overview_queryset():
-            data = self.queryset
-            # specs belonging to one component are only listed on request
-            if (self.clsname == 'emissionspec' and
-                    not flask.request.args.get('owned')):
-                data = data(owner=None)
-            fields = self.OVERVIEW_FIELDS.get(self.clsname)
-            if fields:
-                data = data.only(*fields)
-            return data
-
         @self.get('/')
         def overview():
-            # the table loads its rows from `overview_data`, also when it is
-            # embedded in a form's reference picker
-            return flask.render_template(
-                f'overview_{self.clsname}.html', cls=self.doc_cls, data=())
-
-        @self.get('/data')
-        def overview_data():
-            """ All the rows of the `overview` table """
-            context = {}
-            flask.current_app.update_template_context(context)
-            rows = flask.current_app.jinja_env.get_template(
-                'overview_rows.html').make_module(context)
-            html = getattr(rows, self.clsname)(overview_queryset())
-            return flask.jsonify(data=table_rows(html))
+            # the table loads its rows from the collection's `tabledata` endpoint
+            return flask.render_template(f'overview_{self.clsname}.html',
+                                         cls=self.doc_cls)
 
         @self.get('/api/<objid>')
-        @self.loads(*self.deferred_fields)
         def get_json():
+            flask.g.object.reload()
             return flask.Response(flask.g.object.to_json(),
                                   mimetype='application/json')
 
@@ -403,33 +264,38 @@ class CollectionViews(flask.Blueprint):
             in `from_version`
             """
             this = flask.g.active_version
-            try:
-                doc = import_document(self.doc_cls, itemid, from_version,
-                                      this)
-            except InvalidId:
-                flask.abort(404, f"No {self.doc_cls.__name__} with id "
-                                 f"{itemid}")
-            except KeyError as e:
-                flask.abort(404, f"Version {e} does not exist")
-            except VersionControlError as e:
-                missing = describe_refs(map(ObjectId, e.problems),
+            appjobs.reject_read_only(this)
+            job = appjobs.submit_and_wait(
+                'import_item',
+                {'cls': self.doc_cls.__name__, 'version': this,
+                 'from_version': from_version, 'objid': itemid}, this)
+            if job.status == 'succeeded':
+                appjobs.flash_result(job)
+                return flask.redirect(
+                    appjobs.safe_next(job.result.get('redirect'))
+                    or flask.url_for('.overview'))
+            if job.status not in job_models.FINISHED:
+                return appjobs.waiting_page(
+                    job, flask.url_for('.view', objid=itemid))
+            data = job.result or {}
+            if job.status == 'failed' and data.get('problems'):
+                missing = describe_refs(map(ObjectId, data['problems']),
                                         from_version)
                 flask.flash(flask.render_template_string(
                     "{{ message }}{% if names %}:<ul>{% for name in names %}"
                     "<li>{{ name }}</li>{% endfor %}</ul>{% endif %}",
-                    message=str(e),
+                    message=job.error,
                     names=[missing.get(ObjectId(p), (None, p))[1]
-                           for p in e.problems]), 'danger')
+                           for p in data['problems']]), 'danger')
                 return flask.redirect(flask.url_for(
                     '.diff', itemid=itemid, other_version=from_version))
-            flask.flash(f"Imported {getattr(doc, 'name', None) or itemid} "
-                        f"from '{from_version}'", 'success')
-            return flask.redirect(flask.url_for('.view', object=doc))
+            flask.abort(data.get('status', 500) if job.status == 'failed'
+                        else 409, appjobs.failure_text(job))
 
         @self.route('/new', methods=['GET', 'POST'])
         @self.route('/<objid>/edit', methods=['GET', 'POST'])
         def edit():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             req = flask.request
             errors = {}
             owner = None
@@ -482,7 +348,7 @@ class CollectionViews(flask.Blueprint):
 
         @self.route('/<objid>/delete', methods=['GET', 'POST'])
         def delete():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             obj = flask.g.object
             if flask.request.method == 'POST':
                 return appjobs.submit_and_redirect(
@@ -496,7 +362,7 @@ class CollectionViews(flask.Blueprint):
 
         @self.post('/<objid>/clone')
         def clone():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             return appjobs.submit_and_redirect(
                 'clone_document', {
                     'cls': self.doc_cls.__name__,
@@ -505,52 +371,37 @@ class CollectionViews(flask.Blueprint):
                 flask.g.active_version,
                 flask.url_for('.view', object=flask.g.object))
 
-        @self.post('/bulk/delete')
-        def bulk_delete():
-            check_writable(flask.g.active_version)
-            ids = flask.request.json.get('ids', [])
-            for objid in ids:
-                try:
-                    self.queryset.get_or_404(objid).delete()
-                except Exception:
-                    pass
-            return flask.jsonify(deleted=len(ids))
-
-        @self.post('/bulk/clone')
-        @self.loads(*self.deferred_fields)
-        def bulk_clone():
-            check_writable(flask.g.active_version)
-            ids = flask.request.json.get('ids', [])
-            for objid in ids:
-                try:
-                    obj = self.queryset.get_or_404(objid)
-                    copy = obj.clone()
-                    if hasattr(copy, 'name'):
-                        copy.name = f"{obj.name} (copy)"
-                    copy.save()
-                except Exception:
-                    pass
-            return flask.jsonify(cloned=len(ids))
-
         @self.route('/import', methods=['GET', 'POST'])
         def import_():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             if flask.request.method == 'POST':
                 upload = flask.request.files.get('file')
                 if not upload or not upload.filename:
                     flask.flash("Choose a file to import", 'danger')
                     return flask.render_template('import.html'), 400
+                version = flask.g.active_version
+                path = appjobs.save_upload(upload)
                 try:
-                    docs = list(iter_json_documents(upload.stream,
-                                                    upload.filename))
-                except (ValueError, OSError) as e:
-                    flask.flash(f"Can't read {upload.filename}: {e}",
-                                'danger')
+                    job = appjobs.submit_and_wait(
+                        'import_documents',
+                        {'cls': self.doc_cls.__name__, 'version': version,
+                         'path': path, 'filename': upload.filename},
+                        version)
+                except BaseException:
+                    # only if submitting failed: after that the job owns it
+                    appjobs.remove_upload(path)
+                    raise
+                target = flask.url_for('.overview')
+                if job.status == 'succeeded':
+                    appjobs.flash_result(job)
+                    return flask.redirect(target)
+                if job.status not in job_models.FINISHED:
+                    return appjobs.waiting_page(job, target)
+                flask.flash(appjobs.failure_text(job), 'danger')
+                if job.status == 'failed' and (job.result or {}
+                                               ).get('status') == 400:
                     return flask.render_template('import.html'), 400
-                report = import_documents(self.doc_cls, docs,
-                                          flask.g.active_version)
-                flash_import_report(report)
-                return flask.redirect(flask.url_for('.overview'))
+                return flask.redirect(target)
             return flask.render_template('import.html')
 
         if self.has_attachments:
@@ -586,31 +437,40 @@ class CollectionViews(flask.Blueprint):
 
             @self.post('<objid>/attachments/add')
             def add_attachments():
-                check_writable(flask.g.active_version)
-                _file = flask.request.files['fupload']
+                appjobs.reject_read_only(flask.g.active_version)
+                upload = flask.request.files['fupload']
                 description = flask.request.form['description']
-                attachment = InlineAttachment(data=_file.read(),
-                                              filename=_file.filename,
-                                              mimetype=_file.mimetype,
-                                              description=description,
-                                              )
-                attachment.clean()
-                flask.g.object.modify(push__attachments=attachment)
-                return flask.redirect(flask.url_for('.attachments',
-                                                    object=flask.g.object))
+                path = appjobs.save_upload(upload)
+                try:
+                    return appjobs.submit_and_redirect(
+                        'add_attachment',
+                        {'cls': self.doc_cls.__name__,
+                         'version': flask.g.active_version,
+                         'objid': str(flask.g.object.original_id),
+                         'path': path, 'filename': upload.filename,
+                         'mimetype': upload.mimetype,
+                         'description': description},
+                        flask.g.active_version,
+                        flask.url_for('.attachments', object=flask.g.object))
+                except BaseException:
+                    # only if submitting failed: after that the job owns it
+                    appjobs.remove_upload(path)
+                    raise
 
             @self.post('<objid>/attachments/<attachmentid>/delete')
             def delete_attachment(attachmentid):
-                check_writable(flask.g.active_version)
+                appjobs.reject_read_only(flask.g.active_version)
                 obj = flask.g.object
-                attachment = next(a for a in obj.attachments
-                                  if a.id == attachment_id(attachmentid))
-                # a versioned modify, so other versions keep it
-                obj.modify(pull__attachments__id=attachment.id)
-                flask.flash(f"Removed attachment {attachment.filename}",
-                            'success')
-                return flask.redirect(flask.url_for('.attachments',
-                                                    object=obj))
+                # an unknown id is a 404 before any job exists
+                attachment = attachment_id(attachmentid)
+                return appjobs.submit_and_redirect(
+                    'delete_attachment',
+                    {'cls': self.doc_cls.__name__,
+                     'version': flask.g.active_version,
+                     'objid': str(obj.original_id),
+                     'attachment_id': str(attachment)},
+                    flask.g.active_version,
+                    flask.url_for('.attachments', object=obj))
 
 
 
@@ -627,104 +487,29 @@ class CollectionViews(flask.Blueprint):
                     'view_billofmaterials.html',
                     columns=bom_columns(flask.g.active_version))
 
-            @self.get('/<objid>/billofmaterials/rows')
-            def billofmaterials_rows():
-                """ The table rows of `billofmaterials`, which the page loads """
-                try:
-                    result = bom(flask.g.object)
-                except ValueError as e:
-                    return markupsafe.escape(str(e)), 400
-                return flask.render_template('bom_rows.html', bom=result)
-
             @self.post('/<objid>/makespecific/<specid>')
             def make_specific(specid):
                 """ Replace a shared spec with a copy of our own """
-                check_writable(flask.g.active_version)
-                component = flask.g.object
-                spec = next((s for s in component.specs
-                             if str(getattr(s, 'original_id', '')) == specid),
-                            None)
-                if spec is None:
-                    flask.abort(404, "No such spec on this component")
-                if spec.owner is not None:
-                    flask.abort(400, f"{spec.name} already belongs to "
-                                     f"{component.name}")
-                copy = component.make_specific(spec)
-                flask.flash(f"{component.name} now has its own copy of "
-                            f"{spec.name}", 'success')
-                return flask.redirect(flask.url_for('emissionspec.edit',
-                                                    object=copy))
+                appjobs.reject_read_only(flask.g.active_version)
+                try:
+                    job_kinds.shared_spec(flask.g.object, specid)
+                except job_kinds.Reported as e:
+                    flask.abort(e.job_data['status'], str(e))
+                version = flask.g.active_version
+                return appjobs.submit_and_redirect(
+                    'make_specific',
+                    {'version': version,
+                     'objid': str(flask.g.object.original_id),
+                     'specid': specid},
+                    version,
+                    flask.url_for('.view', object=flask.g.object))
 
         @self.get('/<objid>/sourceterms')
         def sourceterms():
+            if issubclass(self.doc_cls, ActivatedMaterial):
+                flask.abort(404, "Activated materials have no source terms "
+                            "of their own")
             return flask.render_template('view_sourceterms.html')
-
-        @self.get('/<objid>/sourceterms/data')
-        def sourceterm_data():
-            """ One page of the `sourceterms` table, for DataTables'
-            server-side processing
-            """
-            args = flask.request.args
-            try:
-                draw = int(args.get('draw', 0))
-                start = max(int(args.get('start', 0)), 0)
-                length = int(args.get('length', 100))
-                column = args.get('order[0][column]')
-                column = None if column is None else int(column)
-            except ValueError:
-                flask.abort(400, "draw, start, length and order must be "
-                                 "integers")
-            length = _MAX_PAGE if length < 0 else min(length, _MAX_PAGE)
-
-            terms = find_sourceterms(flask.g.object, flask.g.get('relativeto'))
-            total = terms.count()
-            nohiteff = args.get('nohiteff') == '1'
-            if nohiteff:
-                terms = terms.filter(me.Q(hiteffs__exists=False) |
-                                     me.Q(hiteffs__size=0))
-            if search := args.get('search[value]', '').strip():
-                terms = terms.filter(
-                    me.Q(assemblyPathStr__icontains=search) |
-                    me.Q(source__name__icontains=search) |
-                    me.Q(location__icontains=search))
-            filtered = terms.count() if search or nohiteff else total
-            if column in _SOURCETERM_SORT:
-                desc = '-' if args.get('order[0][dir]') == 'desc' else ''
-                terms = terms.order_by(desc + _SOURCETERM_SORT[column], 'id')
-            else:
-                terms = terms.order_by('id')
-            html = flask.get_template_attribute(
-                'utils.html', 'print_sourceterm_rows')(
-                    listed_sourceterms(terms.skip(start).limit(length)),
-                    activecomponent=flask.g.object)
-            return flask.jsonify(draw=draw, recordsTotal=total,
-                                 recordsFiltered=filtered,
-                                 data=table_rows(html, oneline=True))
-
-        @self.post('/<objid>/sourceterms/bulk/delete')
-        def sourceterms_bulk_delete():
-            check_writable(flask.g.active_version)
-            ids = flask.request.json.get('ids', [])
-            qs = SourceTerm.select_version(flask.g.active_version)
-            for stid in ids:
-                try:
-                    get_or_404(qs, stid).delete()
-                except Exception:
-                    pass
-            return flask.jsonify(deleted=len(ids))
-
-        @self.post('/<objid>/sourceterms/bulk/clone')
-        def sourceterms_bulk_clone():
-            check_writable(flask.g.active_version)
-            ids = flask.request.json.get('ids', [])
-            qs = SourceTerm.select_version(flask.g.active_version)
-            for stid in ids:
-                try:
-                    copy = get_or_404(qs, stid).clone()
-                    copy.save()
-                except Exception:
-                    pass
-            return flask.jsonify(cloned=len(ids))
 
     def render_picker(self, target: str):
         """ The page to choose what results for the active object are shown
@@ -865,30 +650,12 @@ class CollectionViews(flask.Blueprint):
                             for path, label in result['breadcrumb']],
                 charts=charts)
 
-        @self.get('/<objid>/results_table')
-        def results_table():
-            """ The contributions table for the `filters` in BudgetFilter
-            JSON format
-            """
-            if self._needs_relativeto():
-                return self._relativeto_error()
-            try:
-                filters = BudgetFilter.from_json(
-                    flask.request.args.get('filters'))
-                result = table(flask.g.object, filters,
-                               relativeto=flask.g.get('relativeto'))
-            except ValueError as e:
-                return markupsafe.escape(str(e)), 400
-            return flask.render_template(
-                'results_table.html', table=result, unit_str=unit_str,
-                filtered=bool(filters.entries or filters.root))
-
         @self.get('/<objid>/results')
         def results():
             if self._needs_relativeto():
                 return self.render_picker('results')
-            # only the headings; the rows come from results_table, which
-            # the page requests after it is drawn
+            # only the headings; the rows come from the contributions table
+            # endpoint, which the page requests after it is drawn
             return flask.render_template(
                 'results.html', groupby=GROUPBY,
                 scalars=available_scalars(flask.g.active_version),
@@ -900,85 +667,55 @@ class CollectionViews(flask.Blueprint):
         """ Import, rename and delete the spectra of a HitEfficiency. Each
         redirects to the edit page with a flashed result
         """
-        errors = (KeyError, ValueError, me.ValidationError, PintError)
-
         @self.get('/<objid>/spectra.json')
-        @self.loads('spectra')
         def spectra_json():
+            flask.g.object.reload()
             return flask.jsonify({
                 name: histogram_json(hist)
                 for name, hist in flask.g.object.spectra.items()
                 if hist is not None})
 
-        def done(message=None, error=None):
-            if error is not None:
-                message = error.args[0] if error.args else str(error)
-                if isinstance(error, me.ValidationError) and error.errors:
-                    # the message alone doesn't say what was wrong
-                    message = '; '.join(
-                        f"{name}: {text}" if name != 'settings' else text
-                        for name, text in validation_fields(error).items())
-                flask.flash(str(message), 'danger')
-            else:
-                flask.flash(message, 'success')
-            return flask.redirect(flask.url_for('.edit', object=flask.g.object,
-                                                _anchor='spectra'))
+        def edit_target():
+            return flask.url_for('.edit', object=flask.g.object,
+                                 _anchor='spectra')
+
+        def submit_spectrum(kind, **params):
+            version = flask.g.active_version
+            return appjobs.submit_and_redirect(
+                kind, {'version': version,
+                       'objid': str(flask.g.object.original_id), **params},
+                version, edit_target())
 
         @self.post('/<objid>/spectra/import')
-        @self.loads('spectra')
         def import_spectrum():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             form = flask.request.form
             upload = flask.request.files.get('file')
-            name = form.get('name', '').strip()
             if not upload or not upload.filename:
-                return done(error=ValueError("Choose a file to import"))
-            name = name or upload.filename.rsplit('.', 1)[0]
+                flask.flash("Choose a file to import", 'danger')
+                return flask.redirect(edit_target())
+            path = appjobs.save_upload(upload)
             try:
-                hist = parse_spectrum(upload.read(), upload.filename,
-                                      form.get('units') or None,
-                                      form.get('binsunit') or None)
-                flask.g.object.add_spectrum(name, hist,
-                                            overwrite='overwrite' in form)
-            except errors as e:
-                return done(error=e)
-            return done(f"Imported spectrum '{name}'")
+                return submit_spectrum(
+                    'import_spectrum', path=path, filename=upload.filename,
+                    name=form.get('name', ''), units=form.get('units', ''),
+                    binsunit=form.get('binsunit', ''),
+                    overwrite='overwrite' in form)
+            except BaseException:
+                # only if submitting failed: after that the job owns it
+                appjobs.remove_upload(path)
+                raise
 
         @self.post('/<objid>/spectra/rename')
-        @self.loads('spectra')
         def rename_spectrum():
-            check_writable(flask.g.active_version)
+            appjobs.reject_read_only(flask.g.active_version)
             form = flask.request.form
-            try:
-                flask.g.object.rename_spectrum(form.get('name', ''),
-                                               form.get('newname', ''))
-            except errors as e:
-                return done(error=e)
-            return done(f"Renamed spectrum '{form['name']}' to "
-                        f"'{form['newname'].strip()}'")
+            return submit_spectrum('rename_spectrum',
+                                   name=form.get('name', ''),
+                                   newname=form.get('newname', ''))
 
         @self.post('/<objid>/spectra/delete')
-        @self.loads('spectra')
         def delete_spectrum():
-            check_writable(flask.g.active_version)
-            name = flask.request.form.get('name', '')
-            try:
-                flask.g.object.remove_spectrum(name)
-            except errors as e:
-                return done(error=e)
-            return done(f"Deleted spectrum '{name}'")
-
-
-def parse_spectrum(data: bytes, filename: str = '', units=None,
-                   binsunit=None) -> Histogram:
-    """ Read a Histogram from histogram JSON or CSV/TXT columns. `units` and
-    `binsunit` are defaults for JSON and required units for columns
-    """
-    text = data.decode('utf-8-sig')
-    if filename.lower().endswith('.json') or text.lstrip().startswith('{'):
-        try:
-            d = json.loads(text)
-        except json.JSONDecodeError as e:
-            raise ValueError(f"Not valid JSON: {e}")
-        return Histogram.from_dict(d, units, binsunit)
-    return Histogram.from_columns(text, units, binsunit)
+            appjobs.reject_read_only(flask.g.active_version)
+            return submit_spectrum(
+                'delete_spectrum', name=flask.request.form.get('name', ''))

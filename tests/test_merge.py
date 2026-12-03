@@ -16,7 +16,7 @@ from bgexplorer.versioning.locks import acquire_lock
 from bgexplorer.versioning.record import VersionRecord, get_record
 from bgexplorer.versioning.history import VersionEvent, EventAction
 from bgexplorer.models.signals import rebuild_sourceterms
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 from tests.test_app_components import AppTestCase
 
 
@@ -60,8 +60,7 @@ class TestMerge(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         vc.create_version('main')
         self.e1 = EmissionSpec(name='e1', sources=[
             EmissionSource(name='K40', rate='1 mBq/kg')]).save()
@@ -285,7 +284,7 @@ class TestMerge(unittest.TestCase):
 class TestMergePages(AppTestCase):
     def setUp(self):
         super().setUp()
-        VersionEvent.drop_collection()
+        reset_collections(VersionEvent)
         vc.create_version('main')
         Component(name='c1').save()
         vc.create_version('b', 'main')

@@ -9,7 +9,7 @@ from bgexplorer.models.fields import *
 from bgexplorer.models.common import units, DimensionalityError
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.histogram import Histogram
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 class TestDoc(Document):
     __test__ = False  # not a test case, don't let pytest collect it
@@ -33,7 +33,7 @@ class TestFields(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        TestDoc.drop_collection()
+        reset_collections(TestDoc)
         self.test = TestDoc()
 
     def tearDown(self):

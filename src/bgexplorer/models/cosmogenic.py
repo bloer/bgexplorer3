@@ -5,7 +5,7 @@ from mongoengine import (EmbeddedDocument, StringField, EmbeddedDocumentField,
 
 from .common import PublicationInfo, validate_unique_ids, units
 from ..versioning.verdoc import VersionedDocument, VersionedReferenceField
-from .fields import UncertainQuantityField, AttachmentsField, QuantityField
+from .fields import UncertainQuantityField, HasAttachments, QuantityField
 from .emissionspec import (EmissionSpec, EmissionSource, Multiplier,
                            SourceCategory)
 from .isotope import (get_halflife, get_tau, compare_source_names,
@@ -50,18 +50,16 @@ class CosmogenicIsotope(EmbeddedDocument):
         return f"CosmogenicIsotope({self.isotope}, {self.activationrate})"
 
 
-class ActivatedMaterial(VersionedDocument):
+class ActivatedMaterial(HasAttachments, VersionedDocument):
     """ The cosmogenic isotopes produced in a material and their sea level
     activation rates
     """
-    VERSION_BULKY_FIELDS = ('attachments.data',)
     name = StringField(required=True)
     material = StringField()
     description = StringField()
     comment = StringField()
     isotopes = EmbeddedDocumentListField(CosmogenicIsotope)
     publication = EmbeddedDocumentField(PublicationInfo)
-    attachments = AttachmentsField()
 
     def __str__(self):
         return f"ActivatedMaterial({self.name}, { {iso.isotope: str(iso.activationrate) for iso in self.isotopes} })"

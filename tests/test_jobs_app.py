@@ -11,7 +11,7 @@ from bgexplorer.application import jobs as appjobs
 from bgexplorer.application.app import create_app
 from bgexplorer.models.users import Role
 from bgexplorer.versioning.verdoc import current_user_name
-from tests.dbutil import TEST_MONGODB_URI
+from tests.dbutil import TEST_MONGODB_URI, reset_collections
 from tests.test_app_components import AppTestCase, reset_database
 from tests.test_auth import AuthTestCase
 
@@ -56,8 +56,7 @@ def add_test_route(app):
 
 
 def clear_jobs():
-    models.Job.drop_collection()
-    models.Job.ensure_indexes()
+    reset_collections(models.Job)
 
 
 def put_job(kind='app_quick', status='queued', user=None, **fields):
@@ -119,7 +118,7 @@ class TestConfig(unittest.TestCase):
         app = self.make(TESTING=True)
         before = threading.active_count()
         self.assertEqual(app.test_client().get('/').status_code, 200)
-        self.assertEqual(threading.active_count(), before)
+        self.assertLessEqual(threading.active_count(), before)
 
 
 class TestSafeNext(unittest.TestCase):

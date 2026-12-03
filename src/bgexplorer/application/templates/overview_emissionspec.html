@@ -1,6 +1,5 @@
 {%- import "datatable.html" as datatable -%}
-{%- set embedded = request.args.embedded | default(false) -%}
-{%- if not embedded -%}
+{%- import "overview_heads.html" as heads with context -%}
 {% extends "versionbase.html" %}
 
 {% block pagestyle %}
@@ -36,9 +35,7 @@
     {%- endif %}
 </div>
 {% endblock %}
-{%- endif -%}
 
 {% block pagecontent %}
-{% set headers = ['Name', 'Sample'] + all_source_names() + ['Measurement', 'Reference', 'Modified'] %}
-{{ datatable.overview(headers) }}
+{{ datatable.overview('emission', heads.emission()) }}
 {% endblock %}

@@ -12,6 +12,7 @@
 <script src="{{ url_for('static', filename='datatables.min.js') }}"></script>
 <script src="{{ url_for('static', filename='datatables.scroller.min.js') }}"></script>
 <script src="{{ url_for('static', filename='datatables.select.min.js') }}"></script>
+<script src="{{ url_for('static', filename='bgtables.js') }}"></script>
 <!-- set good defaults for datatables -->
 <script>
     if (typeof DataTable !== 'undefined') {
@@ -23,114 +24,114 @@
         DataTable.defaults.order = [];
         DataTable.defaults.dom = 'iftr';
     }
-    // options of a table with `data-ajax-url` (rows as json from there, see
-    // `table_rows`): a checkbox column that Select uses to select rows, then
-    // for each heading the [html, sort value] cell of the row's `c`. Also used
-    // by the reference picker of the edit forms
-    function ajaxTableOptions(table) {
-        var columns = [{data: null, defaultContent: '', className: 'select-checkbox', orderable: false, searchable: false}];
-        for (var i = 1; i < table.tHead.rows[0].cells.length; i++) {
-            columns.push({data: {_: 'c.' + (i - 1) + '.0', sort: 'c.' + (i - 1) + '.1', type: 'c.' + (i - 1) + '.1'}});
-        }
-        return {
-            ajax: {url: table.dataset.ajaxUrl},
-            serverSide: table.dataset.serverSide === '1',
-            processing: true, columns: columns,
-            scroller: true, deferRender: true, scrollCollapse: false, paging: true,
-            scrollY: 'calc(100vh - 245px)',
-            select: {style: 'multi', selector: 'td:first-child', info: false}
-        };
-    }
 </script>
 {%- if initialize %}
 <script>
-    // a table with `data-ajax-url` gets its rows as json from there and draws
-    // only those in view (Scroller). With `data-server-side`, the server also
-    // pages, sorts and searches them. Rows are selected with Select;
-    // `_selected` holds their ids and `_rowTexts` their cell text (for the
-    // CSV export) however far the table is scrolled
-    var _table = null;
-    var _selected = new Set();
-    var _rowTexts = new Map();
-    var _bar = document.getElementById('bulk-bar');
-    function _updateBar() {
-        if (!_bar) return;
-        _bar.style.visibility = _selected.size ? 'visible' : 'hidden';
-        document.getElementById('bulk-count').textContent = _selected.size + ' selected';
-    }
-    function _cellText(html) {
-        var div = document.createElement('div');
-        div.innerHTML = html;
-        return div.textContent.trim();
-    }
+    // a table with `data-ajax-url` gets its rows as typed json from a table
+    // endpoint (bgtables.dataTable), its columns from its headings; with
+    // `data-server-side` the endpoint also pages, sorts and searches them.
+    // Rows are selected with Select; bgtables.state holds the ids of the
+    // selected rows and their cell text (for the CSV export) however far the
+    // table is scrolled. Other tables are plain DataTables.
     if (typeof DataTable !== 'undefined') {
         document.querySelectorAll("table.datatable").forEach(function(table) {
-            if (!table.dataset.ajaxUrl) {
+            if (table.dataset.ajaxUrl) {
+                bgtables.dataTable(table, table.dataset.ajaxUrl, table.dataset.serverSide === '1');
+            } else {
                 new DataTable(table, {columnDefs: [{targets: 0, orderable: false, searchable: false}]});
-                return;
             }
-            var fail = function(message) {
-                var alert = document.createElement('div');
-                alert.className = 'alert alert-danger';
-                alert.textContent = 'Could not load the table: ' + message;
-                table.before(alert);
-            };
-            var nohiteff = document.getElementById('filter-nohiteff');
-            var options = ajaxTableOptions(table);
-            options.ajax.data = function(d) { if (nohiteff && nohiteff.checked) d.nohiteff = 1; };
-            options.ajax.error = function(xhr, status, error) { fail(xhr.status + ' ' + (error || status)); };
-            var dt = _table = new DataTable(table, options);
-            if (nohiteff) nohiteff.addEventListener('change', function() { dt.ajax.reload(); });
-            // Select only restores the selection of rows still drawn
-            dt.on('draw', function() {
-                document.querySelectorAll('.select-all').forEach(function(cb) { cb.checked = false; });
-                dt.rows().every(function() { if (_selected.has(this.id())) this.select(); });
-            });
-            dt.on('select', function(e, api, type, indexes) {
-                if (type !== 'row') return;
-                api.rows(indexes).every(function() {
-                    var id = this.id();
-                    _selected.add(id);
-                    _rowTexts.set(id, this.data().c.map(function(cell) { return _cellText(cell[0]); }));
-                });
-                _updateBar();
-            });
-            dt.on('deselect', function(e, api, type, indexes) {
-                if (type !== 'row') return;
-                api.rows(indexes).ids().each(function(id) { _selected.delete(id); _rowTexts.delete(id); });
-                _updateBar();
-            });
         });
     }
+    var _bar = document.getElementById('bulk-bar');
     if (_bar) {
-        var _csrf = "{{ csrf_token() }}";
-        var _base = window.location.pathname.replace(/\/$/, '');
+        // the bar posts to the document API of its collection (which needs
+        // no CSRF token) and reloads the page, or goes on to the status page
+        // of a job that is still running
+        var _bulkButtons = ['bulk-clone', 'bulk-delete', 'bulk-delete-confirm']
+            .map(function(id) { return document.getElementById(id); });
+        var _bulkBusy = false;
+        async function _bulk(action) {
+            // one request at a time: a second click would clone or delete twice
+            if (_bulkBusy) return;
+            _bulkBusy = true;
+            _bulkButtons.forEach(function(b) { b.disabled = true; });
+            var leaving = false;    // the page is about to be replaced: keep the buttons off
+            try {
+                var response = await fetch(_bar.dataset.bulkApi + '/bulk/' + action, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ids: [...bgtables.state.selected]})
+                });
+                var reply = await response.json().catch(function() { return {}; });
+                if (response.status === 202 && reply.id) {
+                    // still running: the status page goes on to this page when it is done
+                    leaving = true;
+                    location.href = _bar.dataset.jobsStatus.replace('JOBID', encodeURIComponent(reply.id))
+                        + '?next=' + encodeURIComponent(location.pathname + location.search);
+                    return;
+                }
+                if (!response.ok) {
+                    alert((reply.error && reply.error.message) || 'The request failed (' + response.status + ')');
+                } else {
+                    if (reply.failed) {
+                        alert(reply.failed + ' failed:\n' + reply.results.filter(function(r) { return !r.ok; })
+                            .map(function(r) { return r.id + ': ' + r.error; }).join('\n'));
+                    }
+                    if (reply.succeeded) {
+                        // shown once the page has reloaded, as the status page does for a job
+                        sessionStorage.setItem('bulk-flash', (action === 'clone' ? 'Cloned ' : 'Deleted ')
+                            + reply.succeeded + (reply.succeeded === 1 ? ' item' : ' items'));
+                    }
+                }
+                leaving = true;
+                location.reload();
+            } catch (e) {
+                alert('The request failed: ' + e.message);
+            } finally {
+                _bulkBusy = leaving;
+                _bulkButtons.forEach(function(b) { b.disabled = leaving; });
+            }
+        }
+        var _flash = sessionStorage.getItem('bulk-flash');
+        if (_flash) {
+            sessionStorage.removeItem('bulk-flash');
+            var _note = document.createElement('div');
+            _note.className = 'alert alert-success alert-dismissible';
+            _note.setAttribute('role', 'alert');
+            _note.textContent = _flash;
+            var _close = document.createElement('button');
+            _close.type = 'button';
+            _close.className = 'btn-close';
+            _close.setAttribute('data-bs-dismiss', 'alert');
+            _note.appendChild(_close);
+            _bar.before(_note);
+        }
         document.addEventListener('change', function(e) {
-            if (e.target.classList.contains('select-all') && _table) {
+            if (e.target.classList.contains('select-all') && bgtables.state.table) {
                 var checked = e.target.checked;
                 document.querySelectorAll('.select-all').forEach(function(cb) { cb.checked = checked; });
-                var rows = _table.rows({search: 'applied'});
+                var rows = bgtables.state.table.rows({search: 'applied'});
                 checked ? rows.select() : rows.deselect();
+            }
+            // objects with class datatable-reload trigger refresh (needed to change form inputs
+            else if(e.target.classList.contains('datatable-reload') && bgtables.state.table){
+                bgtables.state.table.ajax.reload();
             }
         });
         var _deleteModal = new bootstrap.Modal(document.getElementById('bulk-delete-modal'));
         document.getElementById('bulk-delete').addEventListener('click', function() {
-            document.getElementById('bulk-delete-count').textContent = _selected.size;
+            document.getElementById('bulk-delete-count').textContent = bgtables.state.selected.size;
             _deleteModal.show();
         });
         document.getElementById('bulk-delete-confirm').addEventListener('click', async function() {
             _deleteModal.hide();
-            await fetch(_base + '/bulk/delete', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': _csrf}, body: JSON.stringify({ids: [..._selected]})});
-            location.reload();
+            await _bulk('delete');
         });
-        document.getElementById('bulk-clone').addEventListener('click', async function() {
-            await fetch(_base + '/bulk/clone', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRFToken': _csrf}, body: JSON.stringify({ids: [..._selected]})});
-            location.reload();
-        });
+        document.getElementById('bulk-clone').addEventListener('click', function() { return _bulk('clone'); });
         document.getElementById('bulk-export').addEventListener('click', function() {
             var quote = function(text) { return '"' + text.replace(/"/g, '""') + '"'; };
-            var headers = Array.from(_table.columns().header()).slice(1).map(function(th) { return quote(th.textContent.trim()); }).join(',');
-            var rows = Array.from(_selected).map(function(id) { return _rowTexts.get(id).map(quote).join(','); });
+            var headers = bgtables.state.table.columns().header().toArray().slice(1).map(function(th) { return quote(th.textContent.trim()); }).join(',');
+            var rows = Array.from(bgtables.state.selected).map(function(id) { return bgtables.state.rowTexts.get(id).map(quote).join(','); });
             var a = document.createElement('a');
             a.href = URL.createObjectURL(new Blob([[headers].concat(rows).join('\n')], {type: 'text/csv'}));
             a.download = 'export.csv';
@@ -141,11 +142,16 @@
 {% endif -%}
 {% endmacro %}
 
-{#- with `ajax_url`, the rows are the json at that url (see `table_rows`).
-    `unsortable` are the indexes of the headings that can't be sorted -#}
-{% macro render(headings, tableid="dtable", bulk=false, ajax_url=none, server_side=false, unsortable=()) %}
-{#- the bulk actions don't belong in a reference picker, which is in a form -#}
-{%- if bulk and not request.args.get('embedded') %}
+{#- `heads` is the markup of the `<th>` elements (data-field, data-render, ...).
+    With `ajax_url`, the rows are the typed json of that table endpoint and
+    the columns are built from `heads`; `data_format` ('latex') is the format
+    it is asked for. Otherwise the rows are `caller()`.
+    `bulk` adds the selection column and bar: true for the collection of the
+    page's blueprint, or the name of the collection of the documents in the
+    table, whose API the bar posts to -#}
+{% macro render(heads, tableid="dtable", bulk=false, ajax_url=none, server_side=false, data_format=none) %}
+{%- if bulk %}
+{%- set collection = bulk if bulk is string else none %}
 <div class="modal fade" id="bulk-delete-modal" tabindex="-1">
     <div class="modal-dialog">
         <div class="modal-content">
@@ -163,7 +169,9 @@
         </div>
     </div>
 </div>
-<div id="bulk-bar" class="mb-2" style="visibility: hidden">
+<div id="bulk-bar" class="mb-2" style="visibility: hidden"
+     data-bulk-api="{{ document_api_url(collection) }}"
+     data-jobs-status="{{ url_for('jobs.status', job_id='JOBID') }}">
     <button id="bulk-clone" class="btn btn-secondary btn-sm">Clone selected</button>
     <button id="bulk-delete" class="btn btn-danger btn-sm">Delete selected</button>
     <button id="bulk-export" class="btn btn-outline-secondary btn-sm">Export CSV</button>
@@ -171,13 +179,12 @@
 </div>
 {%- endif %}
 <table id="{{ tableid }}" class="table table-hover table-bordered table-sm  nowrap datatable" width="100%"
-    {%- if ajax_url %} data-ajax-url="{{ ajax_url }}"{% if server_side %} data-server-side="1"{% endif %}{% endif %}>
+    {%- if ajax_url %} data-ajax-url="{{ ajax_url }}"{% if server_side %} data-server-side="1"{% endif %}{% endif %}
+    {%- if data_format %} data-format="{{ data_format }}"{% endif %}>
     <thead class="table-light">
         <tr>
             {%- if bulk %}<th style="width:1px"><input type="checkbox" class="select-all"></th>{% endif %}
-            {%- for col in headings %}
-            <th{% if loop.index0 in unsortable %} data-orderable="false"{% endif %}>{{ col }}</th>
-            {%- endfor %}
+            {{ heads }}
         </tr>
     </thead>
     <tbody>
@@ -186,8 +193,7 @@
 </table>
 {% endmacro %}
 
-{#- an overview table, with its rows fetched from `overview_data`, also in a
-    reference picker (`embedded`) -#}
-{% macro overview(headings) %}
-{%- call render(headings, bulk=true, ajax_url=url_for('.overview_data', **request.args)) %}{% endcall %}
+{#- an overview table; its rows come from the collection's `tabledata` endpoint -#}
+{% macro overview(collection, heads) %}
+{%- call render(heads, bulk=true, ajax_url=collection_table_url(collection, owned=request.args.get('owned'))) %}{% endcall %}
 {% endmacro %}

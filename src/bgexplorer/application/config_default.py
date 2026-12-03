@@ -6,6 +6,11 @@ MONGODB_URI = "mongodb://127.0.0.1:27017/bgexplorer3_testing"
 # user. If it isn't set, e.g. with the FLASK_SECRET_KEY environment variable,
 # a key is generated once and stored in the database.
 SECRET_KEY = None
+# At start, indexes that no model declares are dropped from the collections
+# bgexplorer owns, so that they don't slow writes. Set False to keep them, e.g.
+# if you added your own. This only changes what happens at start: the
+# maintenance page and `bgexplorer-schema upgrade` still offer to drop them.
+SCHEMA_DROP_STALE_INDEXES = True
 # static files are cached for a year; their urls change when the file does
 SEND_FILE_MAX_AGE_DEFAULT = 31536000
 SESSION_COOKIE_HTTPONLY = True

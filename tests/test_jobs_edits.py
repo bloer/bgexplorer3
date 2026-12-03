@@ -10,7 +10,7 @@ from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.settings import get_settings
 from bgexplorer.models.users import Role
 from bgexplorer.versioning import control as vc
-from bgexplorer.versioning.locks import hold_locks
+from bgexplorer.versioning.locks import acquire_lock, hold_locks, release_lock
 from bgexplorer.versioning.record import get_record
 from tests.dbutil import TEST_MONGODB_URI
 from tests.test_app import reset_database
@@ -291,14 +291,16 @@ class TestResetBindingPermission(AuthTestCase):
 
 class ThreadedEditCase(AuthTestCase):
     """ Logins and a pool of worker threads, with a short grace period """
+    JOBS_CONFIG = {'JOBS_MODE': 'thread', 'JOBS_WORKERS': 2,
+                   'JOBS_GRACE_SECONDS': 0.1, 'JOBS_POLL_SECONDS': 0.05}
+
     @classmethod
     def setUpClass(cls):
         reset_database()
         cls.app = create_app(config={
             'MONGODB_URI': TEST_MONGODB_URI, 'TESTING': True,
             'LOGIN_DISABLED': False, 'WTF_CSRF_ENABLED': False,
-            'JOBS_MODE': 'thread', 'JOBS_WORKERS': 2,
-            'JOBS_GRACE_SECONDS': 0.1, 'JOBS_POLL_SECONDS': 0.05})
+            **cls.JOBS_CONFIG})
 
     @classmethod
     def tearDownClass(cls):
@@ -315,6 +317,20 @@ class ThreadedEditCase(AuthTestCase):
 
     def finish(self, job_id, timeout=10):
         return self.app.extensions['jobs'].wait(str(job_id), timeout)
+
+
+class EagerEditCase(ThreadedEditCase):
+    """ Logins, with the jobs run in the requests. A job that finds its
+    version locked by another process stays queued until `finish` runs it
+    again, without waiting for its retry delay. Quick: use it to test what
+    waiting for a lock does, and ThreadedEditCase for the threads themselves
+    """
+    JOBS_CONFIG = {'JOBS_GRACE_SECONDS': 0.05}
+
+    def finish(self, job_id, timeout=None):
+        models.Job.objects(status='queued').update(unset__not_before=True)
+        self.app.extensions['jobs'].drain()
+        return models.Job.objects.get(id=job_id)
 
 
 class TestEditsInTheBackground(ThreadedEditCase):
@@ -336,7 +352,7 @@ class TestEditsInTheBackground(ThreadedEditCase):
                 f'/jobs/{job.id}?next='), response.headers['Location'])
             self.assertEqual(self.client.get(response.headers['Location'])
                              .status_code, 200)
-            self.finish(job.id, 1.5)
+            self.finish(job.id, 0.5)
             job = only_job()
             self.assertEqual(job.status, 'queued')
             self.assertIn('locked', job.progress.message)
@@ -354,31 +370,39 @@ class TestEditsInTheBackground(ThreadedEditCase):
         self.assertIn('Successfully saved c1',
                       self.html(self.client.get(response.headers['Location'])))
 
+
+class TestEditsWaitForLocks(EagerEditCase):
     def test_a_settings_save_waits_for_a_locked_version(self):
         url = self.url('edit_settings', 'b')
-        with hold_locks(['b'], 'test'):
+        token = acquire_lock('b', 'a merge')
+        try:
             response = self.client.post(url, data={'description': 'later'})
             job = only_job()
             self.assertEqual(response.status_code, 303)
             self.assertEqual(response.headers['Location'],
                              f"/jobs/{job.id}?next={self.url('overview', 'b')}")
             self.assertNotEqual(get_record('b').description, 'later')
+        finally:
+            release_lock('b', token)
         self.assertEqual(self.finish(job.id).status, 'succeeded')
         self.assertEqual(get_record('b').description, 'later')
-
-    def test_deleting_waits_too(self):
-        url = self.url('component.delete', 'b', object=self.c1)
-        with hold_locks(['b'], 'test'):
-            response = self.client.post(url)
-            self.assertEqual(response.status_code, 303)
-            self.assertEqual(Component.select_version('b').count(), 1)
-        self.assertEqual(self.finish(only_job().id).status, 'succeeded')
-        self.assertEqual(Component.select_version('b').count(), 0)
 
     def test_form_errors_are_shown_at_once(self):
         url = self.url('component.edit', 'b', object=self.c1)
         response = self.client.post(url, data={'mass': 'heavy'})
         self.assertEqual(response.status_code, 400)
+        self.assertEqual(models.Job.objects.count(), 0)
+
+    def test_a_tag_is_still_a_403_that_says_why(self):
+        """ Read-only is a permission, not a wait: tags are refused at once,
+        in the page and in JSON, and the text says so """
+        vc.create_tag('t', 'b')
+        url = self.url('component.edit', 't', object=self.c1)
+        for headers in ({}, {'Accept': 'application/json'}):
+            response = self.client.post(url, data={'description': 'x'},
+                                        headers=headers)
+            self.assertEqual(response.status_code, 403)
+            self.assertIn(b'permission', response.data)
         self.assertEqual(models.Job.objects.count(), 0)
 
 

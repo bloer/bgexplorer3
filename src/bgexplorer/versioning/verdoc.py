@@ -360,9 +360,6 @@ class VersionedDocument(Document):
     # Whether the documents are computed from those of other classes, so that
     # comparing, merging and exporting versions leave them out
     VERSION_DERIVED = False
-    # Fields (dotted paths) that are too large to load when comparing or
-    # merging versions
-    VERSION_BULKY_FIELDS = ()
     # Fields that name a document when listing the differences between
     # versions, see `item_label`
     VERSION_LABEL_FIELDS = ('name',)
@@ -582,6 +579,14 @@ def strip_identity(son: dict) -> dict:
     for key in IDENTITY_FIELDS:
         son.pop(key, None)
     return son
+
+
+def derived_fields(cls) -> tuple:
+    """ Names of the fields of `cls` marked `derived=True`: recomputed on
+    save, so dropped on import and hidden from views and forms
+    """
+    return tuple(name for name, field in cls._fields.items()
+                 if getattr(field, 'derived', False))
 
 
 def renew_embedded_ids(son) -> None:

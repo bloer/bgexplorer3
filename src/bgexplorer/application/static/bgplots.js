@@ -909,10 +909,10 @@ const bgplots = (function(){
         return controller;
     }
 
-    /* Keep the contributions table in `div` filtered like `dash`, by
-     * replacing it with the HTML from `url` for each change, including the
-     * first, as the page has only its headings. It shows a spinner until the
-     * rows arrive
+    /* Keep the contributions table in `div` filtered like `dash`: request its
+     * rows from the table data endpoint `url` for each change, including the
+     * first, as the page has only its headings. `div` has the class "loading"
+     * until the rows arrive
      */
     function filteredTable(div, url, dash){
         if(typeof div === 'string')
@@ -924,25 +924,16 @@ const bgplots = (function(){
             shown = json;
             const mine = ++request;
             div.classList.add('loading');
-            const sep = url.includes('?') ? '&' : '?';
-            fetch(url + sep + new URLSearchParams({filters: json}))
-                .then(response => response.text().then(text => {
-                    if(!response.ok)
-                        throw new Error(text || response.statusText);
-                    return text;
-                }))
-                .then(html => {
-                    if(mine !== request)
-                        return;
-                    div.innerHTML = html;
-                    if(window.MathJax && MathJax.typesetPromise)
-                        MathJax.typesetPromise([div]).catch(() => {});
+            bgtables.fetchJson(url, {filters: json, format: 'latex'})
+                .then(data => {
+                    if(mine === request)
+                        bgtables.showContributions(div, data);
                 })
                 .catch(error => {
                     if(mine !== request)
                         return;
                     shown = null;
-                    div.replaceChildren(el('p', {'class': 'text-danger', text: error.message}));
+                    bgtables.contributionsError(div, error.message);
                 })
                 .finally(() => {
                     if(mine === request)

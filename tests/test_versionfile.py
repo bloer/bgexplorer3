@@ -29,7 +29,7 @@ from bgexplorer.models.sourceterm import SourceTerm
 from bgexplorer.models.settings import VersionSettings, get_settings
 from bgexplorer.versioning.record import VersionRecord, get_record
 from bgexplorer.versioning.history import VersionEvent, EventAction
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 from tests.test_app_components import AppTestCase
 
 
@@ -114,8 +114,7 @@ class TestVersionFile(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         make_model()
 
     def test_file_contents(self):
@@ -163,12 +162,12 @@ class TestVersionFile(unittest.TestCase):
         self.assertEqual(sourceterm_signature('copy'),
                          sourceterm_signature('src'))
         # the documents work as usual
-        c1 = Component.select_version('copy').get(name='c1')
+        c1 = Component.select_version('copy').all_fields().get(name='c1')
         self.assertEqual([s.name for s in c1.specs],
                          ['assay', 'Cu activation'])
         self.assertEqual(c1.attachments[0].data, b'\x00binary\xff')
-        he = HitEfficiency.select_version('copy').get()
-        src_he = HitEfficiency.select_version('src').get()
+        he = HitEfficiency.select_version('copy').all_fields().get()
+        src_he = HitEfficiency.select_version('src').all_fields().get()
         self.assertEqual(str(he.spectra['s1'].integrate()),
                          str(src_he.spectra['s1'].integrate()))
         c1.mass = '5 kg'

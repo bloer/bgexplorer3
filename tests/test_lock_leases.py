@@ -16,7 +16,7 @@ from bgexplorer.versioning.locks import acquire_lock, release_lock, refresh_lock
 from bgexplorer.versioning.record import VersionRecord, get_record
 from bgexplorer.versioning.verdoc import VersionLockedError, LockLostError
 from bgexplorer.versioning.verdoc import versioned_classes
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 SECOND = datetime.timedelta(seconds=1)
 
@@ -37,8 +37,7 @@ class LockTestCase(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        for cls in [VersionRecord, VersionEvent] + versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionEvent, *versioned_classes())
         vc.create_version('b')
         Component(name='c1', mass='1 kg', version_tag='b').save()
         vc.create_version('b2', 'b')

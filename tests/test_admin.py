@@ -1,17 +1,20 @@
 """ The site admin pages and the maintenance functions behind them """
 import datetime
 import io
+from unittest import mock
 from bson import ObjectId
 from bgexplorer.models.component import Component, Assembly, Placement
 from bgexplorer.models.emissionspec import EmissionSpec, EmissionSource
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.settings import ApplicationSettings
+from bgexplorer.models import schema
 from bgexplorer.versioning.locks import acquire_lock
 from bgexplorer.versioning.record import now, VersionRecord
 from bgexplorer.models.sourceterm import SourceTerm, _cached
 from bgexplorer.versioning import control as vc
 from bgexplorer.versioning import maintenance
 from tests import results
+from tests.dbutil import reset_collections
 from tests.test_app_components import AppTestCase
 
 PNG = b'\x89PNG\r\n\x1a\n' + b'\0' * 16
@@ -20,7 +23,7 @@ PNG = b'\x89PNG\r\n\x1a\n' + b'\0' * 16
 class TestAdmin(AppTestCase):
     def setUp(self):
         super().setUp()
-        ApplicationSettings.drop_collection()
+        reset_collections(ApplicationSettings)
         vc.create_version('main')
         HitEfficiency(source='Th232', location='c1',
                       scalars=dict(v1='0.1 +- 0.01 dru/mBq')).save()
@@ -214,8 +217,46 @@ class TestAdmin(AppTestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertIn('/explore/admin/', self.html(response))
-        data = self.client.get(self.url('component.overview_data', version='admin'))
-        self.assertIn('>c1</a>', data.get_data(as_text=True))
+        data = self.client.get('/api/v1/versions/admin/component/tabledata',
+                               query_string={'fields': 'name'})
+        self.assertIn('c1', [row['cells']['name']['text']
+                             for row in data.get_json()['data']])
         self.assertEqual(self.client.get('/admin/').status_code, 200)
         self.assertIn('Site administration',
                       self.html(self.client.get('/admin/')))
+
+
+class TestAdminSchema(AppTestCase):
+    def maintenance(self):
+        return self.html(self.client.get(self.url('admin.maintenance_page')))
+
+    def test_stale_index_is_listed_and_can_be_dropped(self):
+        collection = SourceTerm._get_collection()
+        collection.create_index('placement_ids')
+        page = self.maintenance()
+        self.assertIn('id="syncschema"', page)
+        self.assertIn('Would drop index source_term.placement_ids_1', page)
+        response = self.client.post(self.url('admin.sync_schema'),
+                                    follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        page = self.html(response)
+        self.assertIn('Indexes are up to date', page)
+        self.assertNotIn('placement_ids_1', collection.index_information())
+        self.assertIn('id="schemainsync"', page)
+        self.assertNotIn('id="syncschema"', page)
+
+    def test_pending_migration_is_shown_without_a_button(self):
+        # the app has stamped the database as current, so make the code newer
+        current = schema.SCHEMA_VERSION
+        with mock.patch.dict(schema._migrations,
+                             {current: lambda db: None}), \
+                mock.patch.object(schema, 'SCHEMA_VERSION', current + 1):
+            page = self.maintenance()
+            self.assertIn('id="schemamigrate"', page)
+            self.assertIn('bgexplorer-schema upgrade', page)
+            self.assertNotIn('id="syncschema"', page)
+            response = self.client.post(self.url('admin.sync_schema'),
+                                        follow_redirects=True)
+            self.assertIn('bgexplorer-schema upgrade', self.html(response))
+        info = SourceTerm._get_collection().database['version_info']
+        self.assertEqual(info.find_one()['version'], current)

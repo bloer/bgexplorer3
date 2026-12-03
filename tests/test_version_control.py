@@ -9,10 +9,7 @@ from bgexplorer.versioning.verdoc import versioned_classes
 from bgexplorer.models.component import Component
 from bgexplorer.models.assay import Assay
 from bgexplorer.models.hiteff import HitEfficiency
-from tests.dbutil import connect_test_db
-
-DROPONTEARDOWN = False
-
+from tests.dbutil import connect_test_db, reset_collections
 
 class TestVersionedDocument(unittest.TestCase):
     @classmethod
@@ -24,18 +21,9 @@ class TestVersionedDocument(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        VersionRecord.drop_collection()
-        VersionSettings.drop_collection()
         # every versioned collection, so tags left by other tests don't clash
-        for cls in versioned_classes():
-            cls.drop_collection()
-
-    def tearDown(self):
-        if DROPONTEARDOWN:
-            VersionRecord.drop_collection()
-            VersionSettings.drop_collection()
-            Component.drop_collection()
-            Assay.drop_collection()
+        reset_collections(VersionRecord, VersionSettings,
+                          *versioned_classes())
 
     def test1_createversion(self):
         create_version('test')
@@ -168,10 +156,8 @@ class TestDeleteVersion(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        VersionRecord.drop_collection()
-        VersionSettings.drop_collection()
-        for cls in versioned_classes():
-            cls.drop_collection()
+        reset_collections(VersionRecord, VersionSettings,
+                          *versioned_classes())
 
     @staticmethod
     def _raw():

@@ -1,6 +1,5 @@
 {%- import "datatable.html" as datatable -%}
-{%- set embedded = request.args.embedded | default(false) -%}
-{%- if not embedded -%}
+{%- import "overview_heads.html" as heads with context -%}
 {% extends "versionbase.html" %}
 
 {% block pagestyle %}
@@ -27,10 +26,7 @@
     {%- endif %}
 </div>
 {% endblock %}
-{%- endif -%}
 
 {% block pagecontent %}
-{% set headers = ['Name', 'Hierarchy', 'Description', 'Material',
-                  'Mass (kg)', 'Confidence', 'Part', 'Modified'] %}
-{{ datatable.overview(headers) }}
+{{ datatable.overview('component', heads.component()) }}
 {% endblock %}

@@ -5,7 +5,7 @@ from bgexplorer.models.common import units, DimensionalityError
 from bgexplorer.models.fields import get_fromstr
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.isotope import concentration_to_rate
-from tests.dbutil import connect_test_db
+from tests.dbutil import connect_test_db, reset_collections
 
 class TestEmission(unittest.TestCase):
     @classmethod
@@ -17,7 +17,7 @@ class TestEmission(unittest.TestCase):
         disconnect()
 
     def setUp(self):
-        EmissionSpec.drop_collection()
+        reset_collections(EmissionSpec)
 
     def tearDown(self):
         pass

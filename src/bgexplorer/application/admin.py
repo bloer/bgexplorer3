@@ -9,6 +9,7 @@ from ..jobs import models as job_models
 from ..versioning import maintenance
 from ..jobs import maintenance as job_maintenance
 from ..models.sourceterm import clear_calculation_cache
+from ..models.schema import SchemaError, check_schema, ensure_schema
 from ..models.settings import ApplicationSettings, get_application_settings
 from ..models.users import User, is_last_site_admin
 from .api import validation_fields, check_editable
@@ -80,7 +81,13 @@ def create_admin_blueprint() -> flask.Blueprint:
 
     @bp.get('/maintenance')
     def maintenance_page():
+        try:
+            schema_report = check_schema()
+        except SchemaError as e:
+            flask.flash(str(e), 'danger')
+            schema_report = None
         return flask.render_template('admin_maintenance.html',
+                                     schema_report=schema_report,
                                      stats=maintenance.database_stats(),
                                      orphans=maintenance.find_orphans(),
                                      locks=maintenance.find_locks(),
@@ -91,6 +98,18 @@ def create_admin_blueprint() -> flask.Blueprint:
     def clear_cache():
         clear_calculation_cache()
         flask.flash("Cleared the calculation cache", 'success')
+        return flask.redirect(flask.url_for('.maintenance_page'))
+
+    @bp.post('/maintenance/schema')
+    def sync_schema():
+        try:
+            report = ensure_schema()
+        except SchemaError as e:
+            flask.flash(str(e), 'danger')
+        else:
+            flask.flash(f"Indexes are up to date: {len(report.created)} "
+                        f"created, {len(report.replaced)} replaced, "
+                        f"{len(report.dropped)} dropped", 'success')
         return flask.redirect(flask.url_for('.maintenance_page'))
 
     @bp.post('/maintenance/rebuild')

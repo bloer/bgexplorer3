@@ -47,12 +47,31 @@ SETTINGS_RESULT_FIELDS = ('addsources', 'hiteffdbconfig')
 class APIError(Exception):
     """ Error returned to the client as JSON """
     def __init__(self, message: str, status: int = 400,
-                 fields: dict = None, problems: list = None):
+                 fields: dict = None, problems: list = None,
+                 headers: dict = None):
         super().__init__(message)
         self.message = message
         self.status = status
         self.fields = fields
         self.problems = problems
+        self.headers = headers
+
+
+def error_response(e: APIError) -> flask.Response:
+    """ The reply to a request that failed with `e`: the error as JSON, with
+    the headers of `e`; a 304 has no body """
+    if e.status == 304:
+        response = flask.Response(status=304)
+    else:
+        error = dict(message=e.message)
+        if e.fields:
+            error['fields'] = e.fields
+        if e.problems:
+            error['problems'] = e.problems
+        response = flask.jsonify(error=error)
+        response.status_code = e.status
+    response.headers.update(e.headers or {})
+    return response
 
 
 def jsonable(value):
@@ -420,12 +439,7 @@ def create_api() -> flask.Blueprint:
 
     @api.errorhandler(APIError)
     def api_error(e):
-        error = dict(message=e.message)
-        if e.fields:
-            error['fields'] = e.fields
-        if e.problems:
-            error['problems'] = e.problems
-        return flask.jsonify(error=error), e.status
+        return error_response(e)
 
     @api.errorhandler(PermissionError)
     def permission_error(e):
@@ -568,4 +582,6 @@ def create_api() -> flask.Blueprint:
         response.status_code = 200 if outcome == 'cancelled' else 202
         return response
 
+    from . import table_api
+    table_api.register(api)
     return api

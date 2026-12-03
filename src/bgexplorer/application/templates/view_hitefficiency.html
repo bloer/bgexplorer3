@@ -9,7 +9,7 @@
 <div class="row mb-3">
     <div class="col-md-6 col-lg-4">
         <h2>Info</h2>
-        {{ utils.print_document(g.object, g.object._fields_ordered | reject('in', ['scalars', 'spectra', 'rois', 'extra_metadata', 'scalars_keys', 'spectra_keys'])) }}
+        {{ utils.print_document(g.object, g.object._fields_ordered | reject('in', ['scalars', 'spectra', 'extra_metadata'] + derived_fields(doc_cls) | list)) }}
     </div>
 
     <div class="col-md-6 col-lg-4">

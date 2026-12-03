@@ -320,8 +320,10 @@ class SpectrumROI(HitEffConfig):
     def evaluate(self, hiteff, store: bool = True):
         """ Evaluate the given ROI. Like a hit efficiency's scalars, the
         result must have units that `display_unit` accepts once multiplied
-        by the hit efficiency's norm. Raises ValidationError if not
+        by the hit efficiency's norm. Raises ValidationError if not, and
+        ValueError if the linked spectrum exists but was not loaded.
         """
+        hiteff._check_spectrum_loaded(self.link_spectrum)
         result = None
         try:
             if (hist := hiteff.spectra.get(self.link_spectrum)) is not None:
