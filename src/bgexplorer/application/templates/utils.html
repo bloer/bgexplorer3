@@ -1,0 +1,123 @@
+{%- import "datatable.html" as datatable -%}
+
+{#- the rows come from the `sourceterms` table endpoint, which also pages,
+    sorts and searches them; each heading says which cell it shows and, for
+    the columns the server can order, the stored field it orders by. The bulk
+    bar acts on the source terms (the rows are source terms, not the
+    documents of the page's blueprint) -#}
+{%- macro print_sourceterms(data_url) -%}
+{% set heads %}
+<th data-field="assemblyPath" data-sort="yes" data-sort-field="assemblyPathStr">Assembly Path</th>
+<th data-field="spec">Emission spec</th>
+<th data-field="source" data-sort="yes" data-sort-field="source.name">Source</th>
+<th data-field="emissionrate">Emission rate</th>
+<th data-field="location" data-sort="yes">Location</th>
+<th data-field="hiteffs">Hit Efficiencies</th>
+{% endset %}
+<div class="form-check float-end">
+    <input type="checkbox" class="form-check-input datatable-query-arg datatable-reload"
+           id="filter-nohiteff" name="nohiteff" value="1">
+    <label class="form-check-label" for="filter-nohiteff">Only without hit efficiencies</label>
+</div>
+{% call datatable.render(heads, bulk='sourceterm', ajax_url=data_url, server_side=true) %}{% endcall %}
+{%- endmacro -%}
+
+
+{%- macro relativeto_banner(obj, relativeto, target) -%}
+<div class="alert alert-info py-2 d-flex justify-content-between" id="relativeto-banner">
+    <span>
+    {%- if relativeto -%}
+        Showing results relative to
+        <a href="{{ url_for('component.view', object=relativeto, relativeto=none) }}"><strong>{{ relativeto.name }}</strong></a>.
+    {%- else -%}
+        Showing results for all components.
+    {%- endif %}
+    </span>
+    <span>
+        <a href="{{ url_for('.choose_relativeto', object=obj, next=target, relativeto=none) }}">Change...</a>
+        {%- if relativeto %} &middot;
+        <a href="{{ url_for('.'~target, object=obj, relativeto=none) }}">Clear</a>
+        {%- endif %}
+    </span>
+</div>
+{%- endmacro -%}
+
+
+{# ~~~~~~~~~~~~~~~~~~~~~~~~~~ #}
+{%- macro descriptionlist(items, object=none) -%}
+<dl class="row">
+    {%- for key in items %}
+    <dt class="col-4">{{ key }}</dt>
+    <dd class="col-8">{{ (object[key] if object else items[key]) | printstring }}</dd>
+    {%- endfor %}
+</dl>
+{%- endmacro -%}
+
+{%- macro print_document(doc, fieldnames=none, type="dl") -%}
+{%- set fieldnames = fieldnames or doc._fields_ordered or doc -%}
+{%- set fields = doc._fields | default({}) -%}
+<{{ type }} class="{% if type == 'dl' %}row{% endif %} {{ doc.__class__.__name__ }}" data-id="{{ doc.id or '' }}" data-original_id="{{ doc.original_id or '' }}">
+    {%- for fieldname in fieldnames %}
+    {%- if (fieldname in doc) or (type == "tr") -%}
+    {%- set field = fields[fieldname] | default({}) -%}
+    {%- set label = field.label | default(fieldname) | replace('_', ' ') | title -%}
+    {%- set value = doc[fieldname] | default('') | printstring | urlize -%}
+    {%- if type == "dl" -%}
+    <dt class="col-4">{{ label }}</dt> <dd class="col-8">{{ value }}</dd>
+    {% elif type == "tr" -%}
+    <td>{{ value }}</td>
+    {%- endif -%}
+    {%- endif -%}
+    {% endfor %}
+</{{ type }}>
+{%- endmacro -%}
+
+{# ~~~~~~~~~~~~~~~~~~~~~~~~~ #}
+{%- macro print_doclist(parent, fieldname, fieldnames=none) -%}
+{%- set subdoc = parent._fields[fieldname].field.document_type -%}
+{%- set fieldnames = (fieldnames or subdoc._fields_ordered) | reject('in', ['id','original_id']) | list -%}
+<table class="table datatable {{ subdoc.__class__.__name__ }}">
+    <thead>
+        <tr>
+            {%- for subfieldname in fieldnames -%}
+            {%- set subfield = subdoc._fields[subfieldname] | default({}) %}
+            <th>{{ subfield.label | default(subfieldname) | title }}</th>
+            {%- endfor %}
+        </tr>
+    </thead>
+    <tbody>
+        {% for item in parent[fieldname] %}
+        {{ print_document(item, fieldnames, type="tr") }}
+        {% endfor %}
+    </tbody>
+</table>
+{%- endmacro -%}
+
+
+{#- table of all versions containing `obj` (rows from obj.other_versions()) -#}
+{%- macro other_versions(obj) -%}
+{%- set tags = all_versions() | rejectattr('editable') | map(attribute='version_tag') | list -%}
+<table id="otherversions" class="table table-sm w-auto">
+    <thead><tr><th>Version</th><th>Revision</th><th>Modified</th><th>By</th><th></th></tr></thead>
+    <tbody>
+    {%- for row in obj.other_versions() %}
+    <tr class="version{% if row.current %} table-active{% endif %}">
+        <td><a href="{{ url_for('.view', object=obj, active_version=row.version) }}">{{ row.version }}</a>
+            {% if row.version in tags %}<span class="badge text-bg-secondary">tag</span>{% endif %}</td>
+        <td>{{ row.revision }}</td>
+        <td>{{ pretty_date(row.modified) }}</td>
+        <td class="enteredby">{{ row.enteredby or '' }}</td>
+        <td>{% if row.current %}<span class="badge text-bg-primary">this</span>{% elif row.same_copy %}<span class="text-secondary">identical</span>{% else %}<a class="difflink" href="{{ url_for('.diff', itemid=obj.original_id|string, other_version=row.version) }}">diff</a>{% endif %}</td>
+    </tr>
+    {%- endfor %}
+    </tbody>
+</table>
+{%- endmacro -%}
+
+
+{# ~~~~~~~~~~~~~~~~~~~~~~~~~~ #}
+{%- macro plotscripts() -%}
+<script src="{{ url_for('static', filename='plotly-basic.min.js') }}"></script>
+<script src="{{ url_for('static', filename='bgtables.js') }}"></script>
+<script src="{{ url_for('static', filename='bgplots.js') }}"></script>
+{%- endmacro -%}

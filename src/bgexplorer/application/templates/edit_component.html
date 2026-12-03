@@ -1,0 +1,110 @@
+{% extends "versionbase.html" %}
+{% from "forms.html" import formfield, formscripts, subdocform, dynamictable, forminput, finderrmsg, modal with context %}
+{% import "datatable.html" as datatable %}
+
+{%- block pagestyle %}
+{{ datatable.styles() }}
+{%- endblock pagestyle -%}
+
+{%- set isnew = g.object.original_id is none -%}
+{%- set isassembly = 'children' in g.object._fields -%}
+{%- macro buttons() -%}
+    <div class="d-flex justify-content-end">
+        <button class="btn btn-success me-1" type="submit" form="mainform">Save</button>
+        {%- if isnew %}
+        <a class="btn btn-warning me-1" href="">Reset</a>
+        <a class="btn btn-danger" href="{{ url_for('.overview') }}">Cancel</a>
+        {%- else %}
+        <a class="btn btn-warning me-1" href="{{ url_for('.edit', object=g.object) }}">Reload</a>
+        <a class="btn btn-danger" href="{{ url_for('.view', object=g.object) }}">Cancel</a>
+        {%- endif %}
+    </div>
+{%- endmacro -%}
+
+{% block pageheader %}
+<div class="col-5">
+    <h2>{% if isnew %}New {{ 'assembly' if isassembly else 'component' }}{% else %}Editing {{ 'assembly' if isassembly else 'component' }} <span class="text-primary">{{ g.object.name }}</span>{% endif %}</h2>
+</div>
+<div class="col-7">
+    {{ buttons() }}
+</div>
+{% endblock pageheader %}
+
+{% block pagecontent %}
+<p>Branch: {{ g.object.active_version }}</p>
+{%- if not isnew %}
+<p>Current revision: {{g.object.revision }}</p>
+<p>Last modified: {{ pretty_date(g.object.modified) }}{% if g.object.enteredby %} by <span id="enteredby">{{ g.object.enteredby }}</span>{% endif %}</p>
+{%- endif %}
+{%- if errors -%}
+<div id="toperror" class="alert alert-danger">
+    Errors found in form; please correct and resubmit.
+    <ul class="mb-0">{% for name, message in errors.items() %}<li><strong>{{ name }}</strong>: {{ message }}</li>{% endfor %}</ul>
+</div>
+{%- endif -%}
+<form method="POST" id="mainform">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="row mb-3">
+        <fieldset class="col-sm-12 col-md-6">
+            <legend>Basic Info</legend>
+            {%- for fieldname in ['name', 'description', 'comment', 'location'] -%}
+            {{ formfield(g.object, fieldname) }}
+            {%- endfor -%}
+        </fieldset>
+        <fieldset class="col-sm-12 col-md-6">
+            {% if not isassembly %}
+            <legend>Physical Characteristics</legend>
+            <div class="row">
+            {%- for fieldname in ['material', 'mass', 'volume', 'inner_surface_area',
+                                  'outer_surface_area', 'length', 'width', 'height'] -%}
+            {{ formfield(g.object, fieldname, outerclass='col-sm-6') }}
+            {%- endfor -%}
+            </div>
+            {% else %}
+            <legend>Child components</legend>
+            {{ dynamictable(g.object, 'children') }}
+            {% endif %}
+        </fieldset>
+    </div>
+    <div class="row mb-3">
+        {%- if not isassembly %}
+        <fieldset class="col-sm-12 col-md-8" id="specsfieldset">
+            <legend>Radiation specifications</legend>
+            {% call(entry) dynamictable(g.object, 'spec_entries') -%}
+            {%- if entry.spec and entry.spec.owner %}<span class="badge text-bg-secondary owned me-1" title="Belongs to this component">own</span>{% endif -%}
+            {%- endcall %}
+            <div class="form-text">Specs that belong to this component are created from its summary page.
+                Radon exposure and cosmogenic activation are specs too.
+                A spec's <em>location</em> replaces the hit efficiency location of this component or its placements,
+                or is added to its start (prefix) or end (suffix) as typed, so include any separator.
+                Leave blank to use the inherited one. A blank confidence uses the rating below.</div>
+            {{ formfield(g.object, 'confidence_rating', outerclass='mt-3') }}
+            <div class="form-text">5: this actual part was measured or is precisely known. 3: a close proxy,
+                such as an assay of the same material and vendor but another lot, or a rough mass or location.
+                1: a wild guess. Leave blank if not rated.</div>
+        </fieldset>
+        {% endif -%}
+    </div>
+    <div class="row mb-3">
+        <fieldset class="col-sm-12 col-md-6">
+            <legend>Material Purchase Info</legend>
+            {{ subdocform(g.object, 'material_purchaseinfo') }}
+        </fieldset>
+        <fieldset class="col-sm-12 col-md-6">
+            <legend>Component Purchase/Fabrication Info</legend>
+            {{ subdocform(g.object, 'purchaseinfo') }}
+        </fieldset>
+    </div>
+    <fieldset class="row mb-3">
+        <legend>Component History</legend>
+        {{ dynamictable(g.object, 'history') }}
+    </fieldset>
+    {{ buttons() }}
+</form>
+{{ modal() }}
+{% endblock pagecontent %}
+
+{% block pagescripts %}
+{{ formscripts() }}
+{{ datatable.scripts(initialize=false) }}
+{% endblock pagescripts %}

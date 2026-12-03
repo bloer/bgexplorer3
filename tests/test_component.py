@@ -1,26 +1,23 @@
 import unittest
 from mongoengine import (connect, disconnect, StringField, ReferenceField,
                          CASCADE, NULLIFY, PULL, ValidationError)
-from bgexplorer.models.component import Component, Placement, Assembly
+from bgexplorer.models.component import (Component, Placement, Assembly,
+                                         ComponentSpec, LocationMode)
 from bgexplorer.models.common import units
+from bgexplorer.models.emissionspec import EmissionSpec
+from tests.dbutil import connect_test_db, reset_collections
 
 class TestComponent(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # TODO: try to use mongo, and if it fails, switch to monomock
-        # and add an expected failure for all $merge pipelines
-        connect(uuidRepresentation='standard')
-        #connect('mongoenginetest', host='mongodb://localhost',
-        #        mongo_client_class=mongomock.MongoClient,
-        #        uuidRepresentation='stanard')
+        connect_test_db()
 
     @classmethod
     def tearDownClass(cls):
         disconnect()
 
     def setUp(self):
-        Component.drop_collection()
-        Assembly.drop_collection()
+        reset_collections(Component, Assembly)
 
     def tearDown(self):
         pass
@@ -82,3 +79,80 @@ class TestComponent(unittest.TestCase):
         with self.assertRaises(ValidationError):
             a1.save()
 
+    def test4_children_versions(self):
+        """ Placements should resolve to the child in the same version """
+        tag = Component.get_default_tag()
+        c1 = Component(name="c1", mass="10 kg").save()
+        Assembly(name="a1", components=[c1]).save()
+        Component.create_tag('v1')
+        c1 = Component.select_tag(tag).get(name="c1")
+        c1.mass = 20 * units.kg
+        c1.save()
+        a1v1 = Assembly.select_tag('v1').get(name="a1")
+        a1main = Assembly.select_tag(tag).get(name="a1")
+        self.assertEqual(a1v1.children[0].component.mass, 10 * units.kg)
+        self.assertEqual(a1main.children[0].component.mass, 20 * units.kg)
+
+    def test5_unique_ids(self):
+        c1 = Component(name="c1").save()
+        p = Placement(component=c1)
+        with self.assertRaises(ValidationError):
+            Assembly(name="a1", children=[p, Placement(id=p.id, component=c1)]
+                     ).save()
+        e1 = EmissionSpec(name="e1").save()
+        e2 = EmissionSpec(name="e2").save()
+        o = ComponentSpec(spec=e1)
+        with self.assertRaises(ValidationError):
+            Component(name="c2", spec_entries=[
+                o, ComponentSpec(id=o.id, spec=e2)]).save()
+
+
+    def test6_confidence_rating(self):
+        self.assertIsNone(Component(name="c1").confidence_rating)
+        for rating in (None, 1, 3, 5):
+            with self.subTest(rating=rating):
+                Component(name="c1", confidence_rating=rating).validate()
+        for rating in (0, 6, "2.5", "high"):
+            with self.subTest(rating=rating):
+                with self.assertRaises(ValidationError):
+                    Component(name="c1", confidence_rating=rating).validate()
+        c1 = Component(name="c1", confidence_rating=4).save()
+        self.assertEqual(Component.objects.get(name="c1").confidence_rating, 4)
+        self.assertEqual(c1.clone().confidence_rating, 4)
+        self.assertNotIn('confidence_rating',
+                         Component(name="c2").to_mongo())
+
+    def test7_component_spec(self):
+        e1 = EmissionSpec(name="e1").save()
+        e2 = EmissionSpec(name="e2").save()
+        entry = ComponentSpec(spec=e1)
+        self.assertIs(entry.location_mode, LocationMode.replace)
+        self.assertEqual(entry.apply("base"), "base")
+        for mode, location, expected in (
+                (LocationMode.replace, "x ", "x "),
+                (LocationMode.prefix, "x ", "x base"),
+                (LocationMode.suffix, " x", "base x")):
+            with self.subTest(mode=mode):
+                entry = ComponentSpec(spec=e1, location=location,
+                                      location_mode=mode)
+                self.assertEqual(entry.apply("base"), expected)
+        for rating in (0, 6):
+            with self.assertRaises(ValidationError):
+                ComponentSpec(spec=e1, confidence_rating=rating).validate()
+        with self.assertRaises(ValidationError):
+            ComponentSpec().validate()
+
+        c1 = Component(name="c1", specs=[e1, e2]).save()
+        c1.find_spec_entry(e2).confidence_rating = 3
+        c1.save()
+        c1 = Component.objects.all_fields().get(name="c1")
+        self.assertEqual([s.name for s in c1.specs], ["e1", "e2"])
+        self.assertEqual(c1.find_spec_entry(e2).confidence_rating, 3)
+        self.assertIsNone(c1.find_spec_entry(e1).confidence_rating)
+        # copies keep the settings, with ids of their own
+        copy = c1.clone(name="c1 copy")
+        self.assertEqual([e.confidence_rating for e in copy.spec_entries],
+                         [None, 3])
+        self.assertNotEqual({e.id for e in copy.spec_entries},
+                            {e.id for e in c1.spec_entries})
+        self.assertEqual(Component.objects(spec_entries__spec=e2).count(), 1)

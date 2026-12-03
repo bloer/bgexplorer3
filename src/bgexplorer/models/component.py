@@ -1,0 +1,342 @@
+from mongoengine import (EmbeddedDocument, StringField, DateField,
+                         DateTimeField, DynamicEmbeddedDocument, BooleanField,
+                         EmbeddedDocumentField, DictField, ValidationError,
+                         EmbeddedDocumentListField, ListField, FloatField,
+                         URLField, ObjectIdField, EnumField, IntField)
+from bson import ObjectId
+from enum import Enum
+from typing import Optional
+
+from ..versioning.verdoc import (VersionedDocument, VersionedReferenceField,
+                     VersionedEmbeddedDocumentListField, ref_id)
+from .fields import QuantityField, HasAttachments
+from .emissionspec import EmissionSpec
+from .common import units, validate_unique_ids
+
+
+class PurchaseInfo(EmbeddedDocument):
+    vendor = StringField(label='Vendor or producer')
+    partnum = StringField(label="Vendor catalog number or drawing")
+    link = URLField(label="Link to product website")
+    batch = StringField(label='Batch number')
+    order = StringField(label="Order number")
+    purchaser = StringField(label="Purchaser name and contact info")
+    owner = StringField(label="Owner name and contact info")
+    purchased = DateField(label="Date purchased or fabricated")
+    received = DateField(label="Date Received")
+
+class HistoryEntry(DynamicEmbeddedDocument):
+    date = DateTimeField(required=True)
+    description = StringField(required=True)
+    location = StringField()
+    duration = QuantityField(units='h')
+    worker = StringField()
+    comment = StringField()
+
+
+class LocationMode(Enum):
+    replace = 'replace'
+    prefix = 'prefix'
+    suffix = 'suffix'
+
+
+class ComponentSpec(EmbeddedDocument):
+    """ An EmissionSpec attached to a Component, with settings that apply to
+    it on this component only
+    """
+    id = ObjectIdField(required=True, default=ObjectId)
+    spec = VersionedReferenceField(EmissionSpec, required=True,
+                                   endpoint='emissionspec')
+    confidence_rating = IntField(
+        choices=[1, 2, 3, 4, 5],
+        help_text="Overrides the component's rating for this spec",
+    )
+    location_mode = EnumField(
+        LocationMode, default=LocationMode.replace, required=True,
+        help_text="How the location below changes the one inherited from "
+                  "the component or its placements",
+    )
+    location = StringField(
+        label="Hit Efficiency Location",
+        help_text="Used to find HitEfficiencies for this spec's sources, "
+                  "instead of the component's location, or added to it",
+        autocomplete="hitefflocations",
+    )
+
+    def apply(self, base: str) -> str:
+        """ The location to use for a spec whose location would be `base`
+        without us. Text is joined as is, so include any separator
+        """
+        if not self.location:
+            return base
+        if self.location_mode is LocationMode.prefix:
+            return self.location + base
+        if self.location_mode is LocationMode.suffix:
+            return base + self.location
+        return self.location
+
+
+def _noslash(value):
+    if isinstance(value, str) and value.find('/') != -1:
+        raise ValidationError("Component labels cannot contain '/'")
+
+
+class Component(HasAttachments, VersionedDocument):
+    VERSION_TOUCH_TERMS_ONLY = True
+    name = StringField(required=True, validation=_noslash)
+    description = StringField()
+    comment = StringField(input_type='textarea')
+    material = StringField()
+    mass = QuantityField(units='kg', default=0 * units.kg)
+    volume = QuantityField(units='m**3', default=0 * units.m**3)
+    inner_surface_area = QuantityField(units='m**2', default=0 * units.cm**2)
+    outer_surface_area = QuantityField(units='m**2', default=0 * units.cm**2)
+    length = QuantityField(units='m', default=0 * units.m)
+    width = QuantityField(units='m', default=0 * units.m)
+    height = QuantityField(units='m', default=0 * units.m)
+    location = StringField(
+        label="Hit Efficiency Location",
+        help_text="Key to match against locations in HitEfficieny database",
+        autocomplete="hitefflocations",
+    )
+
+    hierarchy_level = IntField(default=1, derived=True, help_text="how many levels of nested components are below us?")
+    confidence_rating = IntField(
+        choices=[1, 2, 3, 4, 5],
+        help_text="How well known are the parameters; how precise is the "
+                  "matching to assays? 5 is the actual part, 1 a wild guess",
+    )
+    material_purchaseinfo = EmbeddedDocumentField(PurchaseInfo)
+    purchaseinfo = EmbeddedDocumentField(PurchaseInfo)
+    extra_metadata = DictField()
+    history = EmbeddedDocumentListField(HistoryEntry)
+
+    spec_entries = VersionedEmbeddedDocumentListField(ComponentSpec)
+
+    meta = {'allow_inheritance': True, 'strict': False}
+
+    def __init__(self, *args, surface_area=None, specs=None, **kwargs):
+        """ `surface_area` is a shortcut for the outer surface area, and
+        `specs` a list of EmissionSpecs to attach with default settings
+        """
+        if surface_area is not None:
+            kwargs['outer_surface_area'] = surface_area
+        if specs is not None:
+            if 'spec_entries' in kwargs:
+                raise ValueError("'spec_entries' and 'specs' both provided")
+            kwargs['spec_entries'] = [ComponentSpec(spec=s) for s in specs]
+        super().__init__(*args, **kwargs)
+
+    def __str__(self):
+        return self.name or f"new {type(self).__name__}"
+
+    @property
+    def surface_area(self):
+        return self.inner_surface_area + self.outer_surface_area
+
+    @property
+    def specs(self) -> tuple:
+        """ The attached EmissionSpecs. Use `attach` or edit `spec_entries`
+        to change their settings
+        """
+        return tuple(entry.spec for entry in self.spec_entries)
+
+    @specs.setter
+    def specs(self, specs) -> None:
+        """ Attach exactly `specs`, keeping the settings of any that were
+        already attached
+        """
+        old = {ref_id(e._data.get('spec')): e for e in self.spec_entries}
+        old.pop(None, None)
+        self.spec_entries = [old.get(ref_id(s)) or ComponentSpec(spec=s)
+                             for s in specs]
+
+    def find_spec_entry(self, spec) -> Optional[ComponentSpec]:
+        """ The ComponentSpec attached to us for `spec`, if any """
+        specid = ref_id(spec)
+        for entry in self.spec_entries:
+            if (ref_id(entry._data.get('spec')) == specid
+                    if specid is not None else entry.spec is spec):
+                return entry
+        return None
+
+    def attach(self, spec: EmissionSpec, **settings) -> ComponentSpec:
+        """ Attach `spec` with the given ComponentSpec settings
+        (confidence_rating, location, location_mode), without saving
+        """
+        entry = ComponentSpec(spec=spec, **settings)
+        self.spec_entries.append(entry)
+        return entry
+
+    def clean(self):
+        super().clean()
+        validate_unique_ids(self.spec_entries, 'spec_entries')
+        specids = [ref_id(e._data.get('spec')) for e in self.spec_entries]
+        specids = [i for i in specids if i is not None]
+        if len(specids) != len(set(specids)):
+            raise ValidationError("A spec can only be attached once",
+                                  field_name='spec_entries')
+        self.check_owned_specs()
+
+    def check_owned_specs(self) -> None:
+        """ Raise ValidationError if a spec owned by another component is
+        attached to us
+        """
+        for spec in self.specs:
+            # missing specs stay DBRefs
+            owner = ref_id(getattr(spec, '_data', {}).get('owner'))
+            if owner is not None and owner != self.original_id:
+                raise ValidationError(
+                    f"{spec.name} belongs to another component",
+                    field_name='spec_entries')
+
+    def add_owned_spec(self, spec: EmissionSpec, **settings) -> EmissionSpec:
+        """ Save `spec` as belonging to us and attach it with the given
+        ComponentSpec settings. We must already be saved
+        """
+        if self.original_id is None:
+            raise ValueError("Save the component before adding its own specs")
+        if spec.original_id is None:
+            # not the default version
+            spec.version_tags = [self.active_version]
+            spec.active_version = self.active_version
+        elif spec.active_version != self.active_version:
+            raise ValueError(f"{spec.name} is in another version")
+        spec.owner = self
+        spec.save()
+        self.attach(spec, **settings)
+        self.save()
+        return spec
+
+    def make_specific(self, spec: EmissionSpec) -> EmissionSpec:
+        """ Replace the shared `spec` with a copy belonging to us, e.g. to
+        track an exposure that started as a nominal estimate. Its confidence
+        and location settings follow the copy. Returns the saved copy
+        """
+        spec.load_attachments()
+        copy = spec.clone(owner=self, name=f"{spec.name} ({self.name})")
+        copy.save()
+        self._replace_spec(spec, copy)
+        self.save()
+        return copy
+
+    def _replace_spec(self, old, new) -> None:
+        """ Swap `old` for `new` in spec_entries, keeping the settings """
+        oldid = ref_id(old)
+        for entry in self.spec_entries:
+            if ref_id(entry._data.get('spec')) == oldid:
+                entry.spec = new
+
+    def clone(self, **overrides) -> 'Component':
+        """ See VersionedDocument.clone. Specs we own are copied too, and
+        saved along with the copy, since they can only belong to one
+        component
+        """
+        copy = super().clone(**overrides)
+        copy._pending_specs = []
+        for spec in self.specs:
+            if ref_id(spec._data.get('owner')) == self.original_id:
+                # so the copies of our specs can refer to it before it's saved
+                copy.original_id = copy.original_id or ObjectId()
+                spec.load_attachments()
+                specclone = spec.clone(owner=copy)
+                specclone.original_id = ObjectId()
+                copy._replace_spec(spec, specclone)
+                copy._pending_specs.append(specclone)
+        return copy
+
+    def save(self, *args, **kwargs):
+        # copies of our own specs made by clone, which must exist first
+        for spec in self.__dict__.pop('_pending_specs', None) or []:
+            spec.save()
+        return super().save(*args, **kwargs)
+
+    def find_parents(self):
+        """ Locate all Assemblies with a Placement pointing to this component
+        """
+        qs = Assembly.objects()
+        if self.active_version:
+            qs = qs.select_version(self.active_version)
+        return qs(children__component=self)
+
+
+
+def _ispositive(value):
+    if value <= 0:
+        raise ValidationError("Value must be strictly greater than zero")
+
+
+class Placement(EmbeddedDocument):
+    id = ObjectIdField(required=True, default=ObjectId)
+    component = VersionedReferenceField(Component, required=True, endpoint='component')
+    weight = FloatField(default=1, validation=_ispositive)
+    label = StringField(required=False, validation=_noslash)
+    location = StringField(
+        label="Hit Efficiency Location",
+        help_text="Key to match against locations in HitEfficieny database",
+        autocomplete="hitefflocations",
+    )
+
+    @property
+    def name(self):
+        return self.label or self.component.name
+
+    @property
+    def specs(self):
+        return self.component.specs
+
+def test_circular_assembly(component, assemblyPath=[]):
+    """ test for circular assembly chains """
+    if component in assemblyPath:
+        raise ValidationError("Circular assembly path detected")
+    assemblyPath = [component] + assemblyPath
+    try:
+        for placement in component.children:
+            test_circular_assembly(placement.component, assemblyPath)
+    except AttributeError:
+        pass
+
+class Assembly(Component):
+    children = VersionedEmbeddedDocumentListField(Placement)
+    meta = {
+        'indexes': ['children.component'],
+        'strict': False,
+    }
+    # TODO: can't use a reverse delete rule here, so need a signal
+    # handler for whenever a child gets deleted
+
+    def __init__(self, *args, components=None, **kwargs):
+        if components is not None:
+            if 'children' in kwargs:
+                raise ValueError("'children' and 'components' both provided")
+            kwargs['children'] = [Placement(component=c) for c in components]
+        super().__init__(*args, **kwargs)
+
+    def sumoverchildren(self, attr):
+        return sum(getattr(p.component, attr) * p.weight
+                   for p in self.children)
+
+    def clean(self):
+        # TODO: the calc for hierarchy_level below won't work if user adds
+        # new placements to an already-placed child
+        # could run the appropriate query on-demand, but then we couldn't
+        # query against it. Maybe add to the sourceterm calc?
+
+        super().clean()
+        validate_unique_ids(self.children, 'children')
+        # test for circular references
+        # TODO: this is pretty expensive...
+        test_circular_assembly(self)
+
+        if self.children:
+            for attr in ('mass', 'volume', 'inner_surface_area',
+                         'outer_surface_area'):
+                setattr(self, attr, self.sumoverchildren(attr))
+            self.hierarchy_level = max(placement.component.hierarchy_level
+                                       for placement in self.children) + 1
+        else:
+            self.hierarchy_level = 1
+            self.mass = 0*units.kg
+            self.volume = 0*units.m**3
+            self.inner_surface_area = 0*units.cm**2
+            self.outer_surface_area = 0*units.cm**2

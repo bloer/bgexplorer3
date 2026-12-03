@@ -1,0 +1,165 @@
+{% extends "adminbase.html" %}
+{% block title %}Maintenance - Background Explorer{% endblock %}
+{% block pageheader %}<h1>Database maintenance</h1>{% endblock %}
+{% block pagecontent %}
+<h2>Collections</h2>
+<table id="collections" class="table w-auto">
+    <thead><tr><th>Collection</th><th>Documents</th><th>Size</th></tr></thead>
+    <tbody>
+        {% for name, info in stats.collections.items() %}
+        <tr><td>{{ name }}</td><td>{{ info.count }}</td>
+            <td>{% if info.size is not none %}{{ (info.size / 1024) | round(1) }} kB{% else %}?{% endif %}</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+<form method="POST" id="clearcache" action="{{ url_for('admin.clear_cache') }}" class="mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-warning">Clear calculation cache</button>
+    <span class="form-text">Results are recalculated when next viewed.</span>
+</form>
+
+<h2>Schema</h2>
+{% if schema_report %}
+{% set lines = schema_report.lines() %}
+<p id="schemaversion">{{ lines[0] }}</p>
+{% if schema_report.migrations %}
+<p id="schemamigrate" class="text-danger">Data migrations are pending, which only <code>bgexplorer-schema upgrade</code> runs, with the servers stopped.</p>
+{% elif schema_report.changed %}
+<ul id="schemapending">
+    {% for line in lines[1:] %}<li>{{ line }}</li>{% endfor %}
+</ul>
+<form method="POST" id="syncschema" action="{{ url_for('admin.sync_schema') }}" class="mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-warning">Update the indexes</button>
+    <span class="form-text">The server does this when it starts. Dropping an index never changes data.</span>
+</form>
+{% else %}
+<p id="schemainsync">The indexes match the models.</p>
+{% endif %}
+{% endif %}
+
+<h2>Versions</h2>
+{% set classes = (stats.versions.values() | first).counts.keys() if stats.versions else [] %}
+<table id="versions" class="table w-auto">
+    <thead><tr><th>Version</th>
+        {% for name in classes %}<th title="total (only in this version)">{{ name }}</th>{% endfor %}
+    </tr></thead>
+    <tbody>
+        {% for tag, info in stats.versions.items() %}
+        <tr><td><a href="{{ url_for('overview', active_version=tag) }}">{{ tag }}</a>
+            {%- if not info.editable %} <span class="badge text-bg-secondary">tag</span>{% endif %}</td>
+            {% for name in classes %}<td>{{ info.counts[name].total }} ({{ info.counts[name].unique }})</td>{% endfor %}
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+<form method="POST" id="rebuild" action="{{ url_for('admin.rebuild') }}" class="row g-2 align-items-center mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="col-auto">
+        <select class="form-select" name="version" aria-label="version to rebuild">
+            {% for version in versions if version.editable %}
+            <option value="{{ version.version_tag }}">{{ version.version_tag }}</option>
+            {% endfor %}
+        </select>
+    </div>
+    <div class="col-auto"><button type="submit" class="btn btn-warning">Rebuild source terms</button></div>
+    <div class="col-auto form-text">Regenerates the version's source terms from its components. Tags can't be rebuilt.</div>
+</form>
+
+<h2>Jobs</h2>
+<div id="jobs">
+{% if jobs %}
+<table class="table w-auto">
+    <thead><tr><th>Job</th><th>Version</th><th>User</th><th>Status</th><th>Progress</th><th>Created (UTC)</th><th></th></tr></thead>
+    <tbody>
+        {% for job in jobs %}
+        <tr><td><a href="{{ url_for('jobs.status', job_id=job.id) }}">{{ job.label }}</a></td>
+            <td>{{ job.scope or '' }}</td><td>{{ job.user or '' }}</td>
+            <td>{{ job.status }}{% if job.cancel_requested and job.status == 'running' %} (stopping){% endif %}
+                {%- if job.error and job.status != 'succeeded' %} <span class="text-muted small" title="{{ job.error }}">{{ job.error | truncate(40) }}</span>{% endif %}</td>
+            <td>{% if job.percent is not none %}{{ job.percent }}%{% endif %}{% if job.progress.stage %} {{ job.progress.stage }}{% endif %}</td>
+            <td>{{ job.created.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+            <td class="text-nowrap">
+                {% if job.status in ('queued', 'running') %}
+                <form method="POST" class="d-inline" action="{{ url_for('admin.cancel_job', job_id=job.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-sm btn-secondary">Cancel</button>
+                </form>
+                {% endif %}
+                {% if job.status == 'running' %}
+                <form method="POST" class="d-inline" action="{{ url_for('admin.abandon_job', job_id=job.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Abandon this job? Only do so if it is stuck: whatever is running it is not stopped, and any lock it holds stays.');">Abandon</button>
+                </form>
+                {% endif %}
+            </td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+<form method="POST" id="clearjobs" action="{{ url_for('admin.clear_jobs') }}" class="mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-warning">Clear finished jobs</button>
+    <span class="form-text">The most recent jobs are shown. Finished jobs are removed after a few days anyway.</span>
+</form>
+{% else %}
+<p>No jobs have been run recently.</p>
+{% endif %}
+</div>
+
+<h2>Locks</h2>
+<div id="locks">
+{% if locks %}
+<table class="table w-auto">
+    <thead><tr><th>Version</th><th>Reason</th><th>User</th><th>Since</th><th>Expires</th><th></th></tr></thead>
+    <tbody>
+        {% for lock in locks %}
+        <tr><td>{{ lock.version }}</td><td>{{ lock.reason }}</td><td>{{ lock.user or '' }}</td>
+            <td>{{ lock.since }}</td>
+            <td>{% if lock.expires is none %}never{% elif lock.expired %}expired{% else %}{{ lock.expires }}{% endif %}</td>
+            <td><form method="POST" action="{{ url_for('admin.clear_locks') }}">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="version" value="{{ lock.version }}">
+                <button type="submit" class="btn btn-sm btn-danger" onclick="return confirm('Clear this lock? Only do so if the operation holding it is no longer running.');">Clear</button>
+            </form></td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+<form method="POST" id="clearlocks" action="{{ url_for('admin.clear_locks') }}" class="mb-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="expired_only" value="true">
+    <button type="submit" class="btn btn-warning">Clear expired locks</button>
+    <span class="form-text">Locks of running operations are renewed automatically; those that aren't expire after a few minutes. Locks with no expiry were left by an operation that failed and need a look before they are cleared.</span>
+</form>
+{% else %}
+<p>No versions are locked.</p>
+{% endif %}
+</div>
+
+<h2>Orphaned documents</h2>
+<div id="orphans">
+{% if orphans %}
+<ul>
+    {% for name, ids in orphans.untagged.items() %}
+    <li>{{ ids | length }} {{ name }} document(s) belong to no version</li>
+    {% endfor %}
+    {% for version, found in orphans.dangling.items() %}
+    {% for name, ids in found.items() %}
+    <li>{{ ids | length }} {{ name }} document(s) in {{ version }} refer to documents that are missing from it</li>
+    {% endfor %}
+    {% endfor %}
+    {% for name, ids in orphans.interrupted.items() %}
+    <li>{{ ids | length }} {{ name }} cop{{ 'y' if ids | length == 1 else 'ies' }} left by an edit that didn't finish</li>
+    {% endfor %}
+    {% if orphans.unknown_tags %}
+    <li>Documents are tagged with unknown versions: {{ orphans.unknown_tags | join(', ') }}</li>
+    {% endif %}
+</ul>
+<form method="POST" id="deleteorphans" action="{{ url_for('admin.delete_orphans') }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button type="submit" class="btn btn-danger" onclick="return confirm('Remove these orphaned documents?');">Delete orphans</button>
+</form>
+{% else %}
+<p>No orphaned documents found.</p>
+{% endif %}
+</div>
+{% endblock %}

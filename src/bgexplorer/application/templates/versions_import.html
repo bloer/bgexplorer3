@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% set type_ = form.get('type', 'branch') %}
+{% block title %}Import version - Background Explorer{% endblock %}
+{% block pageheader %}<h1>Import a version</h1>{% endblock %}
+
+{% macro fielderror(name) -%}
+{% if errors[name] %}<div class="invalid-feedback d-block">{{ errors[name] }}</div>{% endif %}
+{%- endmacro %}
+
+{% block pagecontent %}
+{% if errors.__all__ %}<div class="alert alert-danger">{{ errors.__all__ }}</div>{% endif %}
+{% if problems %}
+<div id="importproblems" class="alert alert-danger">
+    <ul class="mb-0">{% for problem in problems %}<li>{{ problem }}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+<p>Create a new version from a file downloaded with "Export" on a version's
+overview. Its items keep their identity, so the new version can be compared
+with and merged into versions it shares history with.</p>
+<form method="POST" id="importversion" class="col-md-8" enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="mb-3">
+        <label class="form-label" for="file">Version file</label>
+        <input type="file" class="form-control {% if errors.file %}is-invalid{% endif %}" id="file" name="file" accept=".gz,.tgz,application/gzip" required>
+        {{ fielderror('file') }}
+    </div>
+    <div class="mb-3">
+        <label class="form-label" for="version_tag">New name</label>
+        <input type="text" class="form-control {% if errors.version_tag %}is-invalid{% endif %}" id="version_tag" name="version_tag" value="{{ form.get('version_tag', '') }}" pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" required>
+        <small class="form-text text-muted">Must not be the name of an existing version</small>
+        {{ fielderror('version_tag') }}
+    </div>
+    <div class="mb-3">
+        <label class="form-label" for="description">Description</label>
+        <input type="text" class="form-control" id="description" name="description" value="{{ form.get('description', '') }}" placeholder="Imported from …">
+        {{ fielderror('description') }}
+    </div>
+    <div class="mb-3">
+        <label class="form-label d-block">Type</label>
+        <div class="form-check form-check-inline">
+            <input class="form-check-input" type="radio" name="type" id="type_branch" value="branch" {% if type_ != 'tag' %}checked{% endif %}>
+            <label class="form-check-label" for="type_branch">Branch (editable)</label>
+        </div>
+        {% if has_role('admin') %}
+        <div class="form-check form-check-inline">
+            <input class="form-check-input" type="radio" name="type" id="type_tag" value="tag" {% if type_ == 'tag' %}checked{% endif %}>
+            <label class="form-check-label" for="type_tag">Tag (read-only snapshot)</label>
+        </div>
+        {% endif %}
+        {{ fielderror('type') }}
+    </div>
+    <button type="submit" class="btn btn-success">Import</button>
+    <a class="btn btn-secondary" href="{{ url_for('index') }}">Cancel</a>
+</form>
+{% endblock %}

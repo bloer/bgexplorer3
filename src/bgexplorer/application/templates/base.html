@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+    {% block head -%}
+    <!-- Required meta tags -->
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
+    {% block styles -%}
+    <!-- Bootstrap CSS -->
+    {{ bootstrap.load_css() }}
+    <!-- bgexplorer css -->
+    <link rel="stylesheet" href="{{ url_for('static', filename='base.css') }}">
+    {%- filter indent(width=4) -%}
+    {%- block pagestyle -%}
+    {%- endblock pagestyle -%}
+    {%- endfilter -%}
+    {%- endblock styles %}
+
+    <title>{% block title %}Background Explorer{% endblock %}</title>
+    {%- endblock head %}
+</head>
+<body>{% block body -%}
+{%- block navbar %}
+<nav class="navbar navbar-expand">
+    <div class="container-fluid">
+        <a class="navbar-brand" href="https://www.pnnl.gov">
+            <img src="{{ url_for('static', filename="logopnnl.png") }}" alt="PNNL">
+        </a>
+        <a class="navbar-brand" href="https://github.com/bloer/bgexplorer3">
+            <img src="{{ url_for('static', filename="bgexplorer_brand.png") }}" alt="Background Explorer">
+        </a>
+        <div class="collapse navbar-collapse">
+        <ul class="navbar-nav">
+            <li class="nav-item">
+                <a class="nav-link" href="{{ url_for('index') }}">Index</a>
+            </li>
+            {%- filter indent(width=12) -%}
+            {% block pagenav %}
+            {% endblock -%}
+            {%- endfilter %}
+        </ul>
+        </div>
+        {%- filter indent(width=8) -%}
+        {% block extranav %}
+        {% endblock extranav %}
+        {%- endfilter %}
+        <ul class="navbar-nav ms-3" id="usernav">
+            {%- if has_role('site_admin') %}
+            <li class="nav-item"><a class="nav-link" id="adminlink" href="{{ url_for('admin.index') }}">Admin</a></li>
+            {%- endif %}
+            {%- if current_user.is_authenticated and proxy_auth_enabled() %}
+            <li class="nav-item"><span class="navbar-text" id="proxyuser">{{ current_user.name }}</span></li>
+            {%- elif current_user.is_authenticated %}
+            <li class="nav-item"><a class="nav-link" id="profilelink" href="{{ url_for('auth.profile') }}" title="Your profile">{{ current_user.name }}</a></li>
+            <li class="nav-item">
+                <form method="POST" action="{{ url_for('auth.logout') }}" id="logoutform">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" class="nav-link">Log out</button>
+                </form>
+            </li>
+            {%- elif not login_disabled() and not proxy_auth_enabled() and request.endpoint != 'auth.login' %}
+            <li class="nav-item"><a class="nav-link" id="loginlink" href="{{ url_for('auth.login', next=request.script_root ~ (request.full_path if request.query_string else request.path)) }}">Log in</a></li>
+            {%- endif %}
+        </ul>
+        {%- set org = org_branding() %}
+        {%- if org.name or org.has_logo %}
+        <a class="navbar-brand me-0 ms-3" id="orgbrand" {%- if org.url %} href="{{ org.url }}"{% endif %}>
+            {%- if org.has_logo %}<img src="{{ url_for('admin.logo') }}" alt="{{ org.name or 'logo' }}">
+            {%- else %}{{ org.name }}{% endif -%}
+        </a>
+        {%- endif %}
+    </div>
+</nav>
+{% endblock navbar %}
+
+{% block content %}
+<div id="content" class="container">
+<div id="pageheader" class="row">
+    {%- filter indent(width=4) -%}
+    {% block pageheader %}
+    {% endblock -%}
+    {%- endfilter %}
+</div>
+
+<div id="messages">
+{%- if needs_setup() and request.endpoint != 'auth.setup' %}
+    <div class="alert alert-warning" id="setupalert">
+        This server has no site admin yet. <a href="{{ url_for('auth.setup') }}">Set it up</a>
+    </div>
+{%- endif %}
+{%- if edit_jobs %}
+    <div class="alert alert-warning" id="stale-banner" role="status">
+        <strong>{{ 'An edit is' if edit_jobs|length == 1 else 'Edits are' }} in progress.</strong>
+        Figures on this page may not include {{ 'the change' if edit_jobs|length == 1 else 'the changes' }} yet.
+        <ul class="mb-0">
+{%- for job in edit_jobs %}
+            <li>{{ job.label }}
+                {%- if job.status == 'queued' %} is waiting to start
+                {%- elif job.percent is not none %} ({{ job.percent }}%)
+                {%- endif %}
+                &ndash; <a href="{{ url_for('jobs.status', job_id=job.id, next=request.script_root ~ request.path) }}">Watch progress</a></li>
+{%- endfor %}
+        </ul>
+    </div>
+{%- endif %}
+{%- for category, message in get_flashed_messages(with_categories=true) %}
+    <div class="alert alert-{{ {'error': 'danger', 'message': 'info'}.get(category, category) }} alert-dismissible fade show" role="alert">
+        {{ message }}
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+{%- endfor %}
+</div>
+
+<div id="pagecontent">
+<!-- main page content -->
+{% block pagecontent %}
+{% endblock %}
+<!-- end main page content -->
+</div>
+
+</div> <!-- close "content -->
+
+<footer id="pagefooter">
+    Background Explorer version {{ bgexplorer_version() }} |
+    <a href="https://github.com/bloer/bgexplorer3/blob/master/LICENSE">License</a>
+</footer>
+{% endblock content %}
+
+{% block scripts %}
+        <!-- bootstrap required JS -->
+        {{ bootstrap.load_js() }}
+<!-- page-specific JavaScript -->
+{% block pagescripts %}
+{% endblock pagescripts %}
+
+{% endblock scripts %}
+{% endblock body%}
+</body>
+</html>

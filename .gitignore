@@ -1,5 +1,8 @@
 *~
 *.egg-info
 *.pyc
+.venv/
 
 .coverage
+.claude/
+PROGRESS_NOTES.md

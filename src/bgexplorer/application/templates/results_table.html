@@ -1,0 +1,8 @@
+{# The headings of the contributions table. Its rows come from the
+   `contributions` table endpoint (bgtables.showContributions) #}
+<table class="table table-sm table-hover">
+    <thead>
+        <tr><th>Component</th>{% for column in table.columns %}<th>{{ column.name }} [{{ unit_str(column.units) }}]</th>{% endfor %}</tr>
+    </thead>
+    <tbody></tbody>
+</table>

@@ -1,0 +1,149 @@
+{% extends "versionbase.html" %}
+{% block pageheader %}
+<div class="col-7">
+    <h1>{{ 'Branch' if version_record.editable else 'Tag' }} {{ g.active_version }} </h1>
+    <small class="mb-3">Last modified {{ pretty_date(version_record.modified) }}</small>
+</div>
+<div class="col-5 d-flex justify-content-end align-items-center">
+    <div class="dropdown me-1">
+        <button class="btn btn-outline-secondary dropdown-toggle" type="button" id="comparewith" data-bs-toggle="dropdown" aria-expanded="false">Compare</button>
+        <ul class="dropdown-menu" aria-labelledby="comparewith">
+            {%- for version in all_versions() if version.version_tag != g.active_version %}
+            <li><a class="dropdown-item" href="{{ url_for('compare_versions', **{'with': version.version_tag}) }}">with {{ version.version_tag }}</a></li>
+            {%- endfor %}
+        </ul>
+    </div>
+    <div class="dropdown me-1">
+        <button class="btn btn-outline-primary dropdown-toggle" id="actionslink" type="button" id="actions" data-bs-toggle="dropdown" aria-expanded="false">Actions</button>
+        <ul class="dropdown-menu dropdown-menu-end">
+            <li><a class="dropdown-item" id="exportlink" href="{{ url_for('export_version') }}" title="Download this version as a file">Export</a></li>
+            {% if has_role('editor') %}
+            <li><a class="dropdown-item" href="{{ url_for('versions.new', **{'from': g.active_version}) }}">Branch</a></li>
+            {% endif %}
+            {% if has_role('admin') %}
+            <li><a class="dropdown-item" href="{{ url_for('versions.new', type='tag', **{'from': g.active_version}) }}">Tag</a></li>
+            {% endif %}
+            {% if can_edit %}
+            <li><a class="dropdown-item text-warning" id="mergelink" href="{{ url_for('versions.merge') }}">Merge into</a></li>
+            {% endif %}
+            {% if can_edit and g.active_version != default_version %}
+            <li><a class="dropdown-item text-danger" href="{{ url_for('versions.delete') }}">Delete</a>
+            {% endif %}
+          </ul>
+    </div>
+</div>
+{% endblock %}
+{% block pagecontent %}
+{% if version_record.active_lock %}
+<div id="lockwarning" class="alert alert-warning d-flex align-items-center">
+    <div class="me-auto">This version is locked by {{ version_record.active_lock.reason }}
+        {%- if version_record.active_lock.user %} ({{ version_record.active_lock.user }}){% endif %}
+        since {{ pretty_date(version_record.active_lock.since) }}, so it can't be changed until that finishes.</div>
+    {% if has_role('admin') %}
+    <form method="post" action="{{ url_for('versions.unlock') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-sm btn-outline-danger" type="submit" title="Only clear a lock left behind by an operation that stopped">Clear lock</button>
+    </form>
+    {% endif %}
+</div>
+{% endif %}
+
+{{ version_record.description or '' }}
+<ul>
+    <li><a href="{{ url_for('component.overview') }}">Components</a></li>
+    <li><a href="{{ url_for('emissionspec.overview') }}">Emission Specs</a></li>
+    <li><a href="{{ url_for('hitefficiency.overview') }}">Hit Efficiencies</a></li>
+    <li><a href="{{ url_for('activatedmaterial.overview') }}">Activated Materials</a></li>
+</ul>
+<div class="d-flex align-items-center">
+    <h2 class="me-3">Settings</h2>
+    {% if can_edit %}
+    <a class="btn btn-outline-primary btn-sm" href="{{ url_for('edit_settings') }}">Edit settings</a>
+    {% endif %}
+</div>
+{% if settings.addsources %}
+<section>
+    <h3>Automatic sources</h3>
+    <table id="addsources" class="table">
+        <thead>
+            <tr><th>Source</th><th>Add source</th><th>Ratio</th><th>Ratio type</th><th>Comment</th></tr>
+        </thead>
+        <tbody>
+            {% for addsource in settings.addsources %}
+            <tr><td>{{ addsource.source }}</td><td>{{ addsource.newsource }}</td>
+                <td>{{ addsource.ratio }}</td><td>{{ addsource.ratiotype.name }}</td>
+                <td>{{ addsource.comment }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</section>
+{% endif %}
+
+<section>
+    <h3>Hit Efficiency Configuration</h3>
+    <dl class="row">
+        <dt class="col-sm-4">Extra table columns:</dt>
+        <dd class="col-sm-8">{{ settings.hiteffdbconfig.extra_columns or 'none' }}</dd>
+    </dl>
+    <h4>Display configuration</h4>
+    <table class="table" id="hiteffdbconfigtable">
+        <thead>
+            <tr><th>Key</th><th>Display name</th><th>Units</th><th>Description</th>
+                <th>Link to spectrum</th><th>Hide</th></tr>
+        </thead>
+        <tbody>
+            <tr><th colspan="6">Scalars</th></tr>
+            {% for key, cfg in settings.hiteffdbconfig.display_scalars.items() %}
+            <tr>
+                <td>{{ key }}</td><td>{{ cfg.display_name or '' }}</td><td>{{ cfg.display_unit }}</td>
+                <td>{{ cfg.description or '' }}</td><td>{{ cfg.link_spectrum or '' }}</td>
+                <td>{{ cfg.hide }}</td>
+            </tr>
+            {% endfor %}
+            <tr><th colspan="6">Spectra</th></tr>
+            {% for key, cfg in settings.hiteffdbconfig.display_spectra.items() %}
+            <tr>
+                <td>{{ key }}</td><td>{{ cfg.display_name or '' }}</td><td>{{ cfg.display_unit }}</td>
+                <td>{{ cfg.description or '' }}</td><td></td>
+                <td>{{ cfg.hide }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% if settings.hiteffdbconfig.rois %}
+    <h4>Regions of interest (ROIs)</h4>
+    <table class="table" id="roistable">
+        <thead>
+            <tr><th>Title</th><th>Spectrum</th><th>Range</th><th>Mode</th>
+                <th>Units</th><th>Hide</th></tr>
+        </thead>
+        <tbody>
+            {% for roi in settings.hiteffdbconfig.rois %}
+            <tr><td>{{ roi.title }}</td><td>{{ roi.spectrum }}</td>
+                <td>{{ roi.start }} - {{ roi.stop }}{% if roi.exclude %} (exc {{ roi.exclude }}){% endif %}</td>
+                <td>{{ roi.mode.name }} (binwidth={{ roi.binwidths }})</td>
+                <td>{{ roi.display_unit or '' }}</td><td>{{ roi.hide }}</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% endif %}
+</section>
+
+<section id="history">
+    <h2>History</h2>
+    {% if events %}
+    <table class="table table-sm">
+        <thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead>
+        <tbody>
+            {% for event in events %}
+            <tr><td title="{{ event.time }}">{{ pretty_date(event.time) }}</td>
+                <td>{{ event.user or '' }}</td><td>{{ event.summary }}</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% else %}
+    <p class="text-muted">No recorded events</p>
+    {% endif %}
+</section>
+{% endblock pagecontent %}

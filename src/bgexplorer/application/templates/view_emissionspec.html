@@ -1,0 +1,74 @@
+{% extends "viewbase.html" %}
+{%- import "utils.html" as utils -%}
+
+{% block viewheader %}
+    <h2>Emission source <small class="text-secondary">{{ g.object.name }}</small></h2>
+{% endblock %}
+
+{% block pagecontent %}
+<div class="row mb-3">
+    <div class="col-md-6 col-lg-4">
+        <h2>Info</h2>
+        {%- if g.object.owner %}
+        <p id="owner">Belongs to <a href="{{ url_for('component.view', object=g.object.owner) }}">{{ g.object.owner.name }}</a></p>
+        {%- endif %}
+        {{ utils.print_document(g.object, ['name', 'description', 'comment', 'category', 'multiplier', 'radiopurityid']) }}
+        {%- if g.object.extra_metadata %}
+        <h4>Extra metadata</h4>
+        {{ utils.print_document(g.object.extra_metadata) }}
+        {%- endif %}
+    </div>
+
+    <div class="col-md-12 col-lg-8">
+        <h2>Sources</h2>
+        {{ utils.print_doclist(g.object, 'sources', ['name', 'comment', 'rate', 'multiplier']) }}
+        {%- if g.object.material is defined %}
+        <h2>Cosmogenic activation</h2>
+        <p id="material">Material: <a href="{{ url_for('activatedmaterial.view', object=g.object.material) }}">{{ g.object.material.name }}</a></p>
+        {{ utils.print_doclist(g.object, 'periods') }}
+        {%- elif g.object.periods is defined %}
+        <h2>Radon exposure</h2>
+        {{ utils.print_doclist(g.object, 'periods') }}
+        {%- endif %}
+    </div>
+</div>
+{% if components %}
+<div class="row mb-3">
+    <h2>Associated with components</h2>
+    <table class="table">
+        <thead>
+            <tr>
+                <th>Name</th><th>Description</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for component in components %}
+            <tr class="component" data-id="{{ component.id }}" data-original_id="{{ component.original_id }}">
+                <td><a href="{{ url_for('component.view', object=component) }}">{{ component.name }}</a></td>
+                <td>{{ component.description }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+
+<div class="row">
+    {%- for subdoc in ['sample', 'request', 'measurement', 'publication'] -%}
+    {%- if subdoc in g.object %}
+    <div class="col-md-6 col-lg-4">
+        <h2>{{ subdoc | replace('_', ' ') | title }}</h2>
+        {{ utils.print_document(g.object[subdoc]) }}
+    </div>
+    {%- endif -%}
+    {%- endfor -%}
+
+</div>
+
+<div class="row mb-3">
+    <div class="col">
+        <h4>Other versions</h4>
+        {{ utils.other_versions(g.object) }}
+    </div>
+</div>
+{% endblock %}

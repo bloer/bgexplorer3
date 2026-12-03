@@ -1,0 +1,20 @@
+{% extends "view_"~clsname~".html" %}
+{% set activepage = "sourceterms" %}
+{% import "utils.html" as utils %}
+
+{% import "datatable.html" as datatable %}
+
+{% block pagecontent %}
+{% if clsname in ('component', 'emissionspec', 'hitefficiency') %}
+{{ utils.relativeto_banner(g.object, g.get('relativeto'), 'sourceterms') }}
+{% endif %}
+{{ utils.print_sourceterms(object_table_url(g.object, 'sourceterms')) }}
+{% endblock %}
+
+{% block pagestyle %}
+{{ datatable.styles() }}
+{% endblock %}
+
+{% block pagescripts %}
+{{ datatable.scripts() }}
+{% endblock %}

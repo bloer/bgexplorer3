@@ -1,0 +1,75 @@
+{% extends "viewbase.html" %}
+{%- import "utils.html" as utils -%}
+
+{% block viewheader %}
+    <h2>Hit Efficiency <small class="text-secondary">{{ g.object.source }} - {{ g.object.location }}</small></h2>
+{% endblock %}
+
+{% block pagecontent %}
+<div class="row mb-3">
+    <div class="col-md-6 col-lg-4">
+        <h2>Info</h2>
+        {{ utils.print_document(g.object, g.object._fields_ordered | reject('in', ['scalars', 'spectra', 'extra_metadata'] + derived_fields(doc_cls) | list)) }}
+    </div>
+
+    <div class="col-md-6 col-lg-4">
+        {%- if g.object.scalars -%}
+        <h3>Scalars</h3>
+        <dl class="row">
+            {%- for name, scalar in g.object.scalars.items() -%}
+            <dt class="col-4">{{ name }}</dt>
+            <dd class="col-8">{{ scalar | printquantity }}</dd>
+            {%- endfor -%}
+        </dl>
+        {%- endif -%}
+        {%- if g.object.rois -%}
+        <h3>ROIs</h3>
+        <dl class="row">
+            {%- for name, scalar in g.object.rois.items() -%}
+            <dt class="col-4">{{ name }}</dt>
+            <dd class="col-8">{{ scalar | printquantity }}</dd>
+            {%- endfor -%}
+        </dl>
+        {%- endif -%}
+    </div>
+    <div class="col-md-6 col-lg-4" id="spectra">
+        <h3>Spectra</h3>
+        <ul class="list-unstyled">
+            {%- for name in g.object.spectra_keys %}
+            <li class="spectrum">{{ name }}</li>
+            {%- else %}
+            <li class="text-secondary">No spectra</li>
+            {%- endfor %}
+        </ul>
+        {%- if can_edit %}
+        <p><a href="{{ url_for('.edit', object=g.object) }}#spectra">Import, rename or delete spectra</a></p>
+        {%- endif %}
+    </div>
+</div>
+
+{%- if g.object.spectra_keys %}
+<div class="row mb-3">
+    <div class="col">
+        <h3>Spectrum plots</h3>
+        <div id="spectrumplot" class="plotcontainer"></div>
+    </div>
+</div>
+{%- endif %}
+
+<div class="row mb-3">
+    <div class="col">
+        <h4>Other versions</h4>
+        {{ utils.other_versions(g.object) }}
+    </div>
+</div>
+
+{% endblock %}
+
+
+{% block scripts %}
+{{ super() }}
+{%- if g.object.spectra_keys and activepage == 'summary' %}
+{{ utils.plotscripts() }}
+<script>bgplots.spectrum('spectrumplot', {{ url_for('.spectra_json', object=g.object) | tojson }});</script>
+{%- endif %}
+{% endblock %}

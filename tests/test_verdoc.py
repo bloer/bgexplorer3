@@ -1,42 +1,56 @@
 import unittest
 from mongoengine import (connect, disconnect, StringField, ReferenceField,
+                         EmbeddedDocument, ListField, ValidationError,
                          CASCADE, NULLIFY, PULL)
 import mongomock
-from bgexplorer.models.verdoc import *
+from bgexplorer.versioning.verdoc import (
+    VersionedDocument, VersionedReferenceField, VersionedListField,
+    VersionedEmbeddedDocumentListField, get_active_version)
+from tests.dbutil import connect_test_db, reset_collections
 
 class A(VersionedDocument):
+    VERSION_REGISTER = False
     name = StringField()
 
 class B(VersionedDocument):
+    VERSION_REGISTER = False
     name = StringField()
     a = VersionedReferenceField(A)
 
 class C(VersionedDocument):
+    VERSION_REGISTER = False
     name = StringField()
     a = VersionedReferenceField(A, reverse_delete_rule=CASCADE)
 
 class C2(VersionedDocument):
+    VERSION_REGISTER = False
     name = StringField()
     a = VersionedReferenceField(A, reverse_delete_rule=NULLIFY)
 
 class C3(VersionedDocument):
+    VERSION_REGISTER = False
     name = StringField()
     a = ListField(VersionedReferenceField(A, reverse_delete_rule=PULL))
 
+class D(VersionedDocument):
+    VERSION_REGISTER = False
+    name = StringField()
+    a = VersionedListField(VersionedReferenceField(A))
 
+class Holder(EmbeddedDocument):
+    a = VersionedReferenceField(A)
 
-DROPONTEARDOWN = False
+class E(VersionedDocument):
+    VERSION_REGISTER = False
+    name = StringField()
+    holders = VersionedEmbeddedDocumentListField(Holder)
+
 
 
 class TestVersionedDocument(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # TODO: try to use mongo, and if it fails, switch to monomock
-        # and add an expected failure for all $merge pipelines
-        connect(uuidRepresentation='standard')
-        #connect('mongoenginetest', host='mongodb://localhost',
-        #        mongo_client_class=mongomock.MongoClient,
-        #        uuidRepresentation='stanard')
+        connect_test_db()
 
     @classmethod
     def tearDownClass(cls):
@@ -44,18 +58,7 @@ class TestVersionedDocument(unittest.TestCase):
 
     def setUp(self):
         self.default_tag = VersionedDocument.get_default_tag()
-        A.drop_collection()
-        B.drop_collection()
-        C.drop_collection()
-        C2.drop_collection()
-        C3.drop_collection()
-
-
-    def tearDown(self):
-        if DROPONTEARDOWN:
-            A.drop_collection()
-            B.drop_collection()
-            C.drop_collection()
+        reset_collections(A, B, C, C2, C3, D, E)
 
     def test1_creation(self):
         a1 = A(name="a1").save()
@@ -63,6 +66,21 @@ class TestVersionedDocument(unittest.TestCase):
         self.assertEqual(a1.name, a2.name)
         self.assertEqual(a1.id, a2.id)
         self.assertEqual(a2.original_id, a2.id)
+
+    def test1_empty_version_tags(self):
+        # a document in no version is invisible to every version, so it
+        # can't be saved, even without validation
+        for kwargs in ({}, {'validate': False}):
+            with self.subTest(**kwargs):
+                with self.assertRaisesRegex(ValidationError, 'version_tags'):
+                    A(name="a1", version_tags=[]).save(**kwargs)
+        self.assertEqual(A.objects.count(), 0)
+        # nor can an existing document lose all its tags
+        a1 = A(name="a1").save()
+        a1.version_tags = []
+        with self.assertRaisesRegex(ValidationError, 'version_tags'):
+            a1.save(validate=False)
+        self.assertEqual(A.objects.get().version_tags, [self.default_tag])
 
     def test2_reference(self):
         a1 = A(name="a1").save()
@@ -213,6 +231,44 @@ class TestVersionedDocument(unittest.TestCase):
         a1.update(pull__version_tags=self.default_tag)
         self.assertEqual(A.objects.count(), 0)
         self.assertEqual(C.objects.count(), 0)
+
+    def _edit_a1(self, a1):
+        """ Tag everything as v1, then edit a1 in the default tag so that
+        the two versions are stored in separate documents
+        """
+        for cls in (A, C3, D, E):
+            cls.create_tag('v1')
+        a1 = A.select_tag(self.default_tag).get(original_id=a1.original_id)
+        a1.name = "a1 changed"
+        a1.save()
+        self.assertEqual(A.objects.count(), 2)
+
+    def test10_versionref_list(self):
+        a1 = A(name="a1").save()
+        D(name="d1", a=[a1]).save()
+        self._edit_a1(a1)
+        self.assertEqual(D.objects.count(), 1)
+        self.assertEqual(D.select_tag('v1').get().a[0].name, "a1")
+        self.assertEqual(D.select_tag(self.default_tag).get().a[0].name,
+                         "a1 changed")
+
+    def test10_versionref_embedded_list(self):
+        a1 = A(name="a1").save()
+        E(name="e1", holders=[Holder(a=a1)]).save()
+        self._edit_a1(a1)
+        self.assertEqual(E.objects.count(), 1)
+        self.assertEqual(E.select_tag('v1').get().holders[0].a.name, "a1")
+        self.assertEqual(E.select_tag(self.default_tag).get().holders[0].a.name,
+                         "a1 changed")
+
+    def test10_embedded_active_version(self):
+        a1 = A(name="a1").save()
+        E(name="e1", holders=[Holder(a=a1)]).save()
+        A.create_tag('v1')
+        E.create_tag('v1')
+        e1 = E.select_tag('v1').get()
+        self.assertEqual(get_active_version(e1.holders[0]), 'v1')
+        self.assertIsNone(get_active_version(Holder(a=a1)))
 
 
 

@@ -1,0 +1,199 @@
+{%- macro styles() -%}
+<!-- css for jquery datatables -->
+<link rel="stylesheet" href="{{ url_for('static', filename='datatables.min.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='datatables.scroller.min.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='datatables.select.min.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='datatables_full_viewport.css') }}">
+{%- endmacro -%}
+
+{% macro scripts(initialize=true, tableid='dtable') %}
+<!-- libraries for jquery datatables -->
+<script src="{{ url_for('static', filename='jquery.min.js') }}"></script>
+<script src="{{ url_for('static', filename='datatables.min.js') }}"></script>
+<script src="{{ url_for('static', filename='datatables.scroller.min.js') }}"></script>
+<script src="{{ url_for('static', filename='datatables.select.min.js') }}"></script>
+<script src="{{ url_for('static', filename='bgtables.js') }}"></script>
+<!-- set good defaults for datatables -->
+<script>
+    if (typeof DataTable !== 'undefined') {
+        DataTable.defaults.paging = false;
+        DataTable.defaults.scrollY = "100%";
+        DataTable.defaults.scrollCollapse = true;
+        DataTable.defaults.scrollX = true;
+        DataTable.defaults.fixedColumns = true;
+        DataTable.defaults.order = [];
+        DataTable.defaults.dom = 'iftr';
+    }
+</script>
+{%- if initialize %}
+<script>
+    // a table with `data-ajax-url` gets its rows as typed json from a table
+    // endpoint (bgtables.dataTable), its columns from its headings; with
+    // `data-server-side` the endpoint also pages, sorts and searches them.
+    // Rows are selected with Select; bgtables.state holds the ids of the
+    // selected rows and their cell text (for the CSV export) however far the
+    // table is scrolled. Other tables are plain DataTables.
+    if (typeof DataTable !== 'undefined') {
+        document.querySelectorAll("table.datatable").forEach(function(table) {
+            if (table.dataset.ajaxUrl) {
+                bgtables.dataTable(table, table.dataset.ajaxUrl, table.dataset.serverSide === '1');
+            } else {
+                new DataTable(table, {columnDefs: [{targets: 0, orderable: false, searchable: false}]});
+            }
+        });
+    }
+    var _bar = document.getElementById('bulk-bar');
+    if (_bar) {
+        // the bar posts to the document API of its collection (which needs
+        // no CSRF token) and reloads the page, or goes on to the status page
+        // of a job that is still running
+        var _bulkButtons = ['bulk-clone', 'bulk-delete', 'bulk-delete-confirm']
+            .map(function(id) { return document.getElementById(id); });
+        var _bulkBusy = false;
+        async function _bulk(action) {
+            // one request at a time: a second click would clone or delete twice
+            if (_bulkBusy) return;
+            _bulkBusy = true;
+            _bulkButtons.forEach(function(b) { b.disabled = true; });
+            var leaving = false;    // the page is about to be replaced: keep the buttons off
+            try {
+                var response = await fetch(_bar.dataset.bulkApi + '/bulk/' + action, {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({ids: [...bgtables.state.selected]})
+                });
+                var reply = await response.json().catch(function() { return {}; });
+                if (response.status === 202 && reply.id) {
+                    // still running: the status page goes on to this page when it is done
+                    leaving = true;
+                    location.href = _bar.dataset.jobsStatus.replace('JOBID', encodeURIComponent(reply.id))
+                        + '?next=' + encodeURIComponent(location.pathname + location.search);
+                    return;
+                }
+                if (!response.ok) {
+                    alert((reply.error && reply.error.message) || 'The request failed (' + response.status + ')');
+                } else {
+                    if (reply.failed) {
+                        alert(reply.failed + ' failed:\n' + reply.results.filter(function(r) { return !r.ok; })
+                            .map(function(r) { return r.id + ': ' + r.error; }).join('\n'));
+                    }
+                    if (reply.succeeded) {
+                        // shown once the page has reloaded, as the status page does for a job
+                        sessionStorage.setItem('bulk-flash', (action === 'clone' ? 'Cloned ' : 'Deleted ')
+                            + reply.succeeded + (reply.succeeded === 1 ? ' item' : ' items'));
+                    }
+                }
+                leaving = true;
+                location.reload();
+            } catch (e) {
+                alert('The request failed: ' + e.message);
+            } finally {
+                _bulkBusy = leaving;
+                _bulkButtons.forEach(function(b) { b.disabled = leaving; });
+            }
+        }
+        var _flash = sessionStorage.getItem('bulk-flash');
+        if (_flash) {
+            sessionStorage.removeItem('bulk-flash');
+            var _note = document.createElement('div');
+            _note.className = 'alert alert-success alert-dismissible';
+            _note.setAttribute('role', 'alert');
+            _note.textContent = _flash;
+            var _close = document.createElement('button');
+            _close.type = 'button';
+            _close.className = 'btn-close';
+            _close.setAttribute('data-bs-dismiss', 'alert');
+            _note.appendChild(_close);
+            _bar.before(_note);
+        }
+        document.addEventListener('change', function(e) {
+            if (e.target.classList.contains('select-all') && bgtables.state.table) {
+                var checked = e.target.checked;
+                document.querySelectorAll('.select-all').forEach(function(cb) { cb.checked = checked; });
+                var rows = bgtables.state.table.rows({search: 'applied'});
+                checked ? rows.select() : rows.deselect();
+            }
+            // objects with class datatable-reload trigger refresh (needed to change form inputs
+            else if(e.target.classList.contains('datatable-reload') && bgtables.state.table){
+                bgtables.state.table.ajax.reload();
+            }
+        });
+        var _deleteModal = new bootstrap.Modal(document.getElementById('bulk-delete-modal'));
+        document.getElementById('bulk-delete').addEventListener('click', function() {
+            document.getElementById('bulk-delete-count').textContent = bgtables.state.selected.size;
+            _deleteModal.show();
+        });
+        document.getElementById('bulk-delete-confirm').addEventListener('click', async function() {
+            _deleteModal.hide();
+            await _bulk('delete');
+        });
+        document.getElementById('bulk-clone').addEventListener('click', function() { return _bulk('clone'); });
+        document.getElementById('bulk-export').addEventListener('click', function() {
+            var quote = function(text) { return '"' + text.replace(/"/g, '""') + '"'; };
+            var headers = bgtables.state.table.columns().header().toArray().slice(1).map(function(th) { return quote(th.textContent.trim()); }).join(',');
+            var rows = Array.from(bgtables.state.selected).map(function(id) { return bgtables.state.rowTexts.get(id).map(quote).join(','); });
+            var a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([[headers].concat(rows).join('\n')], {type: 'text/csv'}));
+            a.download = 'export.csv';
+            a.click();
+        });
+    }
+</script>
+{% endif -%}
+{% endmacro %}
+
+{#- `heads` is the markup of the `<th>` elements (data-field, data-render, ...).
+    With `ajax_url`, the rows are the typed json of that table endpoint and
+    the columns are built from `heads`; `data_format` ('latex') is the format
+    it is asked for. Otherwise the rows are `caller()`.
+    `bulk` adds the selection column and bar: true for the collection of the
+    page's blueprint, or the name of the collection of the documents in the
+    table, whose API the bar posts to -#}
+{% macro render(heads, tableid="dtable", bulk=false, ajax_url=none, server_side=false, data_format=none) %}
+{%- if bulk %}
+{%- set collection = bulk if bulk is string else none %}
+<div class="modal fade" id="bulk-delete-modal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">Confirm Delete</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                Delete <strong><span id="bulk-delete-count"></span> selected items</strong>? This cannot be undone.
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="button" class="btn btn-danger" id="bulk-delete-confirm">Delete</button>
+            </div>
+        </div>
+    </div>
+</div>
+<div id="bulk-bar" class="mb-2" style="visibility: hidden"
+     data-bulk-api="{{ document_api_url(collection) }}"
+     data-jobs-status="{{ url_for('jobs.status', job_id='JOBID') }}">
+    <button id="bulk-clone" class="btn btn-secondary btn-sm">Clone selected</button>
+    <button id="bulk-delete" class="btn btn-danger btn-sm">Delete selected</button>
+    <button id="bulk-export" class="btn btn-outline-secondary btn-sm">Export CSV</button>
+    <span id="bulk-count" class="ms-2 text-muted"></span>
+</div>
+{%- endif %}
+<table id="{{ tableid }}" class="table table-hover table-bordered table-sm  nowrap datatable" width="100%"
+    {%- if ajax_url %} data-ajax-url="{{ ajax_url }}"{% if server_side %} data-server-side="1"{% endif %}{% endif %}
+    {%- if data_format %} data-format="{{ data_format }}"{% endif %}>
+    <thead class="table-light">
+        <tr>
+            {%- if bulk %}<th style="width:1px"><input type="checkbox" class="select-all"></th>{% endif %}
+            {{ heads }}
+        </tr>
+    </thead>
+    <tbody>
+    {{ caller() }}
+    </tbody>
+</table>
+{% endmacro %}
+
+{#- an overview table; its rows come from the collection's `tabledata` endpoint -#}
+{% macro overview(collection, heads) %}
+{%- call render(heads, bulk=true, ajax_url=collection_table_url(collection, owned=request.args.get('owned'))) %}{% endcall %}
+{% endmacro %}
