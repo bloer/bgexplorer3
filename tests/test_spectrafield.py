@@ -1,5 +1,7 @@
 import os
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 from mongoengine import (Document, StringField, ListField, MapField,
                          queryset_manager, disconnect)
@@ -427,6 +429,31 @@ class TestFetchMode(unittest.TestCase):
                              {'BGEXPLORER_SPECTRA_FETCH': 'strcit'}):
             with self.assertRaises(ValueError):
                 fetch_mode()
+
+
+class TestNoBackdoor(unittest.TestCase):
+    def test_spectra_data_is_read_only_through_the_facade(self):
+        # `_data['spectra']` and `to_mongo()['spectra']` show a spectrum that
+        # was left out of the query as missing, instead of raising
+        src = Path(__file__).resolve().parent.parent / 'src'
+        pattern = re.compile(
+            r"""_data(\[|\.get\()\s*['"]spectra['"]"""
+            r"""|to_mongo\([^)]*\)\s*(\[|\.get\()\s*['"]spectra['"]""")
+        allowed = {'spectrafield.py', 'hiteff.py'}
+        found = [f'{path.name}:{n}'
+                 for path in src.rglob('*.py') if path.name not in allowed
+                 for n, line in enumerate(path.read_text().splitlines(), 1)
+                 if pattern.search(line)]
+        self.assertEqual(found, [])
+
+    def test_the_pattern_finds_what_it_is_for(self):
+        pattern = re.compile(
+            r"""_data(\[|\.get\()\s*['"]spectra['"]"""
+            r"""|to_mongo\([^)]*\)\s*(\[|\.get\()\s*['"]spectra['"]""")
+        for line in ("x = doc._data['spectra']", 'doc._data.get("spectra")',
+                     "doc.to_mongo()['spectra']"):
+            self.assertTrue(pattern.search(line), line)
+        self.assertFalse(pattern.search("doc._data['spectra_keys']"))
 
 
 class TestSpectraClass(unittest.TestCase):
