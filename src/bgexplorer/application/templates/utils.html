@@ -15,7 +15,8 @@
 <th data-field="hiteffs">Hit Efficiencies</th>
 {% endset %}
 <div class="form-check float-end">
-    <input type="checkbox" class="form-check-input" id="filter-nohiteff">
+    <input type="checkbox" class="form-check-input datatable-query-arg datatable-reload"
+           id="filter-nohiteff" name="nohiteff" value="1">
     <label class="form-check-label" for="filter-nohiteff">Only without hit efficiencies</label>
 </div>
 {% call datatable.render(heads, bulk='sourceterm', ajax_url=data_url, server_side=true) %}{% endcall %}

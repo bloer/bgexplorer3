@@ -33,7 +33,6 @@
     // Rows are selected with Select; bgtables.state holds the ids of the
     // selected rows and their cell text (for the CSV export) however far the
     // table is scrolled. Other tables are plain DataTables.
-    var _bar = document.getElementById('bulk-bar');
     if (typeof DataTable !== 'undefined') {
         document.querySelectorAll("table.datatable").forEach(function(table) {
             if (table.dataset.ajaxUrl) {
@@ -43,6 +42,7 @@
             }
         });
     }
+    var _bar = document.getElementById('bulk-bar');
     if (_bar) {
         // the bar posts to the document API of its collection (which needs
         // no CSRF token) and reloads the page, or goes on to the status page
@@ -112,6 +112,10 @@
                 document.querySelectorAll('.select-all').forEach(function(cb) { cb.checked = checked; });
                 var rows = bgtables.state.table.rows({search: 'applied'});
                 checked ? rows.select() : rows.deselect();
+            }
+            // objects with class datatable-reload trigger refresh (needed to change form inputs
+            else if(e.target.classList.contains('datatable-reload') && bgtables.state.table){
+                bgtables.state.table.ajax.reload();
             }
         });
         var _deleteModal = new bootstrap.Modal(document.getElementById('bulk-delete-modal'));

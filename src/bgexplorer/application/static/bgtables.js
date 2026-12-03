@@ -225,6 +225,19 @@ var bgtables = window.bgtables || (function(){
         return Array.from(paths);
     }
 
+    /* any input on the page with class datatable-query-arg is appended
+     * to the ajax query
+     */
+    function classQueryParams(q='.datatable-query-arg'){
+        const elements = Array.from(document.querySelectorAll(q));
+        return elements.reduce(function(obj, element){
+            if(element.checked || element.type != "checkbox"){
+                obj[element.name] = element.value;
+            }
+            return obj;
+        }, {});
+    }
+
     /* A page can register more: bgtables.renderers.mine = (row, spec) => cell */
     const renderers = {
         /* the texts of the fields joined by a space; one field keeps its own
@@ -334,6 +347,7 @@ var bgtables = window.bgtables || (function(){
         const format = table.dataset.format || 'plain';
         return function(params){
             const request = {fields: fields, format: format};
+            Object.assign(request, classQueryParams());
             if(!serverSide)
                 return request;
             request.draw = params.draw;
