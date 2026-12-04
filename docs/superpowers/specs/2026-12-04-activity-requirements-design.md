@@ -10,7 +10,7 @@ assay values.
 ## Decisions (agreed with the user)
 
 - Sources are **virtual**: computed in memory per request and identically for
-  every requested component. Existing assays and SourceTerms are ignored.
+  every leaf component evaluated. Existing assays and SourceTerms are ignored.
   Nothing is persisted and the terms cache is not used.
 - The target is **per-component**: each row answers "what activity would this
   component alone need to hit the target". No subtree sums, no budget shares.
@@ -43,9 +43,14 @@ fieldset in `edit_settings.html`, `SETTINGS_FIELDS` in `api.py`, the
 
 A pure function next to `models/budget/bom.py` (working name
 `activity_requirements()`), returning a data-only dataclass in the BoM style
-with one row per (component, entry, matching HitEfficiency).
+with one row per (leaf component, entry, matching HitEfficiency).
 
-For each requested component and each entry:
+The input is one component. The function evaluates only **leaf components**
+(non-Assembly), so no multiplier is ever taken from an Assembly. A leaf
+component yields itself. An Assembly yields every leaf in its subtree, found
+by walking `Assembly.children`.
+
+For each leaf and each entry:
 
 1. Resolve the location from the component (`inherited_location`) plus the
    entry override.
@@ -54,11 +59,14 @@ For each requested component and each entry:
    efficiency" row.
 3. `required = target_rate / (hit_roi * multiplier_value * copies)`.
 
-`copies` is the summed placement weight of the component under the
-`relativeto` assembly. It is found by walking the `Assembly.children`
-placements directly, not via SourceTerms. With no `relativeto`, copies is 1.
-`relativeto` is otherwise handled as elsewhere (`application/relativeto.py`,
-`budget_root`).
+`copies` is the sum, over every placement path from the `relativeto` root down
+to the leaf that passes through the requested component, of the product of the
+placement weights along the path. This mirrors how `find_sourceterms` scopes
+terms (`assemblyRoot` plus `assemblyPath__component`), but it is computed by
+walking `Assembly.children` placements directly, not via SourceTerms. With no
+`relativeto`, the root is the requested component itself, so a leaf requested
+on its own has copies 1. `relativeto` is otherwise handled as elsewhere
+(`application/relativeto.py`, `budget_root`).
 
 ### Uncertainties (important)
 
@@ -88,19 +96,21 @@ strictly, per `AGENTS.md`. Add a short note to `docs/uncertainties.md`.
 
 ## Report, API and UI
 
-- API first (`AGENTS.md`): an object table `activityrequirements`, registered
-  in `table_api.py` with `@object_table(..., ('component',))`, and typed cells
-  in `application/tables.py`. It takes `ids`, `relativeto`, `roi`, `rate`
-  (with unit) and `hit_basis`. A bulk selection of ids may be long, so accept
-  POST or a saved-selection token if the URL length is a problem (decide
-  while implementing).
-- Page `view_activityrequirements.html` loads the table asynchronously (as
+- The report is for **one component** (a leaf, or an Assembly covering all its
+  leaf descendants). There is no multi-component selection and no bulk button
+  on the components overview.
+- API first (`AGENTS.md`): the report data comes from an object table
+  `activityrequirements`, registered in `table_api.py` with
+  `@object_table(..., ('component',))`, and typed cells in
+  `application/tables.py`. The object is the component id in the URL. The
+  query takes `relativeto`, `roi`, `rate` (with unit) and `hit_basis`. All
+  inputs are small, so plain GET query parameters are enough.
+- The web page calls that endpoint and holds no calculation logic. Page
+  `view_activityrequirements.html` loads the table asynchronously (as
   `view_billofmaterials.html` does). It has the relativeto picker, with a new
   entry in `TARGETS` in `relativeto.py`, and a form for ROI (from
   `hiteffdbconfig.rois`), rate and unit.
-- Entry points: a new bulk button in the components overview
-  (`datatable.html` `#bulk-bar`) that opens the page with the selected ids,
-  and a link from the component view page (a tab or button in `viewbase.html`).
+- Entry point: a tab or button on the component view page (`viewbase.html`).
 - Reading only, so no job is needed. Nothing is mutated.
 
 ## Later: subclasses
@@ -114,9 +124,12 @@ else. A function with a swappable final step is enough, not a class hierarchy.
 
 Follow the `tests/test_bom.py` fixtures. Cases:
 
-- bulk and surface entries (location suffix) on one component,
+- bulk and surface entries (location suffix) on one leaf component,
 - a component with no assays at all,
-- `relativeto` with a component placed several times (copies),
+- an Assembly requested: rows only for its leaf descendants, none for the
+  Assembly or intermediate Assemblies,
+- `relativeto` with a leaf placed several times (copies), including copies
+  that only count paths through the requested component,
 - no matching hit efficiency,
 - a hit efficiency that is a limit (`is_limit`, no divide-by-zero),
 - `hit_basis=upper90` vs `nominal`,
@@ -126,6 +139,5 @@ Follow the `tests/test_bom.py` fixtures. Cases:
 
 ## Open items for implementation
 
-- Whether `Multiplier.getvalue` on an Assembly includes its children. Follow
-  the existing behavior and document it.
-- Selection transport for large bulk selections (see above).
+None known. If the leaf-only rule or the copies walk turns up a surprise
+(e.g. a placement cycle or a very deep tree), stop and revisit this spec.
