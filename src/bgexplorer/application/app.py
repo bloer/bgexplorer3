@@ -36,6 +36,7 @@ from ..versioning.history import recent_events
 from .forms import input_type, input_value, field_kind
 from . import auth, relativeto
 from . import jobs as appjobs
+from .. import __version__
 
 from ..models.asymmetric import AsymmetricUncertainty
 log = logging.getLogger(__name__)
@@ -240,7 +241,7 @@ def create_app(config_file=None, config=None):
 
     @app.template_global()
     def bgexplorer_version():
-        return importlib.metadata.version('bgexplorer')
+        return __version__
 
     @app.template_global()
     def all_source_names():
