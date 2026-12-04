@@ -26,6 +26,9 @@ jobs:
       BGEXPLORER_TEST_EXAMPLES: ${{ matrix.python-version == '3.12' && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the package version comes from the git tags
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}

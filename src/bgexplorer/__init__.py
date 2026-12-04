@@ -1,4 +1,10 @@
 import importlib
+from importlib.metadata import PackageNotFoundError, version as _version
+
+try:
+    __version__ = _version('bgexplorer')
+except PackageNotFoundError:  # running from a source tree that isn't installed
+    __version__ = 'unknown'
 
 # Loaded on first use, so that subpackages such as `bgexplorer.versioning`
 # can be imported without the web application and the models

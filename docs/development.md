@@ -110,6 +110,25 @@ Known gap: when `norm` is edited on a hit efficiency whose spectra are not all
 loaded, the check that the ROIs' units still agree with the new `norm` is
 skipped, because the ROIs can't be evaluated without the spectra.
 
+## Package version
+
+The version is not written in `pyproject.toml`; `hatch-vcs` takes it from the
+latest git tag when the package is built or installed, ignoring a leading `v`
+(tag `v3.0a2` gives `3.0a2`; commits after it give e.g. `3.0a3.dev5+g1a2b3c4`).
+It is available as `bgexplorer.__version__`. To release, tag the commit
+(`git tag v3.0`). An editable install keeps the version it had when it was
+installed, so reinstall to refresh it after tagging.
+
+Builds without git history can't detect the version and fail unless
+`SETUPTOOLS_SCM_PRETEND_VERSION` is set. Shallow clones (e.g. CI) need the
+tags: use `fetch-depth: 0` with `actions/checkout`. The Docker build excludes
+`.git`, so it takes the version from the `BGEXPLORER_VERSION` build argument
+(default `0+unknown`):
+
+```sh
+BGEXPLORER_VERSION=$(uvx setuptools-scm) docker compose build
+```
+
 ## Running the tests
 
 Install with the development extras, then run pytest:

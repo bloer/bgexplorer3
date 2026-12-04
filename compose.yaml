@@ -6,7 +6,12 @@
 # at http://localhost:8000/bgexplorer/, add compose.proxy.yaml
 services:
   web:
-    build: .
+    build:
+      context: .
+      args:
+        # the build has no git history; to report the real version, run e.g.
+        # BGEXPLORER_VERSION=$(uvx setuptools-scm) docker compose build
+        BGEXPLORER_VERSION: ${BGEXPLORER_VERSION:-0+unknown}
     image: bgexplorer
     restart: unless-stopped
     ports:

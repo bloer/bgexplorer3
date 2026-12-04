@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "bgexplorer"
-version = "3.0a2"
+dynamic = ["version"]
 authors = [
   { name="Ben Loer", email="ben.loer@pnnl.gov" },
 ]
@@ -48,6 +48,11 @@ server = ["gunicorn"]
 "Homepage" = "https://github.com/bloer/bgexplorer3"
 "Bug Tracker" = "https://github.com/bloer/bgexplorer3/issues"
 "Documentation" = "https://bloer.github.io/bgexplorer3"
+
+# the version comes from the latest git tag (a leading "v" is ignored); set
+# SETUPTOOLS_SCM_PRETEND_VERSION to build without a git checkout
+[tool.hatch.version]
+source = "vcs"
 
 # hatchling includes all non-gitignored files in the package (templates,
 # static, example data) by default
