@@ -13,10 +13,16 @@ to show/hide different columns, use different notes, etc.
 ## Structure
 - MongoEngine ORM, with most classes inheriting from VersionedDocument to allow in-DB version control.
 - Flask
-- Docker (not yet implemented)
+- Docker
 - numpy/matplotlib for histogram calculations and plotting
 - AsymmetricUncertainty based on python uncertainties package, modified to handle upper limits (common from material assays) in a non-statistical way.
 - strict enforcement of units with pint
+- all data mutations must be done by the job queue rather than directly in the endpoint handler
+
+## Code style
+- Prefer the mongoengine interface over raw pymongo
+- The application should be API-first. Most of the time, html seen by users should use API endpoints for any mutation or data access.
+- Only compose data inline in templates when it is known to be cheap, such as user profiles. Large data should always be retrieved asynchronously, using the DataTables ajax where appropriate.
 
 
 ## History
