@@ -1,3 +1,4 @@
+{%- import "forms.html" as forms with context -%}
 {%- macro styles() -%}
 <!-- css for jquery datatables -->
 <link rel="stylesheet" href="{{ url_for('static', filename='datatables.min.css') }}">
@@ -50,17 +51,20 @@
         var _bulkButtons = ['bulk-clone', 'bulk-delete', 'bulk-delete-confirm']
             .map(function(id) { return document.getElementById(id); });
         var _bulkBusy = false;
-        async function _bulk(action) {
+        // `body` is {ids}, of the selected rows by default, and {ids, from_version}
+        // to clone from another version
+        async function _bulk(action, body) {
             // one request at a time: a second click would clone or delete twice
             if (_bulkBusy) return;
             _bulkBusy = true;
             _bulkButtons.forEach(function(b) { b.disabled = true; });
             var leaving = false;    // the page is about to be replaced: keep the buttons off
+            body = body || {ids: [...bgtables.state.selected]};
             try {
                 var response = await fetch(_bar.dataset.bulkApi + '/bulk/' + action, {
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({ids: [...bgtables.state.selected]})
+                    body: JSON.stringify(body)
                 });
                 var reply = await response.json().catch(function() { return {}; });
                 if (response.status === 202 && reply.id) {
@@ -77,10 +81,15 @@
                         alert(reply.failed + ' failed:\n' + reply.results.filter(function(r) { return !r.ok; })
                             .map(function(r) { return r.id + ': ' + r.error; }).join('\n'));
                     }
+                    if (reply.dropped_refs && reply.dropped_refs.length) {
+                        alert('Links dropped, to documents not in this version:\n'
+                            + reply.dropped_refs.map(function(d) { return d.join(': '); }).join('\n'));
+                    }
                     if (reply.succeeded) {
                         // shown once the page has reloaded, as the status page does for a job
                         sessionStorage.setItem('bulk-flash', (action === 'clone' ? 'Cloned ' : 'Deleted ')
-                            + reply.succeeded + (reply.succeeded === 1 ? ' item' : ' items'));
+                            + reply.succeeded + (reply.succeeded === 1 ? ' item' : ' items')
+                            + (body.from_version ? " from '" + body.from_version + "'" : ''));
                     }
                 }
                 leaving = true;
@@ -107,7 +116,8 @@
             _bar.before(_note);
         }
         document.addEventListener('change', function(e) {
-            if (e.target.classList.contains('select-all') && bgtables.state.table) {
+            // the header checkbox of the picker in the dialog is the picker's
+            if (e.target.classList.contains('select-all') && bgtables.state.table && !e.target.closest('.modal')) {
                 var checked = e.target.checked;
                 document.querySelectorAll('.select-all').forEach(function(cb) { cb.checked = checked; });
                 var rows = bgtables.state.table.rows({search: 'applied'});
@@ -136,6 +146,33 @@
             a.href = URL.createObjectURL(new Blob([[headers].concat(rows).join('\n')], {type: 'text/csv'}));
             a.download = 'export.csv';
             a.click();
+        });
+        // the documents as the API gives them, one request each
+        document.getElementById('bulk-export-json').addEventListener('click', async function() {
+            try {
+                var texts = await Promise.all([...bgtables.state.selected].map(async function(id) {
+                    var response = await fetch(_bar.dataset.bulkApi + '/' + id);
+                    if (!response.ok) throw new Error(id + ': ' + response.status);
+                    return response.text();
+                }));
+                var a = document.createElement('a');
+                a.href = URL.createObjectURL(new Blob(['[' + texts.join(',') + ']'], {type: 'application/json'}));
+                a.download = 'export.json';
+                a.click();
+            } catch (e) {
+                alert('The export failed: ' + e.message);
+            }
+        });
+        document.querySelectorAll('[data-clone-from]').forEach(function(item) {
+            item.addEventListener('click', function(e) {
+                e.preventDefault();
+                showReferencePicker(item.dataset.collection, item.dataset.tableUrl, {
+                    multiple: true,
+                    onPick: function(picks) {
+                        _bulk('clone', {ids: picks.map(function(p) { return p.id; }), from_version: item.dataset.cloneFrom});
+                    }
+                });
+            });
         });
     }
 </script>
@@ -175,6 +212,7 @@
     <button id="bulk-clone" class="btn btn-secondary btn-sm">Clone selected</button>
     <button id="bulk-delete" class="btn btn-danger btn-sm">Delete selected</button>
     <button id="bulk-export" class="btn btn-outline-secondary btn-sm">Export CSV</button>
+    <button id="bulk-export-json" class="btn btn-outline-secondary btn-sm">Export JSON</button>
     <span id="bulk-count" class="ms-2 text-muted"></span>
 </div>
 {%- endif %}
@@ -191,6 +229,26 @@
     {{ caller() }}
     </tbody>
 </table>
+{% endmacro %}
+
+{#- the Clone from version button of an overview page, for editors: each
+    version opens the picker on that version's table, and what is ticked is
+    copied here. The page must import this file with context, as the
+    picker's headings read the settings -#}
+{% macro clone_from_version(collection) %}
+<div class="dropdown me-1">
+    <button class="btn btn-outline-success dropdown-toggle" type="button" id="clonefrom" data-bs-toggle="dropdown" aria-expanded="false">Clone from version</button>
+    <ul class="dropdown-menu" aria-labelledby="clonefrom">
+        {%- for version in all_versions() if version.version_tag != g.active_version %}
+        <li><a class="dropdown-item" href="#" data-clone-from="{{ version.version_tag }}" data-collection="{{ collection }}"
+               data-table-url="{{ url_for('api.collection_tabledata', active_version=version.version_tag, collection=collection) }}">{{ version.version_tag }}</a></li>
+        {%- else %}
+        <li><span class="dropdown-item-text text-muted">No other versions</span></li>
+        {%- endfor %}
+    </ul>
+</div>
+{{ forms.modal() }}
+{{ forms.formscripts() }}
 {% endmacro %}
 
 {#- an overview table; its rows come from the collection's `tabledata` endpoint -#}

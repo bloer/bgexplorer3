@@ -6,6 +6,7 @@ Chromium's system libraries are installed somewhere unusual, point
 BGEXPLORER_BROWSER_LIBS at them (it is added to the browser's
 LD_LIBRARY_PATH).
 """
+import json
 import os
 import threading
 import unittest
@@ -691,6 +692,65 @@ class TestTablesInBrowser(BrowserTestCase):
         page.wait_for_selector('#selectReferenceModalBody:has-text("Could not load")')
         # the console reports the failed request
         self.errors[:] = [e for e in self.errors if '(NOT FOUND)' not in e]
+
+
+class TestCloneAndExportInBrowser(BrowserTestCase):
+    """ Clone from version and Export JSON on an overview page """
+    def setUp(self):
+        super().setUp()
+        vc.create_version('main')
+        vc.create_version('b', 'main')
+        # after the branch, so each is in its own version only
+        for name in ('own', 'own2'):
+            Component(name=name, mass='1 kg', version_tag='main').save()
+        for name in ('x1', 'x2', 'x3'):
+            Component(name=name, mass='1 kg', version_tag='b').save()
+
+    def names(self, version):
+        return sorted(c.name for c in Component.select_version(version))
+
+    def test_clone_from_version(self):
+        page = self.open(self.url('component.overview'))
+        page.wait_for_selector('#dtable tbody td.select-checkbox')
+        page.click('#clonefrom')
+        # not the version of the page
+        self.assertEqual(page.locator('[data-clone-from]').evaluate_all(
+            "items => items.map(i => i.dataset.cloneFrom)"), ['b'])
+        page.click('[data-clone-from="b"]')
+        page.wait_for_selector('#selectReferenceModal.show')
+        rows = '#selectReferenceModalBody tbody tr'
+        page.wait_for_selector(rows + ' a')
+        page.wait_for_timeout(500)
+        self.assertEqual(page.locator(rows + ' a').all_inner_texts(),
+                         ['x1', 'x2', 'x3'])
+        # the header checkbox of the picker ticks the picker's rows only
+        page.locator('#selectReferenceModal .dataTables_scrollHead '
+                     '.select-all').check()
+        self.assertIn('3 selected', page.inner_text('#selectReferenceSummary'))
+        self.assertEqual(page.locator('#dtable tbody tr.selected').count(), 0)
+        self.assertEqual(page.evaluate('bgtables.state.selected.size'), 0)
+        page.locator(rows, has_text='x3').locator('td.select-checkbox').click()
+        page.click('#selectReferenceAdd')
+        page.wait_for_selector('.alert-success:has-text("Cloned 2 items from \'b\'")')
+        self.assertEqual(self.names('main'), ['own', 'own2', 'x1', 'x2'])
+        self.assertEqual(self.names('b'), ['x1', 'x2', 'x3'])
+        # the copies are new items, which the table lists
+        page.wait_for_selector('#dtable tbody td:nth-child(2) a')
+        self.assertEqual(sorted(page.locator('#dtable tbody td:nth-child(2) a'
+                                             ).all_inner_texts()),
+                         ['own', 'own2', 'x1', 'x2'])
+
+    def test_export_json(self):
+        page = self.open(self.url('component.overview'))
+        page.wait_for_selector('#dtable tbody td.select-checkbox')
+        for row in range(2):
+            page.locator('#dtable tbody td.select-checkbox').nth(row).click()
+        with page.expect_download() as download:
+            page.click('#bulk-export-json')
+        self.assertEqual(download.value.suggested_filename, 'export.json')
+        with open(download.value.path(), encoding='utf-8') as f:
+            documents = json.load(f)
+        self.assertEqual(sorted(d['name'] for d in documents), ['own', 'own2'])
 
 
 class TestEmissionSpecEditor(BrowserTestCase):

@@ -1,4 +1,4 @@
-{%- import "datatable.html" as datatable -%}
+{%- import "datatable.html" as datatable with context -%}
 {%- import "overview_heads.html" as heads with context -%}
 {% extends "versionbase.html" %}
 
@@ -32,6 +32,7 @@
         <li><a class="dropdown-item" id="newradiopurity" href="{{ url_for('radiopurity.search') }}">Import from radiopurity.org</a></li>
         <li><a class="dropdown-item" id="import" href="{{ url_for('.import_') }}">Import from file</a></li>
     </ul>
+    {{ datatable.clone_from_version('emission') }}
     {%- endif %}
 </div>
 {% endblock %}

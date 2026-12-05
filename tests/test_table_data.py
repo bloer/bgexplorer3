@@ -422,9 +422,11 @@ HEAD_FIELDS = re.compile(r'data-(field|fields|href|note|badge)="([^"]*)"')
 
 
 def header_fields(html):
-    """ The field paths the ``<th>`` of a page ask for, as the browser sends them """
+    """ The field paths the ``<th>`` of a page ask for, as the browser sends them
+    (not those of the templates, the headings of the picker's tables) """
     paths = []
-    for head in HEAD.findall(html):
+    for head in HEAD.findall(re.sub(r'<template\b.*?</template>', '', html,
+                                    flags=re.S)):
         for key, value in HEAD_FIELDS.findall(head):
             paths += value.split(',') if key == 'fields' else [value]
     return list(dict.fromkeys(paths))
