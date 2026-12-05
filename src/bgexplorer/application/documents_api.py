@@ -428,18 +428,41 @@ def bulk_ids() -> list:
     return ids
 
 
+def bulk_source(action: str, cls, tag: str):
+    """ The `from_version` of a bulk request, the version that a clone copies
+    its documents from, or None """
+    source = get_json_object().get('from_version')
+    if source is None:
+        return None
+    if action != 'clone' or cls.VERSION_DERIVED:
+        raise APIError("from_version only applies to cloning documents",
+                       fields={'from_version': "not allowed here"})
+    if not isinstance(source, str):
+        raise APIError("from_version must be a version name",
+                       fields={'from_version': "must be a string"})
+    get_version_record(source)
+    if source == tag:
+        raise APIError("Choose another version to clone from",
+                       fields={'from_version': "must be another version"})
+    return source
+
+
 def bulk_result(result: dict) -> dict:
     """ The public form of a bulk kind's result: the outcome of each item
     (and the id of the copy a clone made), without the page urls and flash
-    messages the kinds also return """
+    messages the kinds also return. A clone from another version lists the
+    copies by their own ids, and what it dropped """
     rows = []
     for item in result['results']:
         row = {'id': item['id'], 'ok': item['ok'], 'error': item['error']}
         if item.get('copy'):
             row['copy'] = item['copy']
         rows.append(row)
-    return {'results': rows, 'succeeded': result['succeeded'],
-            'failed': result['failed']}
+    public = {'results': rows, 'succeeded': result['succeeded'],
+              'failed': result['failed']}
+    if 'dropped_refs' in result:
+        public['dropped_refs'] = result['dropped_refs']
+    return public
 
 
 def resolve(collection: str):
@@ -568,7 +591,12 @@ def add_document_routes(api):
         cls, tag = resolve(collection)
         check_editable(tag)
         ids = bulk_ids()
-        if cls.VERSION_DERIVED:
+        source = bulk_source(action, cls, tag)
+        if source:
+            kind, params = 'clone_from_version', {
+                'cls': cls.__name__, 'version': tag, 'from_version': source,
+                'ids': ids}
+        elif cls.VERSION_DERIVED:
             kind, params = f'sourceterms_bulk_{action}', {
                 'version': tag, 'ids': ids}
         else:

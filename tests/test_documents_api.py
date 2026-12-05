@@ -1338,6 +1338,98 @@ class TestBulk(DocCase):
             f'{API}/versions/main/sourceterm')
 
 
+class TestBulkCloneFromVersion(DocCase):
+    def setUp(self):
+        super().setUp()
+        vc.create_version('b', 'main')
+        # only in b: a spec, and a component that uses it and `self.spec`
+        self.spec_b = EmissionSpec(name='s2', version_tag='b', sources=[
+            EmissionSource(name='Co60', rate='1 mBq/kg')]).save()
+        self.comp_b = Component(name='c2', mass='2 kg', version_tag='b',
+                                specs=[self.spec]).save()
+        self.comp_b.attach(self.spec_b)
+        self.comp_b.save()
+
+    def clone(self, collection, docs, version='main', source='b', **body):
+        return self.client.post(
+            self.url(collection, 'bulk', '/clone', version),
+            json={'ids': [self.pid(d) for d in docs],
+                  'from_version': source, **body})
+
+    def test_the_picks_are_copied_as_new_items(self):
+        r = self.clone('emission', [self.spec_b])
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual((body['succeeded'], body['failed']), (1, 0))
+        self.assertEqual(body['dropped_refs'], [])
+        copy = EmissionSpec.select_version('main').get(name='s2')
+        self.assertEqual(body['results'][0]['id'], self.pid(copy))
+        self.assertNotEqual(copy.original_id, self.spec_b.original_id)
+        self.assertEqual(copy.version_tags, ['main'])
+        self.assertEqual(EmissionSpec.objects.get(
+            original_id=self.spec_b.original_id).version_tags, ['b'])
+
+    def test_a_link_to_what_the_target_lacks_is_dropped_and_reported(self):
+        r = self.clone('component', [self.comp_b])
+        body = r.get_json()
+        self.assertEqual(body['succeeded'], 1, body)
+        self.assertEqual(len(body['dropped_refs']), 1)
+        copy = Component.select_version('main').get(name='c2')
+        self.assertEqual({e.spec.original_id for e in copy.spec_entries},
+                         {self.spec.original_id})
+
+    def test_links_among_the_picks_follow_the_copies(self):
+        child = Component(name='c3', mass='1 kg', version_tag='b').save()
+        parent = Assembly(name='a2', version_tag='b',
+                          children=[Placement(component=child)]).save()
+        body = self.clone('component', [parent, child]).get_json()
+        self.assertEqual((body['succeeded'], body['dropped_refs']), (2, []))
+        new_child = Component.select_version('main').get(name='c3')
+        new_parent = Assembly.select_version('main').get(name='a2')
+        self.assertNotEqual(new_child.original_id, child.original_id)
+        self.assertEqual(new_parent.children[0].component.original_id,
+                         new_child.original_id)
+
+    def test_the_spectra_of_a_hit_efficiency_are_copied(self):
+        body = self.clone('hiteff', [self.hiteff]).get_json()
+        self.assertEqual(body['succeeded'], 1, body)
+        copies = [h for h in HitEfficiency.select_version('main').all_fields()
+                  if h.original_id != self.hiteff.original_id]
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(list(copies[0].spectra), ['s1'])
+
+    def test_what_is_not_there_fails_that_item_only(self):
+        r = self.client.post(
+            self.url('component', 'bulk', '/clone'),
+            json={'ids': [self.pid(self.comp_b), 'nonsense',
+                          str(ObjectId()), self.pid(self.spec_b)],
+                  'from_version': 'b'})
+        self.assertEqual(r.status_code, 200, r.get_data(as_text=True))
+        body = r.get_json()
+        self.assertEqual((body['succeeded'], body['failed']), (1, 3))
+        self.assertTrue(all(row['error'] for row in body['results']
+                            if not row['ok']))
+
+    def test_refused_requests_make_no_job(self):
+        vc.create_tag('v1', 'main')
+        before = job_models.Job.objects.count()
+        ids = [self.pid(self.comp_b)]
+        for name, collection, action, version, body, status in (
+                ('a tag', 'component', 'clone', 'v1', 'b', 403),
+                ('itself', 'component', 'clone', 'main', 'main', 400),
+                ('unknown', 'component', 'clone', 'main', 'nosuch', 404),
+                ('not a string', 'component', 'clone', 'main', 1, 400),
+                ('source terms', 'sourceterm', 'clone', 'main', 'b', 400),
+                ('deleting', 'component', 'delete', 'main', 'b', 400)):
+            with self.subTest(name):
+                r = self.client.post(
+                    self.url(collection, 'bulk', f'/{action}', version),
+                    json={'ids': ids, 'from_version': body})
+                self.assertEqual(r.status_code, status, r.get_json())
+        self.assertEqual(job_models.Job.objects.count(), before)
+        self.assertEqual(Component.select_version('main').count(), 2)
+
+
 class TestBulkBarsUseTheApi(AppTestCase):
     def setUp(self):
         super().setUp()
@@ -1357,6 +1449,21 @@ class TestBulkBarsUseTheApi(AppTestCase):
                 self.assertIn(
                     f'data-bulk-api="/api/v1/versions/main/{collection}"',
                     html)
+
+    def test_every_overview_offers_clone_from_version_and_export_json(self):
+        vc.create_version('b', 'main')
+        pages = {'component.overview': 'component',
+                 'emissionspec.overview': 'emission',
+                 'hitefficiency.overview': 'hiteff',
+                 'activatedmaterial.overview': 'activation'}
+        for endpoint, collection in pages.items():
+            with self.subTest(endpoint=endpoint):
+                html = self.html(self.client.get(self.url(endpoint)))
+                self.assertIn('data-clone-from="b"', html)
+                self.assertIn('data-table-url="/api/v1/versions/b/'
+                              f'{collection}/tabledata"', html)
+                self.assertIn('id="bulk-export-json"', html)
+                self.assertNotIn('data-clone-from="main"', html)
 
     def test_the_source_term_table_points_at_sourceterms(self):
         html = self.html(self.client.get(

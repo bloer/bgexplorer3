@@ -10,6 +10,7 @@ import functools
 import logging
 import os
 from typing import Optional
+from bson import ObjectId
 from bson.errors import InvalidId
 from mongoengine import ValidationError
 from pint.errors import PintError
@@ -563,6 +564,42 @@ def import_documents_file(params):
                for doc in report.created]
     results += [item_failed(label, error) for label, error in report.errors]
     return summarise(results, messages=import_report_messages(report),
+                     redirect=build_url(f'{cls.__name__.lower()}.overview',
+                                        active_version=version))
+
+
+@jobs.job_kind('clone_from_version', label='Copying documents from a version',
+               **EDIT)
+@reported
+def clone_from_version(params):
+    """ `params`: cls, version (the destination), from_version, ids (original
+    ids). Saves a new copy of each document in `version`. Links among the
+    copies are kept, and links to documents `version` lacks are dropped """
+    version, source = params['version'], params['from_version']
+    cls = DOCUMENT_CLASSES[params['cls']]
+    check_writable(version)
+    jobs.progress(0, len(params['ids']), stage='copying')
+    wanted, results = {}, []
+    for objid in params['ids']:
+        try:
+            wanted[ObjectId(objid)] = objid
+        except InvalidId:
+            results.append(item_failed(objid, "Not a document id"))
+    # all fields: the default query leaves the spectra out of the copy
+    docs = list(cls.select_version(source).all_fields()
+                .filter(original_id__in=list(wanted)))
+    found = {doc.original_id for doc in docs}
+    results += [item_failed(objid, f"Not in '{source}'")
+                for oid, objid in wanted.items() if oid not in found]
+    messages = [[f"Could not copy {r['id']}: {r['error']}", 'danger']
+                for r in results]
+    report = import_docs(cls, [doc.to_mongo() for doc in docs], version)
+    results += [item_ok(doc.original_id, _view_url(cls, version, doc))
+                for doc in report.created]
+    results += [item_failed(label, error) for label, error in report.errors]
+    return summarise(results,
+                     messages=import_report_messages(report) + messages,
+                     dropped_refs=report.dropped_refs,
                      redirect=build_url(f'{cls.__name__.lower()}.overview',
                                         active_version=version))
 

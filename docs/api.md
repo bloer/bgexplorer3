@@ -431,6 +431,17 @@ curl -b cookies.txt -H 'Content-Type: application/json' \
               "copy": "6b05472ba5186314e0c6fe04"}]}
 ```
 
+A clone can also take the documents from another version:
+`{"ids": [...], "from_version": "other"}` copies the documents with these ids
+in `other` into `<v>` as new documents (not for `sourceterm`; `other` must exist
+and differ from `<v>`, else `404` or `400`). Links among the copied documents
+point to the copies. A link to a document that `<v>` does not have is dropped,
+and listed in the answer as `dropped_refs`: pairs of the document and the
+link. A component is copied without the specs it owns, and keeps a link to a
+shared spec only if `<v>` has it. Here the `id` of a result is the id of the
+copy, not of the original, and there is no `copy`; an id that is not in `other`
+fails on its own.
+
 Bulk works on `sourceterm` too, which is the only write that collection has.
 
 ### Errors

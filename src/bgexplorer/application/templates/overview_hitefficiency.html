@@ -1,5 +1,5 @@
 {% extends "versionbase.html" %}
-{% import "datatable.html" as datatable %}
+{% import "datatable.html" as datatable with context %}
 {%- import "overview_heads.html" as heads with context -%}
 
 {% block pageheader %}
@@ -7,6 +7,7 @@
 <div class="col-7 d-flex justify-content-end align-items-center">
     {%- if can_edit %}
     <a class="btn btn-success me-1" id="newhiteff" href="{{ url_for('.edit') }}">New Hit Efficiency</a>
+    {{ datatable.clone_from_version('hiteff') }}
     <a class="btn btn-outline-primary" id="import" href="{{ url_for('.import_') }}">Import</a>
     {%- endif %}
 </div>
