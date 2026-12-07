@@ -27,6 +27,7 @@ from bgexplorer.versioning import control as vc
 from tests.dbutil import reset_collections
 from tests.test_app_components import AppTestCase
 from tests.test_radiopurity import fixture
+from tests.test_requirements import RequirementsCase
 
 try:
     from playwright.sync_api import sync_playwright, Error as PlaywrightError
@@ -1202,3 +1203,61 @@ class TestMergeInBrowser(BrowserTestCase):
         self.assertIn('Merged b into main', page.inner_text('#history'))
         self.assertEqual(Component.select_version('main')
                          (name='new').count(), 1)
+
+
+class TestActivityRequirementsInBrowser(BrowserTestCase, RequirementsCase):
+    def requirements(self, obj, **query):
+        return self.open(self.url('component.activityrequirements',
+                                  objid=str(obj.original_id), **query))
+
+    def test_table_columns_and_export(self):
+        page = self.requirements(self.a1, roi='v1', rate='5 mdru')
+        page.wait_for_selector('#requirements tbody tr')
+        self.assertEqual(page.locator('#requirements tbody tr').count(), 2)
+        self.assertEqual(page.locator('#requirements thead th').all_inner_texts(),
+                         ['Component', 'Copies', 'K40 [mBq/kg]',
+                          'Th232 [mBq/kg]'])
+        self.assertTrue(page.locator(
+            '#requirements tbody a[href*="/component/"] >> nth=0'
+            ).get_attribute('href'))
+        self.assertEqual(page.locator('#requirements tbody tr:nth-child(2) '
+                                      'td:nth-child(3)').inner_text(),
+                         'no hit efficiency')
+        # a source column can be hidden and restored
+        page.get_by_role('button', name='Columns').click()
+        page.locator('a.buttons-columnVisibility',
+                     has_text='Th232 [mBq/kg]').click()
+        page.wait_for_function(
+            "document.querySelectorAll('#requirements thead th').length == 3")
+        page.locator('a.buttons-colvisRestore').click()
+        page.wait_for_function(
+            "document.querySelectorAll('#requirements thead th').length == 4")
+        page.keyboard.press('Escape')
+        page.wait_for_selector('.dt-button-collection', state='detached')
+        with page.expect_download() as download:
+            page.locator('.buttons-csv').click()
+        with open(download.value.path(), encoding='utf-8') as f:
+            self.assertIn('Th232 [mBq/kg]', f.readline())
+
+    def test_relativeto_copies(self):
+        page = self.requirements(self.c1, roi='v1', rate='5 mdru',
+                                 relativeto=str(self.a2.original_id))
+        page.wait_for_selector('#requirements tbody tr')
+        self.assertEqual(page.locator(
+            '#requirements tbody td:nth-child(2)').inner_text(), '10')
+        self.assertEqual(page.locator('#relativeto').evaluate(
+            'select => select.selectedOptions[0].textContent'), 'a2')
+
+    def test_bad_rate_is_shown(self):
+        page = self.requirements(self.c1, roi='v1', rate='abc')
+        page.wait_for_selector('#requirements-error:not(.d-none)')
+        self.assertIn('abc', page.locator('#requirements-error').inner_text())
+        # the browser logs the failed request
+        self.errors[:] = [e for e in self.errors if '400' not in e]
+
+    def test_tab_leads_to_the_form(self):
+        page = self.open(self.url('component.view',
+                                  objid=str(self.c1.original_id)))
+        page.get_by_role('link', name='Activity Requirements').click()
+        page.wait_for_selector('#requirements-form')
+        self.assertEqual(page.locator('#requirements').count(), 0)

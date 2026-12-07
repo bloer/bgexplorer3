@@ -307,3 +307,47 @@ class TestRequirementsTable(RequirementsCase):
         url = ('/api/v1/versions/main/emission/'
                f'{self.c1.original_id}/tabledata/activityrequirements')
         self.assertIn(self.client.get(url).status_code, (404, 400))
+
+
+class TestRequirementsPage(RequirementsCase):
+    def page(self, obj, **query):
+        return self.client.get(self.url(
+            'component.activityrequirements', objid=str(obj.original_id),
+            **query))
+
+    def test_form(self):
+        response = self.page(self.c1)
+        self.assertEqual(response.status_code, 200)
+        html = self.html(response)
+        self.assertIn('Activity requirements', html)
+        self.assertIn('name="roi"', html)
+        self.assertIn('v1 [mdru]', html)
+        self.assertIn('name="rate"', html)
+        self.assertIn('name="hit_basis"', html)
+        self.assertIn('name="sources"', html)
+        self.assertIn('value="K40"', html)
+        self.assertNotIn('value="U238"', html)
+        # the containing assemblies can be chosen
+        self.assertIn(f'value="{self.a2.original_id}"', html)
+        # nothing to load until a target is given
+        self.assertNotIn('/tabledata/activityrequirements', html)
+
+    def test_loads_the_table(self):
+        html = self.html(self.page(self.c1, roi='v1', rate='5 mdru',
+                                   relativeto=str(self.a2.original_id),
+                                   sources=['Th232']))
+        self.assertIn(f'/component/{self.c1.original_id}/tabledata/'
+                      'activityrequirements', html)
+        self.assertIn('roi=v1', html)
+        self.assertIn('sources=Th232', html)
+        self.assertIn(f'relativeto={self.a2.original_id}', html)
+
+    def test_no_hit_efficiencies(self):
+        reset_collections(HitEfficiency)
+        self.assertIn('hit efficiencies', self.html(self.page(self.c1)))
+
+    def test_tab(self):
+        html = self.html(self.client.get(self.url(
+            'component.view', objid=str(self.c1.original_id))))
+        self.assertIn(f'/component/{self.c1.original_id}/'
+                      'activityrequirements', html)
