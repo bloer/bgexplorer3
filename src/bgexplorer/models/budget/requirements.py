@@ -19,6 +19,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from pint.errors import PintError
 from ..asymmetric import AsymmetricUncertainty
 from ..common import Quantity, units as unitreg
+from ..fields import QuantityField
 from ..component import Assembly, Component
 from ..emissionspec import EmissionSource, Multiplier
 from ..hiteff import HitEfficiency, NormMultiplier
@@ -81,16 +82,16 @@ def parse_rate(text: str) -> Quantity:
     """
     if not text.strip():
         raise ValueError("Enter a target rate with its unit")
-    match = _RATE.fullmatch(text.strip())
-    if not match:
-        raise ValueError(f"The rate {text!r} needs a number and a unit, "
-                         "like 5 mdru")
     try:
-        return unitreg.Quantity(float(match[1]), match[2].strip())
+        rate = QuantityField()._fromstr(text)
     except Exception as e:
         raise ValueError(f"Can't read the unit of the rate {text!r}: {e}"
                          ) from e
-
+    if isinstance(rate.m, AsymmetricUncertainty):
+        if rate.m.sigma > 0 or rate.m.sigmaup > 0:
+            raise ValueError("fThe rate must be a float, not limit or uncertain")
+        rate = unitreg.Quantity(rate.m.mode, rate.u)
+    return rate
 
 def rate_sources(version: str) -> List[str]:
     """ The names of the sources with a hit efficiency normalized to a rate """
