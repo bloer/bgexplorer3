@@ -236,3 +236,74 @@ class TestActivityRequirements(RequirementsCase):
         self.assertEqual([c.name for c in containing_components(self.c1)],
                          ['a1', 'a2'])
         self.assertEqual(containing_components(self.a2), [])
+
+
+class TestRequirementsTable(RequirementsCase):
+    def table(self, obj, **query):
+        return self.client.get(
+            f'/api/v1/versions/main/component/{obj.original_id}'
+            '/tabledata/activityrequirements',
+            query_string=dict(query, format='plain'))
+
+    def cells(self, data, index):
+        return dict(zip((c['key'] for c in data['columns']),
+                        data['data'][index]['cells']))
+
+    def test_pivot(self):
+        response = self.table(self.a1, roi='v1', rate='5 mdru')
+        self.assertEqual(response.status_code, 200, response.get_json())
+        data = response.get_json()
+        self.assertEqual([c['key'] for c in data['columns']],
+                         ['component', 'copies', 'source:K40',
+                          'source:Th232'])
+        self.assertEqual(data['columns'][3]['title'], 'Th232 [mBq/kg]')
+        self.assertEqual((data['roi'], data['sources']),
+                         ('v1', ['K40', 'Th232']))
+        self.assertEqual(len(data['data']), 2)
+        c1 = self.cells(data, 0)
+        self.assertEqual(c1['component']['text'], 'c1')
+        self.assertTrue(c1['component']['parts'][0]['href'])
+        self.assertEqual(c1['copies']['v'], 2)
+        self.assertAlmostEqual(c1['source:Th232']['v'], 0.0125, places=6)
+        self.assertAlmostEqual(c1['source:K40']['v'], 0.025, places=6)
+        c2 = self.cells(data, 1)
+        self.assertIsNone(c2['source:K40']['v'])
+        self.assertEqual(c2['source:K40']['text'], 'no hit efficiency')
+
+    def test_limit_prefix(self):
+        HitEfficiency(source='Th232', location='c3', scalars=dict(
+            v1='<0.2 dru/mBq')).save()
+        c3 = Component(name='c3', mass='1 kg', location='c3').save()
+        data = self.table(c3, roi='v1', rate='5 mdru',
+                          sources='Th232').get_json()
+        cell = self.cells(data, 0)['source:Th232']
+        self.assertTrue(cell['text'].startswith('> '), cell)
+        self.assertIn('upper limit', cell['title'])
+
+    def test_sources_and_relativeto(self):
+        response = self.table(self.c1, roi='v1', rate='5 mdru',
+                              relativeto=str(self.a2.original_id),
+                              sources=['Th232'])
+        data = response.get_json()
+        self.assertEqual(data['sources'], ['Th232'])
+        cells = self.cells(data, 0)
+        self.assertEqual(cells['copies']['v'], 10)
+        self.assertNotIn('source:K40', cells)
+
+    def test_bad_requests(self):
+        for query in ({}, {'roi': 'v1'}, {'rate': '5 mdru'},
+                      {'roi': 'nope', 'rate': '5 mdru'},
+                      {'roi': 'v1', 'rate': '5 kg'},
+                      {'roi': 'v1', 'rate': 'abc'},
+                      {'roi': 'v1', 'rate': '5 mdru', 'hit_basis': 'best'},
+                      {'roi': 'v1', 'rate': '5 mdru', 'sources': 'U238'},
+                      {'roi': 'v1', 'rate': '5 mdru',
+                       'relativeto': str(self.a1.original_id)}):
+            response = self.table(self.a2, **query)
+            self.assertEqual(response.status_code, 400, query)
+            self.assertTrue(response.get_json()['error']['message'])
+
+    def test_only_components(self):
+        url = ('/api/v1/versions/main/emission/'
+               f'{self.c1.original_id}/tabledata/activityrequirements')
+        self.assertIn(self.client.get(url).status_code, (404, 400))
