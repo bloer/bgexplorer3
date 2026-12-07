@@ -2,142 +2,161 @@
 
 ## Goal
 
-Given a target rate for an ROI, report the specific activity each component
-would need, per configured source, to produce exactly that rate. This is the
-inverse of the bill of materials. It must work for components that have no
-assay values.
+Given a target rate for an ROI, report the specific activity (mBq/kg, the
+codebase's unit for mass-normalized rates) each leaf component would need, per
+source, to produce exactly that rate on its own. This is the inverse of the bill
+of materials. It must work for components that have no assay values.
 
 ## Decisions (agreed with the user)
 
-- Sources are **virtual**: computed in memory per request and identically for
-  every leaf component evaluated. Existing assays and SourceTerms are ignored.
-  Nothing is persisted and the terms cache is not used.
+- Nothing is configured. There is no `VersionSettings` change and no new
+  `SourceCategory` (`target` already exists and means something else).
+- The sources are **discovered**: one in-memory `EmissionSource` per unique
+  `HitEfficiency.source` that has a rate-norm hit efficiency in the version.
+  Existing assays and SourceTerms are ignored. Nothing is persisted and the
+  terms cache is not used.
+- The transient sources use the `per_piece` multiplier with a rate of 1 Bq, so
+  one calculation yields the activity each piece needs. Specific activity is
+  then that activity divided by the leaf's mass. Other outputs (activity per
+  surface area, days of exposure) become further final steps on the same
+  per-piece result.
+- For now the only output is specific activity in mass units: one column per
+  source.
 - The target is **per-component**: each row answers "what activity would this
   component alone need to hit the target". No subtree sums, no budget shares.
-- The set of sources lives in **version settings** as a list of entries. They
-  are not EmissionSpecs, so no new `SourceCategory` is added (`target` already
-  exists as a category and means something else).
-- The target ROI and rate are entered **on the report page** (query params, so
-  links are shareable). Nothing about the target is saved in the version.
-- Naming: report = "Activity requirements"; settings entries = "requirement
-  sources"; result = "required specific activity".
-
-## Settings
-
-New embedded list on `VersionSettings` (`models/settings.py`), e.g.
-`requirement_sources`. Each entry:
-
-- `name`: the source name matched against `HitEfficiency.source` (optionally
-  picked from an existing EmissionSpec's sources in the UI).
-- `multiplier`: a `Multiplier`. `mass` is bulk. The surface variants are
-  surface. It fixes the activity unit and the HE `norm` that must match.
-- `location_mode` and `location`: optional override, same replace / prefix /
-  suffix semantics as `ComponentSpec.location`. For example a surface entry
-  uses suffix `Surface`.
-
-Wiring follows the existing settings pattern: `SETTINGS_FORM_FIELDS` and a
-fieldset in `edit_settings.html`, `SETTINGS_FIELDS` in `api.py`, the
-`save_settings` job, and a section in `docs/settings.md`.
+- The target ROI and rate are entered **on the report page** (query
+  parameters, so links are shareable). Nothing about the target is saved.
+- Naming: report = "Activity requirements"; result = "required specific
+  activity". Do not call the sources "targets".
 
 ## Calculation
 
-A pure function next to `models/budget/bom.py` (working name
-`activity_requirements()`), returning a data-only dataclass in the BoM style
-with one row per (leaf component, entry, matching HitEfficiency).
+A function next to `models/budget/bom.py`, `activity_requirements()`, returns a
+data-only dataclass in the BoM style.
 
-The input is one component. The function evaluates only **leaf components**
-(non-Assembly), so no multiplier is ever taken from an Assembly. A leaf
-component yields itself. An Assembly yields every leaf in its subtree, found
-by walking `Assembly.children`.
+The input is one component. Only **leaf components** (non-Assembly) are
+evaluated, so no multiplier is taken from an Assembly. A leaf component yields
+itself. An Assembly yields every leaf in its subtree, found by walking
+`Assembly.children`. The walk gives every placement path from the `relativeto`
+root (default: the requested component) to a leaf that passes through the
+requested component, with the product of the placement weights (the copies).
 
-For each leaf and each entry:
+Per path the real, unsaved `SourceTerm` machinery is used (never `clean()` or
+`save()`):
 
-1. Resolve the location from the component (`inherited_location`) plus the
-   entry override.
-2. Select HitEfficiencies by (source name, location, norm, material). Bulk
-   and surface fall out of `multiplier`. No match gives an explicit "no hit
-   efficiency" row.
-3. `required = target_rate / (hit_roi * multiplier_value * copies)`.
+1. `SourceTerm(version_tag, assemblyRoot=root, assemblyPath=path, source=s,
+   spec=None)` then `derive()` sets `location` (from `inherited_location`, since
+   there is no spec entry), `weight` (the placement weights), `material` and
+   `rate_multiplier` (1 for `per_piece`). None of these depends on the source,
+   so one term per path is derived once and retargeted per source.
+2. `HitEffIndex.load` and `.match` find the hit efficiencies by (source,
+   location), material (none or the leaf's) and norm. The `per_piece`
+   multiplier has the `rate` norm, and so do all other rate multipliers, so a
+   hit efficiency matches exactly as it would for a real SourceTerm.
+3. For each matching hit efficiency, `TermCalculator.scalars` gives the ROI
+   per Bq in display units, with the path's weight included.
 
-`copies` is the sum, over every placement path from the `relativeto` root down
-to the leaf that passes through the requested component, of the product of the
-placement weights along the path. This mirrors how `find_sourceterms` scopes
-terms (`assemblyRoot` plus `assemblyPath__component`), but it is computed by
-walking `Assembly.children` placements directly, not via SourceTerms. With no
-`relativeto`, the root is the requested component itself, so a leaf requested
-on its own has copies 1. `relativeto` is otherwise handled as elsewhere
-(`application/relativeto.py`, `budget_root`).
+For a leaf and source the contributions of all paths and hit efficiencies are
+summed (as plain numbers, below) into `H`, the ROI per Bq of activity in each
+piece, summed over all copies. The required activity per piece is
+`A = target / H` and the required specific activity `A / mass`.
+
+Sources are evaluated in isolation. Chains such as U238 to Ra226 (`addsources`)
+are not applied, so a source that only matters through its daughters is
+reported as it is: with its own hit efficiencies.
+
+Hit efficiencies for flux and absolute norms are not used.
 
 ### Uncertainties (important)
 
 `AsymmetricUncertainty` division is unreliable: it treats the inputs as
 independent and logs a warning (`docs/uncertainties.md`). So **no AU is ever
-divided**. Before the division, reduce every uncertain input to a plain
-`float * unit`:
+divided**. Each hit efficiency's ROI value from `TermCalculator` is reduced to a
+plain float before summing:
 
-- `hit_roi` (an AU quantity from `hiteff.all_scalars`) and the multiplier
-  value, if uncertain, are each reduced with one rule, following
-  `hiteff.get_livetime` and `grouping.size`:
-  - a limit (`isupperlimit()`) becomes `get_upper_limit(0.9)`,
-  - a measurement becomes `nominal_value`.
-  A limit must never fall through to its nominal value, because that is zero
-  and would divide by zero.
-- Report option `hit_basis`:
-  - `nominal` (default): the rule above.
-  - `upper90`: always `get_upper_limit(0.9)` of the hit efficiency. A larger
-    hit efficiency lowers the required activity, so this is the conservative
-    choice.
-- The target rate is a plain pint quantity.
+- a limit (`isupperlimit()`) becomes `get_upper_limit(0.9)`,
+- a measurement becomes `nominal_value`, or `get_upper_limit(0.9)` when
+  `hit_basis=upper90`.
 
-The output is plain pint quantities with no uncertainty. Each row carries an
-`is_limit` flag (true when the hit efficiency was reduced from a limit), in
-which case the value is a bound, not an estimate. Unit checks use pint
-strictly, per `AGENTS.md`. Add a short note to `docs/uncertainties.md`.
+A limit must never fall through to its nominal value, because that is zero and
+would divide by zero. The mass is reduced the same way (nominal). The target
+rate is a plain pint quantity.
+
+The output is plain pint quantities with no uncertainty. Each result carries an
+`is_limit` flag, true when any contributing hit efficiency was a limit: the sum
+`H` is then an upper bound, so `A` is a lower bound, and the page shows a `> `
+prefix. A measurement combined with a limit is flagged too.
+
+### Cases that give no value
+
+Each cell has either a value or a short note, never an exception:
+
+- no matching hit efficiency for the source at the leaf's location: "no hit
+  efficiency",
+- the matching hit efficiencies lack the ROI: "no `<roi>`",
+- the leaf has no mass (the default `0 kg`): "no mass",
+- the total is zero: "zero hit efficiency".
+
+If only some of the copies have a matching hit efficiency (for example two
+paths to the same leaf resolve to different locations), the value is computed
+from the copies that do and carries the note "hit efficiency for N of M copies".
+A leaf with no placement path through the requested component does not occur:
+an empty Assembly has no rows.
 
 ## Report, API and UI
 
 - The report is for **one component** (a leaf, or an Assembly covering all its
-  leaf descendants). There is no multi-component selection and no bulk button
-  on the components overview.
-- API first (`AGENTS.md`): the report data comes from an object table
+  leaf descendants). There is no multi-component selection and no bulk button.
+- API first (`AGENTS.md`): the data comes from an object table
   `activityrequirements`, registered in `table_api.py` with
-  `@object_table(..., ('component',))`, and typed cells in
-  `application/tables.py`. The object is the component id in the URL. The
-  query takes `relativeto`, `roi`, `rate` (with unit) and `hit_basis`. All
-  inputs are small, so plain GET query parameters are enough.
-- The web page calls that endpoint and holds no calculation logic. Page
-  `view_activityrequirements.html` loads the table asynchronously (as
-  `view_billofmaterials.html` does). It has the relativeto picker, with a new
-  entry in `TARGETS` in `relativeto.py`, and a form for ROI (from
-  `hiteffdbconfig.rois`), rate and unit.
-- Entry point: a tab or button on the component view page (`viewbase.html`).
-- Reading only, so no job is needed. Nothing is mutated.
+  `@object_table(..., ('component',))`, with typed cells built in
+  `application/tables.py`. The query takes `roi`, `rate` (with unit),
+  `hit_basis`, `relativeto` and optionally repeated `sources` to limit the
+  columns. Bad input is HTTP 400.
+- The table is a pivot: one row per leaf component, a copies column, and one
+  column per source. Columns come from the response, so the page builds its
+  header from them.
+- The page `view_activityrequirements.html` has the form (ROI, rate, hit basis,
+  sources, relativeto) and loads the table asynchronously, as
+  `view_billofmaterials.html` does, with no calculation logic. DataTables
+  `colvis` buttons let users hide source columns, plus copy and CSV export.
+- `relativeto` is a select of the components that contain the requested one,
+  instead of the existing picker page, which lists components by their
+  SourceTerms (this report ignores SourceTerms).
+- Entry point: a tab on the component view page (`viewbase.html`).
+- Reading only, so no job is needed.
 
-## Later: subclasses
+## Deferred
 
-The shared part is location resolution, HE matching, copies and the plain-value
-reduction. The final "required quantity" step is separate, so an exposure
-variant (days of exposure instead of specific activity) can reuse everything
-else. A function with a swappable final step is enough, not a class hierarchy.
+- Location override and surface requirements. The extension point is to derive
+  the term with `location_auto=False` and set `location` on the unsaved term,
+  with a surface `Multiplier` for the final step.
+- Other outputs: the per-piece activity `A` is already computed per cell, so
+  activity per surface or days of exposure are another final step.
 
 ## Testing
 
 Follow the `tests/test_bom.py` fixtures. Cases:
 
-- bulk and surface entries (location suffix) on one leaf component,
-- a component with no assays at all,
-- an Assembly requested: rows only for its leaf descendants, none for the
-  Assembly or intermediate Assemblies,
-- `relativeto` with a leaf placed several times (copies), including copies
-  that only count paths through the requested component,
-- no matching hit efficiency,
-- a hit efficiency that is a limit (`is_limit`, no divide-by-zero),
-- `hit_basis=upper90` vs `nominal`,
-- a check that no AU division or correlation warning is logged,
-- settings and API round trip,
-- the table endpoint and the page.
+- a single leaf and a component with no assays at all,
+- an Assembly requested: rows only for leaf descendants,
+- `relativeto` with a leaf placed several times (copies), including paths that
+  avoid the requested component,
+- several sources, as separate columns, and the `sources` filter (including an
+  unknown name),
+- no matching hit efficiency, the material mismatch, no mass, an empty
+  Assembly,
+- a hit efficiency that is a limit (`is_limit`, no divide-by-zero), a limit mixed
+  with a measurement, partial coverage,
+- `hit_basis=upper90` against `nominal`,
+- no AU division or correlation warning logged,
+- round trip: an unsaved mass-multiplier SourceTerm with the reported rate gives
+  the target through the existing TermCalculator,
+- the table endpoint (including every 400) and the page.
 
-## Open items for implementation
+## Known limits
 
-None known. If the leaf-only rule or the copies walk turns up a surprise
-(e.g. a placement cycle or a very deep tree), stop and revisit this spec.
+- The table is as wide as the number of rate-norm sources. The `sources` filter
+  and `colvis` are the mitigation.
+- Leaves times sources is unmeasured performance. Check it on a large assembly
+  during implementation and report the figure.
