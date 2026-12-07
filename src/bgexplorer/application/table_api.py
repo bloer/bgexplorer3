@@ -8,6 +8,7 @@ import flask
 from mongoengine import Q
 from mongoengine import fields as mf
 from ..models.budget import BudgetFilter
+from ..models.budget.requirements import activity_requirements, parse_rate
 from ..models.common import UnitMismatchError
 from ..models.component import Component
 from . import tables
@@ -131,6 +132,19 @@ def contributions_table(obj, fmt, version):
 @object_table('billofmaterials', ('component',))
 def billofmaterials_table(obj, fmt, version):
     return tables.bom_table(obj, fmt)
+
+
+@object_table('activityrequirements', ('component',))
+def activityrequirements_table(obj, fmt, version):
+    args = flask.request.args
+    roi, rate = args.get('roi'), args.get('rate')
+    if not roi or not rate:
+        raise APIError('Choose an ROI and enter a target rate', status=400)
+    result = activity_requirements(
+        obj, roi, parse_rate(rate), relativeto(version),
+        args.get('hit_basis') or 'nominal',
+        [s for s in args.getlist('sources') if s], version)
+    return tables.requirements_table(result, fmt)
 
 
 @object_table('sourceterms', RESULT_COLLECTIONS)

@@ -1,0 +1,108 @@
+{% extends "view_component.html" %}
+{% set activepage = "activityrequirements" %}
+{% import "datatable.html" as datatable %}
+
+{% block title %}Activity requirements - Background Explorer{% endblock %}
+
+{% block pagecontent %}
+<h4>Activity requirements</h4>
+<p>The specific activity of each source that each part of {{ g.object.name }} would need, by itself, to give a target rate. Existing assays and source terms are ignored.</p>
+{% if not source_names %}
+<div class="alert alert-warning">This version has no hit efficiencies normalized to a rate, so there are no sources to calculate.</div>
+{% endif %}
+<form method="GET" class="row g-2 align-items-end mb-3" id="requirements-form">
+    <div class="col-auto">
+        <label class="form-label" for="roi">ROI</label>
+        <select class="form-select" name="roi" id="roi" required>
+            {%- for key, unit in rois %}
+            <option value="{{ key }}" {%- if key == roi %} selected{% endif %}>{{ key }} [{{ unit }}]</option>
+            {%- endfor %}
+        </select>
+    </div>
+    <div class="col-auto">
+        <label class="form-label" for="rate">Target rate</label>
+        <input class="form-control" type="text" name="rate" id="rate" value="{{ rate or '' }}" placeholder="e.g. 5 mdru" required>
+    </div>
+    <div class="col-auto">
+        <label class="form-label" for="hit_basis">Hit efficiency</label>
+        <select class="form-select" name="hit_basis" id="hit_basis">
+            <option value="nominal" {%- if hit_basis == 'nominal' %} selected{% endif %}>Nominal value</option>
+            <option value="upper90" {%- if hit_basis == 'upper90' %} selected{% endif %}>90% upper limit</option>
+        </select>
+    </div>
+    <div class="col-auto">
+        <label class="form-label" for="relativeto" title="Copies are counted, and locations given by the placements, from this component down">Relative to (copies and locations)</label>
+        <select class="form-select" name="relativeto" id="relativeto">
+            <option value="">{{ g.object.name }} alone</option>
+            {%- for scope in scopes %}
+            <option value="{{ scope.original_id }}" {%- if g.get('relativeto') and g.relativeto.original_id == scope.original_id %} selected{% endif %}>{{ scope.name }}</option>
+            {%- endfor %}
+        </select>
+    </div>
+    <div class="col-auto">
+        <label class="form-label" for="sources">Sources (none selected: all)</label>
+        <select class="form-select" name="sources" id="sources" multiple size="4">
+            {%- for name in source_names %}
+            <option value="{{ name }}" {%- if name in selected %} selected{% endif %}>{{ name }}</option>
+            {%- endfor %}
+        </select>
+    </div>
+    <div class="col-auto">
+        <button class="btn btn-primary" type="submit">Calculate</button>
+    </div>
+</form>
+{% if roi and rate %}
+<div id="requirements-error" class="alert alert-danger d-none"></div>
+<table id="requirements" class="table table-hover table-bordered table-sm nowrap"
+       width="100%" data-rows-url="{{ object_table_url(g.object, 'activityrequirements', roi=roi, rate=rate, hit_basis=hit_basis, sources=selected) }}">
+    <thead class="table-light"><tr></tr></thead>
+    <tbody></tbody>
+</table>
+{% endif %}
+{% endblock %}
+
+{% block pagestyle %}
+{{ datatable.styles() }}
+<style>
+    #requirements td.bom-number { text-align: right; }
+    #requirements td.text-muted { font-style: italic; }
+    #requirements_wrapper div.dt-buttons { margin-left: 1rem; }
+</style>
+{% endblock %}
+
+{% block pagescripts %}
+{% if roi and rate %}
+{{ datatable.scripts(initialize=false) }}
+<script src="{{ url_for('static', filename='buttons.colVis.min.js') }}"></script>
+<script>
+(function () {
+    var table = document.getElementById('requirements');
+    var error = document.getElementById('requirements-error');
+    bgtables.fetchJson(table.dataset.rowsUrl, {format: 'plain'}).then(function (data) {
+        var head = table.tHead.rows[0];
+        data.columns.forEach(function (column) {
+            var th = document.createElement('th');
+            th.textContent = column.title;
+            head.appendChild(th);
+        });
+        bgtables.fill(table.tBodies[0], data.data);
+        new DataTable(table, {
+            dom: 'Bifrt',
+            ordering: true,
+            scrollX: true,
+            buttons: [
+                {extend: 'colvis', text: 'Columns', postfixButtons: ['colvisRestore']},
+                {extend: 'copyHtml5', exportOptions: {columns: ':visible'}},
+                {extend: 'csvHtml5', title: 'activity_requirements',
+                 exportOptions: {columns: ':visible'}}
+            ]
+        });
+    }).catch(function (e) {
+        error.textContent = e.message;
+        error.classList.remove('d-none');
+        table.classList.add('d-none');
+    });
+})();
+</script>
+{% endif %}
+{% endblock %}

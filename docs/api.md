@@ -530,6 +530,7 @@ show, a key to sort by and, where the page has one, a link. All paths are under
 | `GET /versions/<v>/<c>/tabledata` | one row per document of the collection, with the cells you ask for |
 | `GET /versions/<v>/<c>/<id>/tabledata/contributions` | the background contributions of a component, emission spec or hit efficiency (`component`, `emission`, `hiteff`) |
 | `GET /versions/<v>/<c>/<id>/tabledata/billofmaterials` | the bill of materials of a component or assembly (`component` only) |
+| `GET /versions/<v>/<c>/<id>/tabledata/activityrequirements` | the specific activity of each part of a component that would give a target rate, one column per source (`component` only; see [Activity requirements](activity-requirements.md)) |
 | `GET /versions/<v>/<c>/<id>/tabledata/sourceterms` | the source terms of a component, emission spec or hit efficiency (`component`, `emission`, `hiteff`) |
 
 ### Cells
@@ -610,6 +611,13 @@ and `data`:
   `units`, and an assembly's rows `class: "bom-assembly"`. A row's `id` is its
   placement path: the ids of the placements from the root, then the id of the
   component, joined by dots.
+- `activityrequirements` requires `roi` and `rate` (a quantity with the units
+  of the ROI, e.g. `5 mdru`) and takes `relativeto`, `hit_basis` (`nominal`,
+  the default, or `upper90`) and `sources` (repeatable; the default is all).
+  Its columns are `component`, `copies` and `source:<name>` (title `<name>
+  [mBq/kg]`), one row per leaf of the component, and it also has `roi`,
+  `target` and `sources`. A source cell with no value has `v: null` and the
+  reason as its text; a bound has a `> ` prefix in its text.
 - `sourceterms` is paged and ordered by the server like a collection, and
   answers the same envelope (`draw`, `recordsTotal`, `recordsFiltered`,
   `data`), with `cells` by path as above. It takes `relativeto`, `start`,

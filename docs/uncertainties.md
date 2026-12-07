@@ -43,6 +43,13 @@ to the one-sided 1σ (84.13%) upper limit. (Symmetric points are therefore drawn
 as the usual 1σ errors, while asymmetric bins smoothly transition to pure
 upper limits without jumping around.)
 
+The [activity requirements](activity-requirements.md) report never divides
+an uncertain value. Each hit efficiency's ROI is first reduced to a plain
+number (its nominal value; its 90% upper limit if it is a limit; or always the
+90% upper limit when the report is asked for it) and only then divided into
+the target. So its results have no uncertainty, and a result that comes from a
+limit is a bound, shown with a `> ` prefix.
+
 ## Correlated uncertainties
 
 Independent random variables are the values that were entered or measured:

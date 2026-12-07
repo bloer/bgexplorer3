@@ -7,7 +7,8 @@ from ..models.sourceterm import find_sourceterms, relativeto_choices
 from ..models.budget import (available_scalars, GROUPBY, dashboard,
                              bom_columns, table_headings, spectrum_breakdown,
                              spectrum_names, cached_filtered,
-                             BudgetFilter)
+                             BudgetFilter, containing_components,
+                             rate_sources, requirement_rois)
 from ..models.component import (Component, Assembly, ComponentSpec,
                                LocationMode)
 from ..models.emissionspec import EmissionSpec
@@ -486,6 +487,19 @@ class CollectionViews(flask.Blueprint):
                 return flask.render_template(
                     'view_billofmaterials.html',
                     columns=bom_columns(flask.g.active_version))
+
+            @self.get('/<objid>/activityrequirements')
+            def activityrequirements():
+                version = flask.g.active_version
+                args = flask.request.args
+                return flask.render_template(
+                    'view_activityrequirements.html',
+                    rois=requirement_rois(version),
+                    scopes=containing_components(flask.g.object),
+                    source_names=rate_sources(version),
+                    roi=args.get('roi'), rate=args.get('rate'),
+                    hit_basis=args.get('hit_basis') or 'nominal',
+                    selected=[s for s in args.getlist('sources') if s])
 
             @self.post('/<objid>/makespecific/<specid>')
             def make_specific(specid):

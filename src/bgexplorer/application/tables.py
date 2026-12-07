@@ -8,6 +8,8 @@ from mongoengine import fields as mf
 from mongoengine.base import BaseField
 from mongoengine.errors import LookUpError
 from ..models.budget import bom, table as budget_table
+from ..models.budget.requirements import Requirements
+from ..models.emissionspec import Multiplier
 from ..models.fields import RawDictField
 from ..models.sourceterm import find_sourceterms, listed_sourceterms
 from . import table_data as td
@@ -201,6 +203,36 @@ def bom_table(obj, fmt):
                            cells, css='bom-assembly' if entry.has_children
                            else None))
     return td.envelope(fmt, columns, rows)
+
+
+REQUIREMENT_UNIT = f'{Multiplier.mass.valid_units:~P}'
+
+
+def _requirement_cell(requirement, fmt):
+    if requirement.required is None:
+        return td.cell(None, requirement.note, css='text-muted')
+    text = td.magnitude_text(requirement.required.m, fmt)
+    return td.cell(td.mode_of(requirement.required),
+                   f'> {text}' if requirement.is_limit else text,
+                   css='bom-number', title=requirement.note or None)
+
+
+def requirements_table(result: Requirements, fmt):
+    columns = [td.column('component', 'Component', sortable=False),
+               td.column('copies', 'Copies', sortable=False)]
+    columns += [td.column(f'source:{name}', f'{name} [{REQUIREMENT_UNIT}]',
+                          sortable=False) for name in result.sources]
+    rows = []
+    for i, r in enumerate(result.rows):
+        cells = [td.parts_cell([link_part(r.component)], 'lines',
+                               r.component.text),
+                 td.format_cell(r.copies, fmt)]
+        cells += [_requirement_cell(r.cells[name], fmt)
+                  for name in result.sources]
+        rows.append(td.row(str(i), cells))
+    return td.envelope(fmt, columns, rows, roi=result.roi,
+                       target=td.quantity_text(result.target, fmt),
+                       sources=list(result.sources))
 
 
 # the stored fields of a source term the database can order and search by
