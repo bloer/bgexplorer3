@@ -226,10 +226,22 @@ class TestActivityRequirements(RequirementsCase):
             activity_requirements(self.c1, 'nope', self.rate)
         with self.assertRaisesRegex(ValueError, 'units'):
             activity_requirements(self.c1, 'v1', unitreg.Quantity(5, 'kg'))
-        for text in ('abc', '5 notaunit', ''):
-            with self.assertRaises(ValueError):
+        for text in ('abc', '5 notaunit', '', 'mdru', '(5 mdru',
+                     '5 mdru / 0', '9**9**7 mdru', 'inf mdru', '5'):
+            with self.assertRaises(ValueError, msg=text):
                 parse_rate(text)
         self.assertEqual(parse_rate('5 mdru'), self.rate)
+        self.assertEqual(parse_rate(' 2.5e-1  mdru/s '),
+                         unitreg.Quantity(0.25, 'mdru/s'))
+
+    def test_rate_must_be_positive_and_finite(self):
+        for text in ('0 mdru', '-5 mdru', '1e400 mdru'):
+            with self.assertRaisesRegex(ValueError, 'positive', msg=text):
+                activity_requirements(self.c1, 'v1', parse_rate(text))
+        for value in (float('nan'), float('inf')):
+            with self.assertRaisesRegex(ValueError, 'positive'):
+                activity_requirements(self.c1, 'v1',
+                                      unitreg.Quantity(value, 'mdru'))
 
     def test_helpers(self):
         self.assertEqual(requirement_rois('main'), [('v1', 'mdru')])
@@ -295,6 +307,12 @@ class TestRequirementsTable(RequirementsCase):
                       {'roi': 'nope', 'rate': '5 mdru'},
                       {'roi': 'v1', 'rate': '5 kg'},
                       {'roi': 'v1', 'rate': 'abc'},
+                      {'roi': 'v1', 'rate': '(5 mdru'},
+                      {'roi': 'v1', 'rate': '5 mdru / 0'},
+                      {'roi': 'v1', 'rate': '9**9**7 mdru'},
+                      {'roi': 'v1', 'rate': '0 mdru'},
+                      {'roi': 'v1', 'rate': '-5 mdru'},
+                      {'roi': 'v1', 'rate': '1e400 mdru'},
                       {'roi': 'v1', 'rate': '5 mdru', 'hit_basis': 'best'},
                       {'roi': 'v1', 'rate': '5 mdru', 'sources': 'U238'},
                       {'roi': 'v1', 'rate': '5 mdru',

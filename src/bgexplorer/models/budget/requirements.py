@@ -12,6 +12,8 @@ No AsymmetricUncertainty is divided (see docs/uncertainties.md): the ROI of
 each hit efficiency is first reduced to a plain number, so the results are
 plain Quantities.
 """
+import math
+import re
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 from pint.errors import PintError
@@ -69,17 +71,25 @@ class _Hits:
         self.limit = False
 
 
+_RATE = re.compile(r'([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*'
+                   r'([A-Za-z_µ%][\w/*^. ()-]{0,39})')
+
+
 def parse_rate(text: str) -> Quantity:
-    """ A rate such as '5 mdru', raising ValueError if it can't be read """
+    """ A rate such as '5 mdru': a number and a unit, not an expression, since
+    the text comes from a request. Raises ValueError if it can't be read
+    """
     if not text.strip():
         raise ValueError("Enter a target rate with its unit")
+    match = _RATE.fullmatch(text.strip())
+    if not match:
+        raise ValueError(f"The rate {text!r} needs a number and a unit, "
+                         "like 5 mdru")
     try:
-        rate = unitreg.Quantity(text)
-    except (PintError, ValueError, AttributeError, TypeError) as e:
-        raise ValueError(f"Can't read the rate {text!r}: {e}") from e
-    if not isinstance(rate, Quantity) or isinstance(rate.m, str):
-        raise ValueError(f"The rate {text!r} needs a number and a unit")
-    return rate
+        return unitreg.Quantity(float(match[1]), match[2].strip())
+    except Exception as e:
+        raise ValueError(f"Can't read the unit of the rate {text!r}: {e}"
+                         ) from e
 
 
 def rate_sources(version: str) -> List[str]:
@@ -266,6 +276,8 @@ def activity_requirements(component: Component, roi: str, rate: Quantity,
     except PintError as e:
         raise ValueError(f"The units of the rate, {rate.u}, don't match "
                          f"{roi} ({display})") from e
+    if not (math.isfinite(target.m) and target.m > 0):
+        raise ValueError("The target rate must be a positive, finite number")
     names = _source_names(version, sources)
     unit_sources = {name: _unit_source(name) for name in names}
 

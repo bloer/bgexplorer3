@@ -25,8 +25,8 @@ have the units of the ROI) and press Calculate. The optional fields are:
 
 - **Hit efficiency**: use the nominal value of each hit efficiency (the
   default), or its 90% upper limit, which gives smaller requirements.
-- **Count copies in**: a component that contains the requested one, see
-  [Copies](#copies).
+- **Relative to (copies and locations)**: a component that contains the
+  requested one, see [Copies](#copies).
 - **Sources**: the sources to report. With none selected, all are reported.
 
 ## What is calculated
@@ -57,11 +57,18 @@ need.
 A part can be placed many times. The **copies** column counts the placements
 of the part inside the requested component (a part placed twice in an
 assembly that is placed three times in the requested one has six). If you
-choose a larger component in **Count copies in**, the copies are multiplied by
+choose a larger component in **Relative to**, the copies are multiplied by
 the number of times the requested component is placed in it, so you can ask
 what each part needs for the target rate of the whole larger component. Only
 placements that go through the requested component are counted. The target is
 for all copies together, so the more copies, the lower the requirement for each.
+
+The chosen component also sets the locations. A part that has no location of
+its own is placed at the location of the placement that holds it, but only
+placements below the component you are relative to count. A generic part
+placed at a location in a larger assembly can therefore show *no hit
+efficiency* when the requested component is on its own, and values once you
+choose the assembly that places it.
 
 ## Reading the table
 

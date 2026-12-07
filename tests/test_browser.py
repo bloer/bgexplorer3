@@ -1229,6 +1229,16 @@ class TestActivityRequirementsInBrowser(BrowserTestCase, RequirementsCase):
                      has_text='Th232 [mBq/kg]').click()
         page.wait_for_function(
             "document.querySelectorAll('#requirements thead th').length == 3")
+        # the export is of what is shown
+        page.keyboard.press('Escape')
+        page.wait_for_selector('.dt-button-collection', state='detached')
+        with page.expect_download() as download:
+            page.locator('.buttons-csv').click()
+        with open(download.value.path(), encoding='utf-8') as f:
+            header = f.readline()
+        self.assertIn('K40 [mBq/kg]', header)
+        self.assertNotIn('Th232', header)
+        page.get_by_role('button', name='Columns').click()
         page.locator('a.buttons-colvisRestore').click()
         page.wait_for_function(
             "document.querySelectorAll('#requirements thead th').length == 4")

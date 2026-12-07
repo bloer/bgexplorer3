@@ -31,7 +31,7 @@
         </select>
     </div>
     <div class="col-auto">
-        <label class="form-label" for="relativeto">Count copies in</label>
+        <label class="form-label" for="relativeto" title="Copies are counted, and locations given by the placements, from this component down">Relative to (copies and locations)</label>
         <select class="form-select" name="relativeto" id="relativeto">
             <option value="">{{ g.object.name }} alone</option>
             {%- for scope in scopes %}
@@ -92,8 +92,9 @@
             scrollX: true,
             buttons: [
                 {extend: 'colvis', text: 'Columns', postfixButtons: ['colvisRestore']},
-                {extend: 'copyHtml5'},
-                {extend: 'csvHtml5', title: 'activity_requirements'}
+                {extend: 'copyHtml5', exportOptions: {columns: ':visible'}},
+                {extend: 'csvHtml5', title: 'activity_requirements',
+                 exportOptions: {columns: ':visible'}}
             ]
         });
     }).catch(function (e) {
