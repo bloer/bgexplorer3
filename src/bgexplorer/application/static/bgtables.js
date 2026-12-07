@@ -131,6 +131,8 @@ var bgtables = window.bgtables || (function(){
                 const td = document.createElement('td');
                 styleCell(td, cell);
                 td.appendChild(cellNode(cell));
+                if(cell.sort)
+                    td.dataset.order=cell.sort;
                 tr.appendChild(td);
             }
             fragment.appendChild(tr);
