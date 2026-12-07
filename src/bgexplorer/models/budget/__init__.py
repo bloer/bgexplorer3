@@ -14,8 +14,11 @@ from .dashboard import dashboard
 from .table import table, table_columns, table_headings
 from .bom import bom, bom_columns
 from .spectra import spectrum_breakdown, spectrum_names
+from .requirements import (activity_requirements, containing_components,
+                           rate_sources, requirement_rois)
 
-__all__ = ['GROUPBY', 'BudgetFilter', 'TermTable', 'available_scalars',
+__all__ = ['activity_requirements', 'containing_components', 'rate_sources',
+           'requirement_rois','GROUPBY', 'BudgetFilter', 'TermTable', 'available_scalars',
            'term_table', 'COMPONENT_DEPTH', 'cached_filtered',
            'filtered_cached', 'dashboard', 'table', 'table_columns', 'bom',
            'bom_columns', 'table_headings',
