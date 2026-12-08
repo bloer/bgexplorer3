@@ -27,7 +27,7 @@ def spectrum_names(version: str) -> List[Tuple[str, str]]:
 def spectrum_breakdown(obj: Component, name: str,
                        filters: Optional[BudgetFilter] = None,
                        relativeto: Optional[Assembly] = None,
-                       groupby: Optional[str] = None, top: int = 4) -> dict:
+                       groupby: Optional[str] = None, top: int = 7) -> dict:
     """ The spectrum `name` of `obj` (optionally only as placed in
     `relativeto`), summed over the SourceTerms passing all of `filters`, and
     if `groupby`, broken down by it. Components are grouped by the

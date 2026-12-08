@@ -107,6 +107,23 @@ const bgplots = (function(){
                 Math.log10(Math.max(...positive)) + 0.2];
     }
 
+    /* Like spectrumRange, but only considers bins whose edges overlap [xmin, xmax] */
+    function spectrumRangeWindow(hists, xmin, xmax){
+        const points = [];
+        hists.forEach(h => {
+            if(!h) return;
+            h.value.forEach((v, i) => {
+                if(h.bins[i] < xmax && h.bins[i + 1] > xmin)
+                    points.push(v, h.upper_limit[i]);
+            });
+        });
+        const positive = points.filter(v => v > 0);
+        if(!positive.length)
+            return null;
+        return [Math.log10(Math.min(...positive)) - 0.2,
+                Math.log10(Math.max(...positive)) + 0.2];
+    }
+
     /* Traces for one histogram: a step line for measured bins and, if
      * `band`, a shaded band for every bin from its lower error (zero for
      * upper limits) to its one-sided 1 sigma upper limit, so a measurement
@@ -117,9 +134,11 @@ const bgplots = (function(){
     function spectrumTraces(name, h, color, floor = 0, band = true){
         const limit = i => h.is_limit && h.is_limit[i];
         const measured = i => !limit(i);
+        const hasMeasured = h.value.some((v, i) => !limit(i));
         const [x, y] = steps(h, measured, i => h.value[i]);
         const traces = [
             {x: x, y: y, name: name, legendgroup: name, mode: 'lines', connectgaps: false,
+             showlegend: hasMeasured,
              line: {color: color, width: 1.5}},
         ];
         if(band){
@@ -137,8 +156,8 @@ const bgplots = (function(){
         } else if(h.value.some((v, i) => limit(i))){
             const [ulx, uly] = steps(h, limit, i => h.upper_limit[i]);
             traces.push(
-                {x: ulx, y: uly, mode: 'lines', connectgaps: false, legendgroup: name,
-                 showlegend: false, hoverinfo: 'skip',
+                {x: ulx, y: uly, name: name, mode: 'lines', connectgaps: false,
+                 legendgroup: name, showlegend: !hasMeasured,
                  line: {color: color, width: 1, dash: 'dash'}});
         }
         return traces;
@@ -183,7 +202,14 @@ const bgplots = (function(){
             el('label', {'for': select.id, text: 'Spectrum'}), select,
             el('label', {'class': 'ms-2', 'for': groupby.id, text: 'Show'}), groupby,
             el('div', {'class': 'ms-2'}, [logxdiv]), logydiv]);
-        div.replaceChildren(controls, plot);
+        const roiSelect = el('select', {'class': 'form-select form-select-sm w-auto',
+                                        id: id + '_roi', 'aria-label': 'ROI to zoom'});
+        const plot2 = el('div', {'class': 'bgplot'});
+        const roiControls = el('div', {'class': 'd-flex gap-2 align-items-center mb-2'}, [
+            el('label', {'for': roiSelect.id, text: 'ROI zoom'}), roiSelect]);
+        const roiSection = el('div', {'class': 'mt-3'}, [roiControls, plot2]);
+        roiSection.style.display = 'none';
+        div.replaceChildren(controls, plot, roiSection);
         div.plot = plot;
 
         const cache = {};
@@ -235,6 +261,49 @@ const bgplots = (function(){
                 showlegend: data.curves.length > 0,
             };
             Plotly.react(plot, traces, layout, CONFIG);
+
+            // ROI zoom plot
+            const selectedRoi = (data.rois || []).find(r => r.key === roiSelect.value);
+            if(selectedRoi){
+                const margin = (selectedRoi.stop - selectedRoi.start) * 0.1;
+                const xmin = selectedRoi.start - margin, xmax = selectedRoi.stop + margin;
+                const roiRange = logy.checked ? spectrumRangeWindow(hists, xmin, xmax) : null;
+                // compute included sub-ranges: [start, stop] minus sorted exclusions
+                const excl = [...(selectedRoi.exclude || [])].sort((a, b) => a[0] - b[0]);
+                const included = [];
+                let cur = selectedRoi.start;
+                for(const [lo, hi] of excl){
+                    if(lo > cur) included.push([cur, lo]);
+                    cur = Math.max(cur, hi);
+                }
+                if(cur < selectedRoi.stop) included.push([cur, selectedRoi.stop]);
+                const shapes = included.map(([lo, hi]) => ({
+                    type: 'rect', xref: 'x', yref: 'paper',
+                    x0: lo, x1: hi, y0: 0, y1: 1,
+                    fillcolor: 'rgba(100, 180, 255, 0.12)',
+                    line: {width: 0}, layer: 'below',
+                }));
+                const layout2 = {
+                    height: SPECTRUM_HEIGHT,
+                    margin: {t: 10, r: 10},
+                    xaxis: {title: {text: 'Energy' + unitLabel(data.total.binsunit)},
+                            type: logx.checked ? 'log' : 'linear',
+                            range: logx.checked
+                                ? [Math.log10(Math.max(xmin, 1e-10)), Math.log10(xmax)]
+                                : [xmin, xmax]},
+                    yaxis: {title: {text: unitLabel(data.total.units).trim()},
+                            type: logy.checked ? 'log' : 'linear', exponentformat: 'power',
+                            range: roiRange || undefined},
+                    showlegend: data.curves.length > 0,
+                    shapes: shapes,
+                };
+                roiSection.style.display = '';
+                if(!plot2._fullLayout) plot2.replaceChildren();
+                Plotly.react(plot2, traces, layout2, CONFIG);
+            } else {
+                Plotly.purge(plot2);
+                roiSection.style.display = 'none';
+            }
         }
 
         function update(){
@@ -254,6 +323,11 @@ const bgplots = (function(){
                         s => el('option', {value: s.key, text: s.name})));
                     select.value = result.spectrum;
                 }
+                if(!roiSelect.options.length && result.rois && result.rois.length){
+                    roiSelect.replaceChildren(...result.rois.map(
+                        r => el('option', {value: r.key, text: r.name})));
+                    roiSelect.value = result.rois[0].key;
+                }
                 data = result;
                 draw();
             }).catch(error => {
@@ -266,6 +340,7 @@ const bgplots = (function(){
 
         [select, groupby].forEach(input => input.addEventListener('change', update));
         [logx, logy].forEach(input => input.addEventListener('change', draw));
+        roiSelect.addEventListener('change', draw);
         if(dash)
             dash.onFilter((f, json) => {
                 filters = json;
