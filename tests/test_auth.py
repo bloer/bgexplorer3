@@ -306,6 +306,18 @@ class TestRoles(AuthTestCase):
                    branch('e_'))
         self.check(Role.editor, 'POST', self.url('api.create_version'),
                    lambda name: dict(json={'version_tag': f'a_{name}'}))
+        # deleting a tag needs admin, and the tag's name to confirm
+        def tag(prefix, key):
+            def make(name):
+                vc.create_tag(prefix + name, 'main')
+                return {key: {'confirm': prefix + name}}
+            return make
+        self.check(Role.admin, 'POST',
+                   lambda name: self.url('versions.delete', f'dt_{name}'),
+                   tag('dt_', 'data'))
+        self.check(Role.admin, 'DELETE',
+                   lambda name: self.url('api.delete_version', f'et_{name}'),
+                   tag('et_', 'query_string'))
         # tags need admin
         self.check(Role.admin, 'POST', self.url('versions.new'),
                    lambda name: dict(data={'version_tag': f't_{name}',
@@ -314,8 +326,12 @@ class TestRoles(AuthTestCase):
                    lambda name: dict(json={'version_tag': f'at_{name}',
                                            'from': 'main', 'type': 'tag'}))
         tags = {v.version_tag for v in vc.list_versions() if not v.editable}
-        self.assertEqual(tags, {'t', 't_admin', 't_site_admin',
-                                'at_admin', 'at_site_admin'})
+        # only the roles that can't delete a tag leave theirs behind
+        left = {f'{prefix}_{role}' for prefix in ('dt', 'et')
+                for role in ('anonymous', 'viewer', 'editor')}
+        self.assertEqual(tags - left, {'t', 't_admin', 't_site_admin',
+                                       'at_admin', 'at_site_admin'})
+        self.assertEqual(tags & left, left)
 
     def test_admin(self):
         for endpoint in ('admin.index', 'admin.settings',
@@ -344,6 +360,8 @@ class TestRoles(AuthTestCase):
                 html = self.html(self.request(role, 'GET', self.url('index')))
                 self.assertIn('New version', html)
                 self.assertEqual("type=tag" in html, shown)
+                self.assertEqual(self.url('versions.delete', 't') in html,
+                                 shown)
                 html = self.html(self.request(role, 'GET',
                                               self.url('versions.new')))
                 self.assertEqual('id="type_tag"' in html, shown)

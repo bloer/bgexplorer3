@@ -26,7 +26,7 @@
             {% if can_edit %}
             <li><a class="dropdown-item text-warning" id="mergelink" href="{{ url_for('versions.merge') }}">Merge into</a></li>
             {% endif %}
-            {% if can_edit and g.active_version != default_version %}
+            {% if g.active_version != default_version and (can_edit or has_role('admin')) %}
             <li><a class="dropdown-item text-danger" href="{{ url_for('versions.delete') }}">Delete</a>
             {% endif %}
           </ul>

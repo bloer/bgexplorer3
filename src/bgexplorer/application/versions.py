@@ -8,6 +8,7 @@ from ..versioning import maintenance
 from ..models.settings import (get_settings, VersionSettings,
                                SETTINGS_ORIGINAL_ID)
 from ..versioning.record import get_record
+from ..versioning.verdoc import VersionedDocument
 from ..versioning.diff import diff_versions, compare_document
 from ..models.hiteff import HitEfficiency
 from ..models.histogram import describe_bins
@@ -17,7 +18,7 @@ from .forms import update_object, LISTFIELDS_KEY
 from . import jobs as appjobs
 from .jobs import reject_read_only
 from .blueprints import format_raw_value, form_params
-from .auth import require, role_required, Role
+from .auth import require, role_required, has_role, Role
 
 
 def create_versions_blueprint() -> flask.Blueprint:
@@ -85,22 +86,30 @@ def create_versions_blueprint() -> flask.Blueprint:
     @bp.route('/<active_version>/delete', methods=['GET', 'POST'])
     def delete():
         tag = flask.g.active_version
-        record = get_record(tag)
+        istag = not get_record(tag).editable
+        error = None
         if flask.request.method == 'POST':
-            # the model refuses to delete the default version and tags
-            check_deletable(tag)
-            return appjobs.submit_and_redirect(
-                'delete_version', {'version': tag}, tag,
-                flask.url_for('overview'))
-        try:
-            check_deletable(tag)
-            protected = False
-        except PermissionError:
-            protected = True
+            confirm = flask.request.form.get('confirm')
+            try:
+                # refuses the default version, and tags without an admin
+                # who gives the tag's name
+                check_deletable(tag, confirm)
+            except APIError as e:
+                error = (e.fields or {}).get('confirm') or e.message
+            else:
+                return appjobs.submit_and_redirect(
+                    'delete_version', {'version': tag, 'confirm': confirm},
+                    tag, flask.url_for('overview'))
+        if tag == VersionedDocument.get_default_tag():
+            protected = "The default version can't be deleted."
+        elif istag and not has_role(Role.admin):
+            protected = "Deleting a tag requires the admin role."
+        else:
+            protected = None
         return flask.render_template('versions_delete.html',
                                      summary=vc.version_summary(tag),
-                                     protected=protected,
-                                     istag=not record.editable)
+                                     protected=protected, istag=istag,
+                                     error=error), 400 if error else 200
 
     @bp.route('/<active_version>/merge', methods=['GET', 'POST'])
     def merge():

@@ -247,15 +247,22 @@ def check_editable(version_tag: str) -> None:
                                    "be changed")
 
 
-def check_deletable(version_tag: str) -> None:
-    """ Raise a PermissionError if the version can't be deleted from the web
-    interface and API, i.e. it is the default version or a tag """
+def check_deletable(version_tag: str, confirm=None) -> None:
+    """ Raise an error if the current user can't delete the version from the
+    web interface and API: the default version never can be, and tags can only
+    be by admins who give the name of the tag as `confirm` """
     if version_tag == VersionedDocument.get_default_tag():
         raise ProtectedVersionError(f"The default version '{version_tag}' "
                                     "can't be deleted")
-    if not get_record(version_tag).editable:
-        raise ProtectedVersionError(f"'{version_tag}' is a tag; tags can't "
-                                    "be deleted")
+    if get_record(version_tag).editable:
+        return
+    if not has_role(Role.admin):
+        flask.abort(403, "Deleting a tag requires the admin role")
+    if confirm != version_tag:
+        raise APIError(f"To delete the tag '{version_tag}', confirm with "
+                       "its name", fields={
+                           'confirm': f"must be the name of the tag, "
+                                      f"'{version_tag}'"})
 
 
 def prepare_import(form, files) -> dict:
@@ -542,8 +549,10 @@ def create_api() -> flask.Blueprint:
     def delete_version():
         tag = flask.g.active_version
         get_version_record(tag)
-        check_deletable(tag)
-        job, early = submit_for_api('delete_version', {'version': tag}, tag)
+        confirm = flask.request.args.get('confirm')
+        check_deletable(tag, confirm)
+        job, early = submit_for_api(
+            'delete_version', {'version': tag, 'confirm': confirm}, tag)
         return early or ('', 204)
 
     @api.get('/jobs')

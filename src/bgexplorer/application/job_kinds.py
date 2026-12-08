@@ -770,10 +770,12 @@ def import_version_file(params):
 @jobs.job_kind('delete_version', label='Deleting a version', **WHOLE)
 @reported
 def delete_version(params):
-    """ `params`: version """
+    """ `params`: version, and confirm, which must be the name of the version
+    to delete it if it is a tag """
     tag = params['version']
     jobs.progress(0, stage='deleting')
-    vc.delete_version(tag, allow_tags=False)
+    vc.verify_version(tag)
+    vc.delete_version(tag, allow_tags=params.get('confirm') == tag)
     return {'messages': [[f"Deleted version '{tag}'", 'success']],
             'redirect': build_url('index')}
 

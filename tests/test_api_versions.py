@@ -262,8 +262,6 @@ class TestAPIVersions(unittest.TestCase):
 
     def test_delete(self):
         create_tag('v1', 'main')
-        self.assertError(self.client.delete(f'{API}/versions/v1'), 403)
-        self.assertTrue(version_exists('v1'))
         self.create(version_tag='b1', **{'from': 'main'})
         response = self.client.delete(f'{API}/versions/b1')
         self.assertEqual(response.status_code, 204)
@@ -272,6 +270,50 @@ class TestAPIVersions(unittest.TestCase):
         self.assertError(self.client.delete(f'{API}/versions/b1'), 404)
         self.assertError(self.client.delete(f'{API}/versions/main'), 403)
         self.assertTrue(version_exists('main'))
+        # the default version can't be deleted even by confirming
+        self.assertError(self.client.delete(f'{API}/versions/main',
+                                            query_string={'confirm': 'main'}),
+                         403)
+
+    def test_delete_tag_needs_its_name(self):
+        create_tag('v1', 'main')
+        url = f'{API}/versions/v1'
+        for confirm in (None, '', 'v', 'V1', 'main', 'v1 '):
+            with self.subTest(confirm=confirm):
+                query = {} if confirm is None else {'confirm': confirm}
+                self.assertError(self.client.delete(url, query_string=query),
+                                 400, 'confirm')
+                self.assertTrue(version_exists('v1'))
+        # a JSON body can't stand in for the query string
+        self.assertError(self.client.delete(url, json={'confirm': 'v1'}),
+                         400, 'confirm')
+        self.assertTrue(version_exists('v1'))
+        response = self.client.delete(url, query_string={'confirm': 'v1'})
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(version_exists('v1'))
+        self.assertEqual(Component.objects.count(), 1)
+        self.assertError(self.client.delete(url, query_string={
+            'confirm': 'v1'}), 404)
+
+    def test_delete_branch_ignores_confirm(self):
+        self.create(version_tag='b1', **{'from': 'main'})
+        response = self.client.delete(f'{API}/versions/b1',
+                                      query_string={'confirm': 'other'})
+        self.assertEqual(response.status_code, 204)
+        self.assertFalse(version_exists('b1'))
+
+    def test_job_refuses_tag_without_confirmation(self):
+        """ the job re-checks, in case something else submits it """
+        from bgexplorer.application import jobs as appjobs
+        create_tag('v1', 'main')
+        with self.app.test_request_context():
+            job = appjobs.submit_and_wait('delete_version',
+                                          {'version': 'v1'}, 'v1')
+            self.assertEqual(job.status, 'failed')
+            job = appjobs.submit_and_wait(
+                'delete_version', {'version': 'v1', 'confirm': 'v2'}, 'v1')
+            self.assertEqual(job.status, 'failed')
+        self.assertTrue(version_exists('v1'))
 
 
 if __name__ == '__main__':
