@@ -157,11 +157,19 @@ class TestWebOperations(OperationCase):
         self.assertIn("Deleted version 'b'", self.html(
             self.client.get(response.headers['Location'])))
 
-    def test_deleting_a_tag_makes_no_job(self):
+    def test_deleting_an_unconfirmed_tag_makes_no_job(self):
         response = self.client.post(self.url('versions.delete', 't'))
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.status_code, 400)
         self.assertEqual(models.Job.objects.count(), 0)
         self.assertTrue(vc.version_exists('t'))
+
+    def test_deleting_a_confirmed_tag(self):
+        response = self.client.post(self.url('versions.delete', 't'),
+                                    data={'confirm': 't'})
+        self.assertEqual(response.status_code, 302)
+        job = only_job('delete_version')
+        self.assertEqual((job.scope, job.status), ('t', 'succeeded'))
+        self.assertFalse(vc.version_exists('t'))
 
     def test_export(self):
         response = self.client.get(self.url('export_version', 'b'))
@@ -252,8 +260,14 @@ class TestApiOperations(OperationCase):
         self.assertFalse(vc.version_exists('b'))
         self.assertEqual(self.client.delete(f'{API}/versions/b').status_code,
                          404)
+        # a tag needs its name as confirmation
         self.assertEqual(self.client.delete(f'{API}/versions/t').status_code,
-                         403)
+                         400)
+        self.assertTrue(vc.version_exists('t'))
+        self.assertEqual(self.client.delete(
+            f'{API}/versions/t', query_string={'confirm': 't'}).status_code,
+            204)
+        self.assertFalse(vc.version_exists('t'))
 
     def test_export(self):
         response = self.client.get(f'{API}/versions/b/export')
