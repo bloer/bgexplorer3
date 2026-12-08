@@ -52,7 +52,7 @@ All paths are under `/api/v1`.
 | `POST /versions` | `{version_tag, description?, from?, type?: "branch" or "tag"}`. A tag needs `from` and the `admin` role | `201` with the new version's settings, and a `Location` header. `409` if the name is taken |
 | `GET /versions/<v>` | | the version's settings |
 | `PATCH /versions/<v>` | any of `description`, `addsources`, `hiteffdbconfig` (`rois`, `display_scalars`, `display_spectra`, `extra_columns`) | the updated settings |
-| `DELETE /versions/<v>` | | `204`. Tags and the default version are refused |
+| `DELETE /versions/<v>` | A tag needs `?confirm=<v>`, its own name, and the `admin` role | `204`. The default version is refused. `400` for a tag without a matching `confirm`; `403` without the `admin` role. Deleting a tag can't be undone, and there is no way to delete several versions at once |
 | `GET /versions/<v>/merge` | `?source=<version>&rule=newest\|source\|target` | the merge plan, see below |
 | `POST /versions/<v>/merge` | `{source, rule?, fingerprint?}` | the plan carried out. `409` if the merge can't be done or the fingerprint is stale |
 | `GET /versions/<v>/export` | | the version file, `<v>.bgx.tar.gz` |

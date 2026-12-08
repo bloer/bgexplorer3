@@ -28,7 +28,7 @@
                 {% if has_role('admin') %}
                 <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('versions.new', type='tag', **{'from': version.version_tag}) }}">Tag</a>
                 {% endif %}
-                {% if has_role('editor') and version.editable and version.version_tag != default_version %}
+                {% if version.version_tag != default_version and (has_role('admin') or (has_role('editor') and version.editable)) %}
                 <a class="btn btn-sm btn-outline-danger" href="{{ url_for('versions.delete', active_version=version.version_tag) }}">Delete</a>
                 {% endif %}
             </td>

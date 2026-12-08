@@ -373,13 +373,16 @@ class TestAppVersions(unittest.TestCase):
         vc.create_branch('b1', 'main')
         html = self.client.get('/').get_data(as_text=True)
         self.assertIn(self.url('versions.delete', active_version='b1'), html)
-        # neither tags nor the default version can be deleted
-        for tag in ('v1', 'main'):
-            self.assertNotIn(self.url('versions.delete', active_version=tag),
-                             html)
-            html2 = self.client.get(self.url('overview', active_version=tag))
-            self.assertNotIn(self.url('versions.delete', active_version=tag),
-                             html2.get_data(as_text=True))
+        # admins can delete tags, but nobody the default version
+        self.assertIn(self.url('versions.delete', active_version='v1'), html)
+        html2 = self.client.get(self.url('overview', active_version='v1'))
+        self.assertIn(self.url('versions.delete', active_version='v1'),
+                      html2.get_data(as_text=True))
+        self.assertNotIn(self.url('versions.delete', active_version='main'),
+                         html)
+        html2 = self.client.get(self.url('overview', active_version='main'))
+        self.assertNotIn(self.url('versions.delete', active_version='main'),
+                         html2.get_data(as_text=True))
 
     def test_new(self):
         url = self.url('versions.new')
@@ -422,18 +425,40 @@ class TestAppVersions(unittest.TestCase):
         self.assertEqual(Component.select_version('main').count(), 1)
         self.assertEqual(self.client.get(url).status_code, 404)
 
-        url = self.url('versions.delete', active_version='v1')
-        html = self.client.get(url).get_data(as_text=True)
-        self.assertNotIn('id="deleteversion"', html)
-        self.assertIn('Tags are permanent', unescape(html))
-        self.assertEqual(self.client.post(url).status_code, 403)
-        self.assertTrue(vc.version_exists('v1'))
-
         url = self.url('versions.delete', active_version='main')
         html = self.client.get(url).get_data(as_text=True)
         self.assertNotIn('id="deleteversion"', html)
         self.assertEqual(self.client.post(url).status_code, 403)
+        self.assertEqual(self.client.post(url, data={'confirm': 'main'})
+                         .status_code, 403)
         self.assertTrue(vc.version_exists('main'))
+
+    def test_delete_tag(self):
+        url = self.url('versions.delete', active_version='v1')
+        html = self.client.get(url).get_data(as_text=True)
+        self.assertIn('id="deleteversion"', html)
+        self.assertIn('name="confirm"', html)
+        self.assertIn('Tags are permanent', unescape(html))
+        # a button that stays disabled until the name is typed
+        self.assertIn('id="deletebutton" disabled', html)
+        for data in ({}, {'confirm': ''}, {'confirm': 'V1'},
+                     {'confirm': 'main'}):
+            with self.subTest(data=data):
+                response = self.client.post(url, data=data)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn('must be the name of the tag',
+                              unescape(response.get_data(as_text=True)))
+                self.assertTrue(vc.version_exists('v1'))
+        response = self.client.post(url, data={'confirm': 'v1'})
+        self.assertEqual(response.status_code, 302)
+        self.assertFalse(vc.version_exists('v1'))
+        self.assertEqual(Component.select_version('main').count(), 1)
+
+    def test_delete_branch_needs_no_confirmation(self):
+        vc.create_branch('b1', 'main')
+        url = self.url('versions.delete', active_version='b1')
+        self.assertNotIn('name="confirm"',
+                         self.client.get(url).get_data(as_text=True))
 
     def test_route_names_as_versions(self):
         """ versions named like top-level routes don't collide with them """

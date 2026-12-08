@@ -1,9 +1,11 @@
 {% extends "versionbase.html" %}
 {% block title %}Delete {{ g.active_version }} - Background Explorer{% endblock %}
-{% block pageheader %}<h1>Delete version {{ g.active_version }}</h1>{% endblock %}
+{% block pageheader %}<h1>Delete {{ 'tag' if istag else 'version' }} {{ g.active_version }}</h1>{% endblock %}
 {% block pagecontent %}
 {% if protected %}
-<div class="alert alert-warning">{% if istag %}Tags are permanent and can't be deleted.{% else %}The default version can't be deleted.{% endif %}</div>
+<div class="alert alert-warning">{{ protected }}</div>
+{% elif istag %}
+<div class="alert alert-danger">Tags are permanent, read-only snapshots, so this can't be undone. Documents that belong only to this tag will be removed from the database. Documents shared with other versions are kept there.</div>
 {% else %}
 <p>Documents that belong only to this version will be removed from the
 database. Documents shared with other versions are kept there.</p>
@@ -17,10 +19,31 @@ database. Documents shared with other versions are kept there.</p>
     </tbody>
 </table>
 {% if not protected %}
-<form method="POST" id="deleteversion">
+<form method="POST" id="deleteversion" class="col-md-8">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <button type="submit" class="btn btn-danger">Delete {{ g.active_version }}</button>
+    {% if istag %}
+    <div class="mb-3">
+        <label class="form-label" for="confirm">Enter the name of the tag, <code>{{ g.active_version }}</code>, to confirm</label>
+        <input type="text" class="form-control {% if error %}is-invalid{% endif %}" id="confirm" name="confirm" autocomplete="off" required>
+        {% if error %}<div class="invalid-feedback d-block">{{ error }}</div>{% endif %}
+    </div>
+    {% endif %}
+    <button type="submit" class="btn btn-danger" id="deletebutton" {% if istag %}disabled{% endif %}>Delete {{ g.active_version }}</button>
     <a class="btn btn-secondary" href="{{ url_for('index') }}">Cancel</a>
 </form>
+{% endif %}
+{% endblock %}
+{% block pagescripts %}
+{% if istag and not protected %}
+<script>
+(function () {
+  var expected = {{ g.active_version|tojson }};
+  var input = document.getElementById('confirm');
+  var button = document.getElementById('deletebutton');
+  function update() { button.disabled = input.value !== expected; }
+  input.addEventListener('input', update);
+  update();
+})();
+</script>
 {% endif %}
 {% endblock %}

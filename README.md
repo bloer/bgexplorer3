@@ -47,7 +47,7 @@ ones before them:
 
 - `viewer`: read everything. Only needed when anonymous viewing is off.
 - `editor`: change documents, and create, edit and delete branches.
-- `admin`: also create tags, which are read-only snapshots.
+- `admin`: also create tags, which are read-only snapshots, and delete them one at a time by typing the tag's name to confirm.
 - `site_admin`: also change the site settings, run maintenance and manage
   users, on the `/admin` pages.
 
