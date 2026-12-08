@@ -183,6 +183,17 @@
 
     <fieldset class="mb-4">
         <legend>Spectrum display</legend>
+        <div class="mb-2 row align-items-center">
+            <label class="col-auto col-form-label">Default spectrum</label>
+            <div class="col-auto">
+                <select class="form-select" name="hiteffdbconfig.default_spectrum">
+                    <option value="">— use first in list —</option>
+                    {%- for key in keys['spectra'] %}
+                    <option value="{{ key }}"{% if config.default_spectrum == key %} selected{% endif %}>{{ key }}</option>
+                    {%- endfor %}
+                </select>
+            </div>
+        </div>
         <p class="form-text">All spectra with the same name must have the same bins, which the first one sets. To change them, delete the spectra, ask an administrator to reset the bins, then add the new spectra.</p>
         {{ maptable('display_spectra', 'spectra',
                     ['display_name', 'display_unit', 'description', 'hide']) }}

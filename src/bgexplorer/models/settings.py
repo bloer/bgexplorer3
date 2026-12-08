@@ -354,6 +354,7 @@ class HitEffDbConfig(EmbeddedDocument):
     display_spectra = MapField(EmbeddedDocumentField(HitEffConfig),
                                default=dict)
     extra_columns = ListField(StringField())
+    default_spectrum = StringField()
 
     def scalar_unit(self, key: str):
         """ The unit that the scalar or ROI `key` is displayed in, or None.

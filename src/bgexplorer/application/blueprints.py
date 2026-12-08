@@ -14,6 +14,7 @@ from ..models.component import (Component, Assembly, ComponentSpec,
 from ..models.emissionspec import EmissionSpec
 from ..models.hiteff import HitEfficiency
 from ..models.cosmogenic import ActivatedMaterial, CosmogenicActivation
+from ..models.settings import get_settings
 from ..versioning.diff import compare_document, find_refs
 from ..versioning.control import version_exists
 from ..jobs import models as job_models
@@ -580,7 +581,8 @@ class CollectionViews(flask.Blueprint):
                 return self._relativeto_error()
             args = flask.request.args
             names = spectrum_names(flask.g.active_version)
-            name = args.get('spectrum') or (names[0][0] if names else '')
+            default = get_settings(flask.g.active_version).hiteffdbconfig.default_spectrum
+            name = args.get('spectrum') or default or (names[0][0] if names else '')
             groupby = args.get('groupby') or None
             if names and name not in dict(names):
                 return flask.jsonify(error=dict(
@@ -611,8 +613,31 @@ class CollectionViews(flask.Blueprint):
                                        calculate)
             except (ValueError, PintError) as e:
                 return flask.jsonify(error=dict(message=str(e))), 400
+            rois_data = []
+            try:
+                total_binsunit = (data or {}).get('total') and data['total'] and data['total'].get('binsunit')
+                def roi_to_num(q):
+                    try:
+                        if total_binsunit and hasattr(q, 'to'):
+                            return float(q.to(total_binsunit).magnitude)
+                    except Exception:
+                        pass
+                    return float(q.magnitude) if hasattr(q, 'magnitude') else float(q)
+                for roi in get_settings(flask.g.active_version).hiteffdbconfig.rois:
+                    try:
+                        rois_data.append(dict(
+                            key=roi.key, name=roi.title,
+                            start=roi_to_num(roi.start),
+                            stop=roi_to_num(roi.stop),
+                            exclude=[[roi_to_num(lo), roi_to_num(hi)]
+                                     for lo, hi in roi.excluded_ranges]))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             return flask.jsonify(
                 spectra=[dict(key=key, name=label) for key, label in names],
+                rois=rois_data,
                 **data)
 
         @self.get('/<objid>/dashboard.json')
