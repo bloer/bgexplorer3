@@ -78,21 +78,25 @@ def check_args(obj: Component, scalar: str, groupbys) -> None:
         raise ValueError(f"Unknown scalar '{scalar}'")
 
 
-def placement_names(component: Component, depth: int) -> dict:
-    """ Names of the placements up to `depth` levels below `component`, and
-    whether each has children of its own, keyed by their path of placement
-    ids (as strings)
+def placement_names(component: Component, depth: Optional[int]) -> dict:
+    """ Names of the placements up to `depth` levels below `component` (all
+    levels if None), and whether each has children of its own, keyed by their
+    path of placement ids (as strings)
     """
     names = {}
 
-    def walk(comp, prefix):
+    def walk(comp, prefix, above):
         for placement in getattr(comp, 'children', None) or []:
+            # a circular assembly: saving refuses it, but a merge or an
+            # import doesn't check, and the walk would never end
+            if placement.component in above:
+                continue
             path = prefix + (str(placement.id),)
             children = getattr(placement.component, 'children', None)
             names[path] = (placement.name, bool(children))
-            if len(path) < depth:
-                walk(placement.component, path)
-    walk(component, ())
+            if depth is None or len(path) < depth:
+                walk(placement.component, path, above + [placement.component])
+    walk(component, (), [component])
     return names
 
 
@@ -115,12 +119,17 @@ def resolve_root(obj, root: Tuple[str, ...],
     return component, crumbs
 
 
-def levels(path: Tuple[str, ...], depth: int, total: bool = False) -> set:
+def levels(path: Tuple[str, ...], depth: Optional[int],
+           total: bool = False) -> set:
     """ The lengths of the prefixes of a component `path` (relative to the
     root) that a SourceTerm is summed into: the child placement it is in, and
-    the one `depth` levels down, and if `total`, the root itself
+    the one `depth` levels down (every one between them if `depth` is None),
+    and if `total`, the root itself
     """
-    result = {min(len(path), 1), min(len(path), depth)}
+    if depth is None:
+        result = set(range(min(len(path), 1), len(path) + 1))
+    else:
+        result = {min(len(path), 1), min(len(path), depth)}
     if total:
         result.add(0)
     return result

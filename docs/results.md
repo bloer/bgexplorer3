@@ -21,9 +21,13 @@ in their display units.
 
 ![The background contributions table](assets/images/contributions.png)
 
-The table has a row for each component in the tree, indented by depth, and a
-column for each displayed scalar. Each value is the sum of everything below
-it, with its uncertainty. Symmetric uncertainties are written in the
+The table has a row for each component in the tree, at every level, indented
+by depth, and a column for each displayed scalar. Each value is the sum of
+everything below it, with its uncertainty. The first two levels below the top
+are shown; the levels below them start collapsed. A row with components inside
+has an arrow in front of its name, to show or hide them, and **Expand all** and
+**Collapse all** open or close every row. Rows without a value, e.g. for
+components the filters leave out, are dimmed. Symmetric uncertainties are written in the
 last digits, e.g. `1.1948(27)` is 1.1948 ± 0.0027; asymmetric ones as a
 superscript and subscript; and limits as `< 1.1×10⁻⁵`. When the budget plots are filtered, the table only
 includes the SourceTerms that pass, and says how many of them that is.

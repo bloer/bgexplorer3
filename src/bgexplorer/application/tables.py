@@ -136,8 +136,9 @@ def contribution_columns(columns):
 
 def contributions(obj, filters, relativeto, fmt):
     """ budget.table as a data table, for the source terms passing
-    ``filters``; raises ValueError for an unknown root or bad units """
-    result = budget_table(obj, filters, relativeto=relativeto)
+    ``filters``, every level of placements; the id of a row is its dotted path
+    of placement ids. Raises ValueError for an unknown root or bad units """
+    result = budget_table(obj, filters, relativeto=relativeto, depth=None)
     rows = []
     for entry in result['rows']:
         cells = [td.format_cell(entry['label'], fmt)]
@@ -149,7 +150,8 @@ def contributions(obj, filters, relativeto, fmt):
                 cells.append(td.cell(td.mode_of(value),
                                      td.magnitude_text(value.m, fmt),
                                      sort=td.sort_value(value)))
-        rows.append(td.row(None, cells, css=f"component depth{entry['depth']}"))
+        rows.append(td.row('.'.join(entry['path']) or None, cells,
+                           css=f"component depth{entry['depth']}"))
     return td.envelope(
         fmt, contribution_columns(result['columns']), rows,
         count=result['count'], ntotal=result['ntotal'],

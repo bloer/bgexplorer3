@@ -276,12 +276,33 @@ class TestContributions(TableFixture):
         self.assertEqual([r['class'] for r in data['data']],
                          [f"component depth{r['depth']}"
                           for r in expected['rows']])
+        # the id of a row is its dotted path of placement ids; the top has none
+        ids = [r['id'] for r in data['data']]
+        self.assertEqual(ids, ['.'.join(r['path']) or None
+                               for r in expected['rows']])
+        self.assertEqual(len(set(ids)), len(ids))
         self.assertEqual([c['title'] for c in data['columns']][:2],
                          ['Component', 'Value [mdru]'])
         self.assertEqual(len(data['columns']), len(data['data'][0]['cells']))
         self.assertEqual((data['count'], data['ntotal'], data['filtered']),
                          (expected['count'], expected['ntotal'], False))
         json.dumps(data, allow_nan=False)
+
+    def test_every_level(self):
+        a3 = Assembly(name='a3', children=[Placement(component=self.a2)]).save()
+        a4 = Assembly(name='a4', children=[Placement(component=a3)]).save()
+        data = self.table(a4, 'contributions').get_json()
+        # a4, a3, a2, then a2's a1 with its c1 and c2, its c3 and its own c1
+        self.assertEqual([r['class'] for r in data['data']],
+                         [f'component depth{n}'
+                          for n in (0, 1, 2, 3, 4, 4, 3, 3)])
+        ids = [r['id'] for r in data['data']]
+        self.assertIsNone(ids[0])
+        self.assertEqual(len(set(ids)), len(ids))
+        # a row's id continues its parent's
+        self.assertEqual(ids[4].rsplit('.', 1)[0], ids[3])
+        self.assertEqual(ids[5].rsplit('.', 1)[0], ids[3])
+        self.assertEqual(ids[3].rsplit('.', 1)[0], ids[2])
 
     def test_format(self):
         def values(**query):

@@ -1,11 +1,13 @@
 """ Filtered budget breakdowns for the results dashboard """
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 import numpy as np
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
 from bgexplorer.models.histogram import Histogram
 from bgexplorer.models.budget import (BudgetFilter, dashboard, table,
                                       term_table)
+from bgexplorer.models.budget.grouping import levels, placement_names
 from bgexplorer.models.component import Component, Assembly, Placement
 from bgexplorer.models.emissionspec import (EmissionSpec, EmissionSource,
                                             SourceCategory)
@@ -83,6 +85,50 @@ class TestBudgetFilter(unittest.TestCase):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
                     BudgetFilter.from_json(text)
+
+
+def place(pid, component):
+    return SimpleNamespace(id=pid, name=pid, component=component)
+
+
+class TestPlacementTree(unittest.TestCase):
+    def test_levels(self):
+        path = ('a', 'b', 'c', 'd')
+        self.assertEqual(levels(path, 2), {1, 2})
+        self.assertEqual(levels(path, 2, total=True), {0, 1, 2})
+        self.assertEqual(levels(('a',), 2), {1})
+        # no limit: every prefix of the path
+        self.assertEqual(levels(path, None), {1, 2, 3, 4})
+        self.assertEqual(levels(path, None, total=True), {0, 1, 2, 3, 4})
+        self.assertEqual(levels((), None), {0})
+
+    def test_placement_names(self):
+        leaf = SimpleNamespace(children=[])
+        chain = leaf
+        for pid in ('p4', 'p3', 'p2', 'p1'):
+            chain = SimpleNamespace(children=[place(pid, chain)])
+        names = placement_names(chain, None)
+        self.assertEqual(list(names), [('p1',), ('p1', 'p2'),
+                                       ('p1', 'p2', 'p3'),
+                                       ('p1', 'p2', 'p3', 'p4')])
+        self.assertEqual(names[('p1', 'p2')], ('p2', True))
+        self.assertEqual(names[('p1', 'p2', 'p3', 'p4')], ('p4', False))
+        self.assertEqual(list(placement_names(chain, 2)),
+                         [('p1',), ('p1', 'p2')])
+
+    def test_circular_assembly(self):
+        # saving refuses a circular assembly, but a merge or an import does
+        # not check; the walk must still end
+        x, y = SimpleNamespace(children=[]), SimpleNamespace(children=[])
+        x.children.append(place('px', y))
+        y.children.append(place('py', x))
+        root = SimpleNamespace(children=[place('p0', x)])
+        self.assertEqual(list(placement_names(root, None)),
+                         [('p0',), ('p0', 'px')])
+        # a placement of the root in itself
+        root.children.append(place('p1', root))
+        self.assertEqual(list(placement_names(root, None)),
+                         [('p0',), ('p0', 'px')])
 
 
 class TestDashboard(AppTestCase):
@@ -606,6 +652,42 @@ class TestDashboard(AppTestCase):
         # a plain component is a single row
         self.assertEqual(self.labels(table(self.c1)['rows']), [('c1', 0)])
 
+    def deep_assembly(self):
+        a3 = Assembly(name='a3', children=[
+            Placement(component=self.a2)]).save()
+        return Assembly(name='a4', children=[Placement(component=a3)]).save()
+
+    def test_table_all_levels(self):
+        self.show_columns()
+        a4 = self.deep_assembly()
+        # two levels of placements by default, as the chart has
+        self.assertEqual(self.labels(table(a4)['rows']),
+                         [('a4', 0), ('a3', 1), ('a2', 2)])
+        result = table(a4, depth=None)
+        rows = result['rows']
+        self.assertEqual(self.labels(rows), [
+            ('a4', 0), ('a3', 1), ('a2', 2), ('a1', 3), ('c1', 4),
+            ('c2 label', 4), ('c3', 3)])
+        self.assertEqual((result['count'], result['ntotal']), (4, 4))
+        # a path is the placement ids from the top
+        paths = [row['path'] for row in rows]
+        self.assertEqual([len(path) for path in paths], [0, 1, 2, 3, 4, 4, 3])
+        self.assertEqual(paths[0], ())
+        self.assertEqual(paths[5][:3], paths[4][:3])
+        self.assertEqual(paths[4][-1], self.p_c1)
+        self.assertEqual(paths[3][-1], self.p_a1)
+        values = [row['values']['v1'] for row in rows]
+        self.assertSame(values[0], self.total(a4))
+        self.assertSame(values[3], self.total(self.a1, a4))
+        self.assertAlmostEqual(values[4].to('mdru').m.nominal_value, 4000.)
+
+        # below a drilled down root, the paths still start at the top
+        result = table(a4, BudgetFilter(root=paths[3]), depth=None)
+        self.assertEqual(self.labels(result['rows']), [
+            ('a1', 0), ('c1', 1), ('c2 label', 1)])
+        self.assertEqual([row['path'] for row in result['rows']],
+                         [paths[3], paths[4], paths[5]])
+
     def test_table_rois(self):
         # a flat 1 dru/mBq/keV spectrum, so the 0-5 keV ROI is 5 dru/mBq
         # all fields, so that the stored spectra keys and digest follow
@@ -664,6 +746,10 @@ class TestDashboard(AppTestCase):
         data = self.client.get(url).get_json()
         self.assertEqual(data['columns'][1]['title'], 'Value [mdru]')
         self.assertIn('component depth2', [r['class'] for r in data['data']])
+        # the id of a row is its dotted path of placement ids; the top has none
+        self.assertEqual([r['id'] for r in data['data']], [
+            None, self.p_a1, f'{self.p_a1}.{self.p_c1}',
+            f'{self.p_a1}.{self.p_c2}', self.p_c3])
         self.assertFalse(data['filtered'])
         data = self.client.get(url, query_string=dict(
             filters='{"material": [{"key": "copper"}]}',

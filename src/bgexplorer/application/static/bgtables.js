@@ -157,6 +157,81 @@ var bgtables = window.bgtables || (function(){
 
     const NOTES = 'p.results-table-filtered, p.results-table-error';
 
+    /* ---- the rows of the contributions table are a tree ----
+     * They come parents first, each with its depth in the class "depthN" and
+     * the dotted path of its placements as its id. The levels below the first
+     * OPEN_LEVELS start collapsed; what the user opens or closes is kept for
+     * each table, by id, across refreshes. */
+    const OPEN_LEVELS = 2;
+    const treeState = new WeakMap();
+
+    function rowDepth(tr){
+        const match = /\bdepth(\d+)\b/.exec(tr.className);
+        return match ? +match[1] : 0;
+    }
+
+    function isOpen(open, id, depth){
+        return open.has(id) ? open.get(id) : depth < OPEN_LEVELS;
+    }
+
+    /* Hide the rows below a collapsed row */
+    function showRows(div){
+        const open = treeState.get(div);
+        const shown = [];   // shown[d]: the latest row of depth d shows its children
+        for(const tr of div.querySelectorAll('tbody > tr')){
+            const depth = +tr.dataset.depth;
+            tr.hidden = depth > 0 && !shown[depth - 1];
+            const opened = depth === 0
+                || isOpen(open, tr.dataset.original_id, depth);
+            shown[depth] = !tr.hidden && opened;
+            const toggle = tr.querySelector('.results-toggle');
+            if(toggle)
+                toggle.setAttribute('aria-expanded', opened);
+        }
+    }
+
+    function treeClick(div, event){
+        const control = event.target.closest(
+            '.results-toggle, [data-results-action]');
+        if(!control)
+            return;
+        const open = treeState.get(div);
+        if(control.dataset.resultsAction){
+            const expand = control.dataset.resultsAction === 'expand';
+            for(const toggle of div.querySelectorAll('.results-toggle'))
+                open.set(toggle.closest('tr').dataset.original_id, expand);
+        }else{
+            const tr = control.closest('tr');
+            const id = tr.dataset.original_id;
+            open.set(id, !isOpen(open, id, +tr.dataset.depth));
+        }
+        showRows(div);
+    }
+
+    /* Indent the freshly filled rows of `div` by depth, give those with rows
+     * below them a toggle, dim those without values, and collapse */
+    function arrangeRows(div, rows){
+        if(!treeState.has(div)){
+            treeState.set(div, new Map());
+            div.addEventListener('click', event => treeClick(div, event));
+        }
+        const trs = div.querySelectorAll('tbody > tr');
+        const depths = Array.from(trs, rowDepth);
+        trs.forEach((tr, i) => {
+            tr.dataset.depth = depths[i];
+            tr.style.setProperty('--depth', depths[i]);
+            if(depths[i] > 0 && depths[i + 1] > depths[i]){
+                const toggle = node('button', 'results-toggle');
+                toggle.type = 'button';
+                toggle.setAttribute('aria-label', 'Show the components inside');
+                tr.firstElementChild.prepend(toggle);
+            }
+            if(rows[i].cells.slice(1).every(cell => !cell.text))
+                tr.classList.add('opacity-50');
+        });
+        showRows(div);
+    }
+
     /* Show a `contributions` response in `div`, which holds a table with its
      * headings and an empty tbody */
     function showContributions(div, data){
@@ -166,6 +241,7 @@ var bgtables = window.bgtables || (function(){
                 `Only the ${data.count} of ${data.ntotal} source terms `
                 + 'passing the budget filters below.'));
         fill(div.querySelector('tbody'), data.data);
+        arrangeRows(div, data.data);
         return typeset(div);
     }
 

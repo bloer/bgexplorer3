@@ -541,6 +541,39 @@ class TestTablesInBrowser(BrowserTestCase):
             '#resultstable tbody tr:first-child td:nth-child(2)'
             ).inner_text().strip())
 
+    def shown(self, page):
+        return page.locator('#resultstable tbody tr:visible td:first-child'
+                            ).all_inner_texts()
+
+    def test_results_table_levels(self):
+        a2 = Assembly(name='a2', children=[Placement(component=self.a1)]).save()
+        a3 = Assembly(name='a3', children=[Placement(component=a2)]).save()
+        a4 = Assembly(name='a4', children=[Placement(component=a3)]).save()
+        page = self.open(self.url('component.results', object=a4))
+        self.loaded(page, '#resultstable')
+        # every level is in the table; below the second, collapsed
+        self.assertEqual(page.locator('#resultstable tbody tr').count(), 6)
+        self.assertEqual(self.shown(page), ['a4', 'a3', 'a2'])
+        # a row with rows below it has a toggle, the top and the leaves do not
+        self.assertEqual(page.locator('#resultstable .results-toggle').count(), 3)
+        a2_toggle = page.locator(
+            '#resultstable tr[data-depth="2"] .results-toggle')
+        self.assertEqual(a2_toggle.get_attribute('aria-expanded'), 'false')
+        a2_toggle.click()
+        self.assertEqual(a2_toggle.get_attribute('aria-expanded'), 'true')
+        self.assertEqual(self.shown(page), ['a4', 'a3', 'a2', 'a1'])
+        # c1 and c2 wait for a1 to open; closing a2 hides a1, and keeps a1's state
+        page.locator('#resultstable tr[data-depth="3"] .results-toggle').click()
+        self.assertEqual(self.shown(page), ['a4', 'a3', 'a2', 'a1', 'c1', 'c2'])
+        a2_toggle.click()
+        self.assertEqual(self.shown(page), ['a4', 'a3', 'a2'])
+        a2_toggle.click()
+        self.assertEqual(self.shown(page), ['a4', 'a3', 'a2', 'a1', 'c1', 'c2'])
+        page.get_by_role('button', name='Collapse all').click()
+        self.assertEqual(self.shown(page), ['a4', 'a3'])
+        page.get_by_role('button', name='Expand all').click()
+        self.assertEqual(self.shown(page), ['a4', 'a3', 'a2', 'a1', 'c1', 'c2'])
+
     def test_bom(self):
         self.c1.description = '<script>window.injected = 1</script>'
         self.c1.save()

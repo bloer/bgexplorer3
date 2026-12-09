@@ -605,8 +605,13 @@ and `data`:
   searchable, visible}`, the first the component and the others one per result
   shown by the version's settings. Each row is `{id, class, cells}`, `cells` a
   list in the order of `columns`, and the response also has `count`, `ntotal`
-  and `filtered`. A row's `id` is `null` (a contribution is not a document)
-  and its `class` a CSS string such as `component depth0`.
+  and `filtered`. The rows are every level of the placements below the
+  component (or below `root` of the filters), each followed by its own, and
+  the `class` of a row a CSS string such as `component depth2`, with its depth.
+  A row's `id` is its placement path, the ids of the placements from the
+  component joined by dots (also below a `root`, whose own row is the first),
+  and `null` for the component's own row, which has no placement (a
+  contribution is not a document).
 - `billofmaterials` has the same shape; its columns also have `group` and
   `units`, and an assembly's rows `class: "bom-assembly"`. A row's `id` is its
   placement path: the ids of the placements from the root, then the id of the

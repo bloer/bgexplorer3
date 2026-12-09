@@ -5,9 +5,10 @@
 {% block title %}Results: {{ title }} - Background Explorer{% endblock %}
 {% block pagestyle %}
 <style>
-{% for depth in range(10) %}
-tr.depth{{ depth }} td:first-child {padding-left: {{1.2*depth }}em; }
-{% endfor %}
+#resultstable tr.component td:first-child {padding-left: calc(var(--depth, 0) * 1.2em + 1.2em); }
+.results-toggle {width: 1.2em; margin-left: -1.2em; padding: 0; border: 0; background: none; color: inherit; }
+.results-toggle::before {content: "\25B8"; }
+.results-toggle[aria-expanded="true"]::before {content: "\25BE"; }
 </style>
 {% endblock %}
 

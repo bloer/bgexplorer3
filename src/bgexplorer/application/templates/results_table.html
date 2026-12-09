@@ -1,5 +1,9 @@
 {# The headings of the contributions table. Its rows come from the
    `contributions` table endpoint (bgtables.showContributions) #}
+<div class="mb-1">
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-results-action="expand">Expand all</button>
+    <button type="button" class="btn btn-sm btn-outline-secondary" data-results-action="collapse">Collapse all</button>
+</div>
 <table class="table table-sm table-hover">
     <thead>
         <tr><th>Component</th>{% for column in table.columns %}<th>{{ column.name }} [{{ unit_str(column.units) }}]</th>{% endfor %}</tr>

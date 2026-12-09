@@ -70,15 +70,16 @@ def table_headings(version: str) -> List[dict]:
 @filtered_cached
 def table(obj: Component, filters: Optional[BudgetFilter] = None,
           relativeto: Optional[Assembly] = None,
-          depth: int = COMPONENT_DEPTH) -> dict:
+          depth: Optional[int] = COMPONENT_DEPTH) -> dict:
     """ The contributions table of `obj` (optionally only as placed in
     `relativeto`): the sums of each displayed scalar and ROI for the SourceTerms
     passing all of `filters`, for the component at `filters.root` and its
-    placements down to `depth` levels below it.
+    placements down to `depth` levels below it (all levels if None).
 
     Returns dict(columns, rows, count, ntotal): columns of dict(key, name,
-    units), and rows of dict(label, depth, values), where values maps each
-    column's key to its sum in its units, or None. The first row is the
+    units), and rows of dict(label, depth, path, values), where path is the
+    row's placement ids from the top (`filters.root` included) and values maps
+    each column's key to its sum in its units, or None. The first row is the
     root's total, followed by its placements in order, each followed by its
     own. count of ntotal SourceTerms with values pass the filters.
     Results are kept in memory until any data in the version changes, and
@@ -96,8 +97,10 @@ def table(obj: Component, filters: Optional[BudgetFilter] = None,
                             lambda path: levels(path, depth, total=True))
     values = path_values(tt, outs, sums)
     
-    result = [dict(label=breadcrumb[-1][1], depth=0, values=values(()))]
-    result += [dict(label=name, depth=len(path), values=values(path))
+    result = [dict(label=breadcrumb[-1][1], depth=0, path=root,
+                   values=values(()))]
+    result += [dict(label=name, depth=len(path), path=root + path,
+                    values=values(path))
                for path, (name, children)
                in placement_names(chart_root, depth).items()]
     return dict(columns=columns, rows=result, count=count, ntotal=len(tt))
