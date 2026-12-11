@@ -11,6 +11,7 @@ import os
 import threading
 import unittest
 from unittest import mock
+from urllib.parse import urlencode
 import numpy as np
 from werkzeug.serving import make_server
 from bgexplorer.application.plotting import ONE_SIGMA_CL
@@ -281,9 +282,10 @@ class TestPlotsInBrowser(BrowserTestCase):
         return [row for row in self.rows(page, groupby) if row in shown]
 
     def click_row(self, page, groupby, label, modifiers=(), wait=True,
-                  drill=False):
-        """ Click a row's y axis label, or the drill down marker after it """
-        x, y = page.evaluate(f"""([label, drill]) => {{
+                  toggle=False):
+        """ Click a row's y axis label, or the show/hide marker before it """
+        mark = 'toggle' if toggle else ''
+        x, y = page.evaluate(f"""([label, mark]) => {{
             const p = {self.panel_js(groupby)};
             const i = p._fullLayout.yaxis.categoryarray.findIndex(
                 l => l.replace(/\\u200b/g, '') === label);
@@ -292,12 +294,12 @@ class TestPlotsInBrowser(BrowserTestCase):
             if(!tick)
                 throw new Error('no row ' + label);
             let target = tick.querySelector('text');
-            if(drill)
+            if(mark)
                 target = [...tick.querySelectorAll('tspan')].find(
-                    t => t.dataset.drill);
+                    t => t.dataset[mark]);
             const box = target.getBoundingClientRect();
             return [box.left + box.width / 2, box.top + box.height / 2];}}""",
-            [label, drill])
+            [label, mark])
         for key in modifiers:
             page.keyboard.down(key)
         page.mouse.move(x, y)
@@ -415,26 +417,22 @@ class TestPlotsInBrowser(BrowserTestCase):
         page.locator('#budgetplot .dashboard-reset').click()
         self.wait_dashboard(page)
 
-        # drill into an assembly from the marker before its label
+        # there is no drill down: no marker before a1, and selecting it
+        # leaves the rows as they are, with no button or breadcrumb
         self.assertEqual(page.evaluate(f"""() => [...{self.panel_js('component')}
-            .querySelectorAll('.ytick tspan title')].map(t => t.textContent)"""),
-            ['drill down'])
-        self.click_row(page, 'component', 'a1', drill=True)
-        self.assertEqual(self.rows(page, 'component'), ['c2', 'c1'])
-        self.assertEqual(self.table_rows(page), ['a1', 'c1', 'c2'])
-        crumbs = page.locator('#budgetplot .breadcrumb')
-        self.assertEqual(crumbs.inner_text().split(), ['a2', 'a1'])
-        # and back out
-        crumbs.locator('a').click()
-        self.wait_dashboard(page)
-        self.assertEqual(self.rows(page, 'component'), ['a1', 'c2', 'c1'])
-        # or by selecting it
+            .querySelectorAll('.ytick tspan title')].length"""), 0)
         self.click_row(page, 'component', 'a1')
-        page.locator('#budgetplot .dashboard-drilldown').click()
-        self.wait_dashboard(page)
-        self.assertEqual(self.rows(page, 'component'), ['c2', 'c1'])
+        self.assertEqual(self.rows(page, 'component'), ['a1', 'c2', 'c1'])
+        self.assertEqual(page.locator(
+            '#budgetplot .dashboard-drilldown, #budgetplot .breadcrumb').count(), 0)
         page.locator('#budgetplot .dashboard-reset').click()
         self.wait_dashboard(page)
+
+        # an old link that drilled into a1 is shown from the top
+        root = {'root': [str(a2.children[0].id)]}
+        page = self.open_dashboard(url + '#' + urlencode({'filters': json.dumps(root)}))
+        self.assertEqual(self.rows(page, 'component'), ['a1', 'c2', 'c1'])
+        self.assertEqual(self.table_rows(page), ['a2', 'a1', 'c1', 'c2'])
 
         # the filters are kept in the url
         self.click_row(page, 'material', 'steel')
@@ -442,6 +440,28 @@ class TestPlotsInBrowser(BrowserTestCase):
         page = self.open_dashboard(url + hash)
         self.assertIn('1 of 2 source terms', self.info(page))
         self.assertEqual(self.values(page, 'isotope'), ['K40'])
+
+    def test_dashboard_component_levels(self):
+        a2 = Assembly(name='a2', children=[Placement(component=self.a1)]).save()
+        a3 = Assembly(name='a3', children=[Placement(component=a2)]).save()
+        a4 = Assembly(name='a4', children=[Placement(component=a3)]).save()
+        page = self.open_dashboard(self.url('component.results', object=a4))
+        # two levels, and what is inside the second collapsed
+        def shown():
+            return self.rows(page, 'component')
+        self.assertEqual(shown(), ['a3', 'a2'])
+        self.click_row(page, 'component', 'a2', toggle=True)
+        self.assertEqual(shown(), ['a3', 'a2', 'a1'])
+        self.click_row(page, 'component', 'a1', toggle=True)
+        self.assertEqual(shown(), ['a3', 'a2', 'a1', 'c2', 'c1'])
+        # the state survives filtering, and closing a2 hides all inside it
+        self.click_row(page, 'material', 'steel')
+        self.assertEqual(shown(), ['a3', 'a2', 'a1', 'c2', 'c1'])
+        self.click_row(page, 'component', 'a2', toggle=True)
+        self.assertEqual(shown(), ['a3', 'a2'])
+        self.assertDrawn(page)
+        self.click_row(page, 'component', 'a2', toggle=True)
+        self.assertEqual(shown(), ['a3', 'a2', 'a1', 'c2', 'c1'])
 
     def test_budget_confidence_colours(self):
         self.c1.confidence_rating = 5

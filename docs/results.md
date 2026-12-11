@@ -38,7 +38,10 @@ includes the SourceTerms that pass, and says how many of them that is.
 
 The budget plots break down one result, chosen with **Result**, four ways:
 
-- by **component**, two levels deep;
+- by **component**, with the first two levels below the top shown and the
+  levels below them collapsed. A row with components inside, below the first
+  level, has a blue **+** or a red **−** before its name: click it to show or
+  hide the rows inside;
 - by **material** (components without a material are listed by name);
 - by **isotope**, i.e. source name;
 - by **source category**, e.g. assay, radon, activation.
@@ -80,8 +83,7 @@ The plots filter each other, crossfilter style:
 - **Hold Shift** to pick several labels; they are applied when you release
   Shift.
 - Each chart is filtered by the others; its own selection is shaded.
-- Click the **▶** before an assembly to show what's inside it. A breadcrumb
-  shows where you are; rows ending in ← are inside the row above.
+- Rows ending in ← are inside the row above, with one ← for each level.
 
 The info box shows how many SourceTerms pass all filters, the filtered and
 unfiltered totals, and the active filters, each with ✕ to remove it, and

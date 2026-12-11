@@ -234,10 +234,11 @@ def rows(groups: dict, labels: dict, out: Output, table: TermTable,
 
 
 def component_rows(table: TermTable, terms: List[int], scalar: str,
-                   filters: BudgetFilter, chart_root: Component, depth: int,
-                   out: Output, sizes) -> List[dict]:
+                   filters: BudgetFilter, chart_root: Component,
+                   depth: Optional[int], out: Output, sizes) -> List[dict]:
     """ Rows for each child of `chart_root` (at path `filters.root`), each
-    followed by rows for its own children down to `depth` levels, from
+    followed by rows for its own children down to `depth` levels (all levels
+    if None), from
     the numbers of the `terms` of `table` below the root, with their `sizes`
     (an array by term number). Only plain Components have sources of their own
     (Assemblies' sources are all from their children), so if `chart_root`
@@ -262,17 +263,13 @@ def component_rows(table: TermTable, terms: List[int], scalar: str,
     result = rows(groups, labels, out, table, scalar)
     for row in result:
         row['children'] = row['key'] in names and names[row['key']][1]
-    # children after their parent, and full paths from obj as keys
-    ordered = []
-    for row in result:
-        path = row['key']
-        if len(path) > 1:
-            continue
-        ordered.append(row)
-        for child in result:
-            if len(child['key']) > 1 and child['key'][:1] == path:
-                child['depth'] = len(child['key']) - 1
-                ordered.append(child)
+    # children after their parent, siblings by size (`result` is in size order),
+    # and full paths from obj as keys
+    rank = {row['key']: i for i, row in enumerate(result)}
+    ordered = sorted(result, key=lambda row: [rank[row['key'][:i]]
+                                              for i in range(1, len(row['key']) + 1)])
+    for row in ordered:
+        row['depth'] = max(len(row['key']) - 1, 0)
     for row in ordered:
         row['key'] = root + row['key'] if row['key'] else None
     return ordered

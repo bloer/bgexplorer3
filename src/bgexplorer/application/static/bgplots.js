@@ -517,27 +517,49 @@ const bgplots = (function(){
                            .replace(/>/g, '&gt;');
     }
 
-    // clicking this before an assembly's label shows what's inside it
-    const DRILL = '▶';
+    // clicking these before a label opens or closes the rows inside it, in place
+    const CLOSED = '+', OPENED = '−';
+    const MARKS = {[CLOSED]: 'show inside', [OPENED]: 'hide inside'};
 
-    /* Mark the drill down markers in `plot`'s labels, with a tooltip */
-    function titleDrill(plot){
-        plot.querySelectorAll('.ytick tspan:not([data-drill])').forEach(tspan => {
-            if(tspan.textContent !== DRILL)
+    /* Mark the open/close markers in `plot`'s labels, with a tooltip */
+    function titleToggle(plot){
+        plot.querySelectorAll('.ytick tspan:not([data-toggle])').forEach(tspan => {
+            const text = MARKS[tspan.textContent];
+            if(!text)
                 return;
-            tspan.dataset.drill = '1';
+            tspan.dataset.toggle = '1';
             const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-            title.textContent = 'drill down';
+            title.textContent = text;
             tspan.appendChild(title);
         });
     }
 
+    /* The `rows` of the component chart, parents first, without those inside
+     * a row that isn't in `expanded` (a set of JSON keys). Rows below the
+     * first level with rows below them get `toggle`, 'open' or 'closed'
+     */
+    function treeRows(rows, expanded){
+        const shown = [];   // shown[d]: the latest row of depth d shows its children
+        const result = [];
+        rows.forEach((r, i) => {
+            const open = r.depth === 0 || expanded.has(JSON.stringify(r.key));
+            const hidden = r.depth > 0 && !shown[r.depth - 1];
+            shown[r.depth] = !hidden && open;
+            if(hidden)
+                return;
+            const next = rows[i + 1];
+            result.push(r.depth > 0 && next && next.depth > r.depth
+                        ? Object.assign({}, r, {toggle: open ? 'open' : 'closed'}) : r);
+        });
+        return result;
+    }
+
     /* The y axis label of a dashboard row, in plotly's pseudo-HTML */
-    function tickText(row, highlighted, drillable){
+    function tickText(row, highlighted){
         let text = escapeText(row.name);
-        // right-justified, so children are marked at the end
+        // right-justified, so children are marked at the end, one arrow per level
         if(row.depth)
-            text += ' ←';
+            text += ' ' + '←'.repeat(row.depth);
         const empty = !row.value;
         const color = empty || row.selected === false ? '#adb5bd'
                     : row.depth ? '#6c757d' : null;
@@ -545,8 +567,10 @@ const bgplots = (function(){
             text = `<span style="color:${color}">${text}</span>`;
         if(highlighted)
             text = `<b>${text}</b>`;
-        if(drillable && row.children)
-            text = `<span style="color:#0d6efd">${DRILL}</span> ` + text;
+        if(row.toggle){
+            const open = row.toggle === 'open';
+            text = `<span style="color:${open ? '#dc3545' : '#0d6efd'}">${open ? OPENED : CLOSED}</span> ` + text;
+        }
         return text;
     }
 
@@ -556,7 +580,7 @@ const bgplots = (function(){
      * are faded. Changes to the same rows are animated. Returns the rows
      * drawn, whose y axis labels are in the same order
      */
-    function drawBudget(plot, data, threshold, title, range, highlight, drillable){
+    function drawBudget(plot, data, threshold, title, range, highlight){
         const total = data.rows.filter(r => !r.depth)
                                .reduce((sum, r) => sum + r.size, 0);
         const rows = data.rows.filter(r => r.size > 0 && r.size >= threshold * total);
@@ -592,7 +616,7 @@ const bgplots = (function(){
             yaxis: {type: 'category', automargin: true, range: [ids.length - 0.5, -0.5],
                     fixedrange: true, categoryorder: 'array', categoryarray: ids,
                     tickmode: 'array', tickvals: ids,
-                    ticktext: rows.map(r => tickText(r, highlight && highlight(r), drillable))},
+                    ticktext: rows.map(r => tickText(r, highlight && highlight(r)))},
             hovermode: 'closest',
             shapes: shapes,
             legend: {orientation: 'h', y: -0.15},
@@ -608,17 +632,17 @@ const bgplots = (function(){
             // it) unless a newer draw has started
             const settle = () => {
                 if(drawing === plot._drawing)
-                    return Plotly.redraw(plot).then(() => titleDrill(plot));
+                    return Plotly.redraw(plot).then(() => titleToggle(plot));
             };
             Plotly.react(plot, plot.data, layout, CONFIG).then(() => {
-                titleDrill(plot);
+                titleToggle(plot);
                 return Plotly.animate(
                     plot, {data: traces, traces: traces.map((t, i) => i)},
                     {transition: {duration: 400, easing: 'cubic-in-out'},
                      frame: {duration: 400, redraw: false}, mode: 'immediate'});
             }).then(settle, settle);
         } else {
-            Plotly.react(plot, traces, layout, CONFIG).then(() => titleDrill(plot));
+            Plotly.react(plot, traces, layout, CONFIG).then(() => titleToggle(plot));
         }
         return rows;
     }
@@ -682,8 +706,7 @@ const bgplots = (function(){
      * Clicking a row's label keeps only its SourceTerms, ctrl-clicking
      * removes them, and shift-clicking collects several rows until shift is
      * released. Each panel is filtered by the other panels' selections,
-     * and shades or fades its own. Clicking the ▶ before an assembly's
-     * label drills into it. The rows stay put while filtering, and the
+     * and shades or fades its own. The rows stay put while filtering, and the
      * values move to their new places. All
      * sums, with their correlated uncertainties, are done by the server.
      * The state is kept in the URL's hash. All panels share one x range,
@@ -709,12 +732,9 @@ const bgplots = (function(){
             el('label', {'class': 'ms-3', 'for': threshold.id, text: 'Hide below'}), threshold,
             el('span', {text: '% of total'}), confidenceKey()]);
         const info = el('div', {'class': 'dashboard-info'});
-        const breadcrumb = el('ol', {'class': 'breadcrumb mb-1 small'});
-        const drill = el('div', {'class': 'dashboard-drill small'});
         const panels = groupbys.map(groupby => el('div', {'class': 'bgplot',
                                                           'data-groupby': groupby}));
-        const columns = panels.map((panel, i) => el('div', {'class': 'col-xl-6'},
-            groupbys[i] === 'component' ? [breadcrumb, drill, panel] : [panel]));
+        const columns = panels.map(panel => el('div', {'class': 'col-xl-6'}, [panel]));
         div.replaceChildren(controls, el('div', {'class': 'row'}, [
             el('div', {'class': 'col-lg-3'}, [info]),
             el('div', {'class': 'col-lg-9'}, [el('div', {'class': 'row'}, columns)])]));
@@ -730,7 +750,12 @@ const bgplots = (function(){
         } catch(e) {
             // ignore a garbled hash
         }
+        // an old link may still have a root, which nothing here could undo
+        // an old link may still have a root, which nothing here could undo
+        filters.root = [];
         const cache = {};
+        // component rows below the first level that are opened, by JSON key
+        const expanded = new Set();
         const listeners = [];
         let current = null, request = 0, pending = false;
         // the shared range: the extent of everything shown, or a zoom
@@ -796,14 +821,6 @@ const bgplots = (function(){
             update();
         }
 
-        function setRoot(key){
-            filters.root = key;
-            // below the new root, only keep component filters inside it
-            filters.component = entries('component').filter(
-                e => e.key.length > key.length && sameKey(e.key.slice(0, key.length), key));
-            update();
-        }
-
         function reset(){
             filters = {root: []};
             update();
@@ -820,8 +837,7 @@ const bgplots = (function(){
 
         function showInfo(){
             const children = [];
-            const anyFilters = filters.root.length
-                               || groupbys.some(groupby => entries(groupby).length);
+            const anyFilters = groupbys.some(groupby => entries(groupby).length);
             const total = (title, t, cls) => children.push(
                 el('p', {'class': 'mb-2 ' + cls}, [
                     el('strong', {text: title + ': '}),
@@ -859,35 +875,14 @@ const bgplots = (function(){
                     el('li', {text: 'Ctrl-click a label to remove its contributions'}),
                     el('li', {text: 'Hold shift to pick several labels, applied when shift is released'}),
                     el('li', {text: 'Each chart is filtered by the others; its own selection is shaded'}),
-                    el('li', {text: `Click the ${DRILL} before an assembly to show what is inside it; `
-                                    + 'rows ending in ← are inside the row above'}),
+                    el('li', {text: `Click the ${CLOSED} or ${OPENED} before a row inside an assembly `
+                                    + 'to show or hide the rows inside it'}),
+                    el('li', {text: 'Rows ending in ← are inside the row above, one arrow per level'}),
                     el('li', {text: 'Drag across a chart to zoom, double-click to zoom out'})])]);
             children.push(help);
             info.replaceChildren(...children);
             if(window.MathJax && MathJax.typesetPromise)
                 MathJax.typesetPromise([info]).catch(() => {});
-        }
-
-        function showNavigation(data){
-            // only once drilled down
-            const crumbs = data.breadcrumb.length > 1 ? data.breadcrumb : [];
-            breadcrumb.replaceChildren(...crumbs.map((crumb, i) => {
-                const last = i === crumbs.length - 1;
-                return el('li', {'class': 'breadcrumb-item' + (last ? ' active' : '')},
-                          [last ? el('span', {text: crumb.label})
-                                : link(crumb.label, () => setRoot(crumb.key))]);
-            }));
-            // drill into a single selected assembly
-            drill.replaceChildren();
-            const selected = entries('component').filter(e => !e.exclude);
-            const rows = data.charts.component || [];
-            if(selected.length !== 1)
-                return;
-            const i = rows.findIndex(r => sameKey(r.key, selected[0].key));
-            if(i >= 0 && rows[i].children)
-                drill.appendChild(link(`${DRILL} Show inside ${rows[i].label}`,
-                                       () => setRoot(rows[i].key),
-                                       {'class': 'dashboard-drilldown btn btn-sm btn-outline-primary mb-1'}));
         }
 
         function draw(rescale){
@@ -900,7 +895,7 @@ const bgplots = (function(){
                 current = data;
                 const results = groupbys.map(groupby => ({
                     scalar: data.scalar, units: data.units,
-                    rows: displayRows(data.charts[groupby] || [])}));
+                    rows: displayRows(treeRows(data.charts[groupby] || [], expanded))}));
                 const extent = budgetRange([].concat(...results.map(r => r.rows)));
                 if(rescale){
                     fullRange = extent;
@@ -915,17 +910,15 @@ const bgplots = (function(){
                     const own = entries(groupby).length > 0;
                     panel._rows = drawBudget(panel, results[i], threshold.value / 100,
                                              'By ' + GROUP_TITLES[groupby], range && range.slice(),
-                                             own ? (r => r.selected) : null,
-                                             groupby === 'component');
+                                             own ? (r => r.selected) : null);
                     if(panel._rows.length && !panel._bound){
                         panel.on('plotly_relayout', event => sync(panel, event));
                         // zooming redraws the labels
-                        panel.on('plotly_afterplot', () => titleDrill(panel));
+                        panel.on('plotly_afterplot', () => titleToggle(panel));
                         panel._bound = true;
                     }
                 });
                 showInfo();
-                showNavigation(data);
             }).catch(error => {
                 if(mine !== request)
                     return;
@@ -955,9 +948,12 @@ const bgplots = (function(){
             const row = d && panel._rows && panel._rows[Math.round(d.x)];
             if(!row)
                 return;
-            if(event.target.closest('[data-drill]') && row.children)
-                setRoot(row.key);
-            else
+            if(event.target.closest('[data-toggle]') && row.toggle){
+                const key = JSON.stringify(row.key);
+                if(!expanded.delete(key))
+                    expanded.add(key);
+                draw(false);
+            } else
                 pick(groupbys[i], row, event);
         }));
 

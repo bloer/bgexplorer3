@@ -655,7 +655,7 @@ class CollectionViews(flask.Blueprint):
                 result = dashboard(
                     flask.g.object, scalar, filters,
                     relativeto=flask.g.get('relativeto'),
-                    unit=args.get('unit') or None)
+                    unit=args.get('unit') or None, depth=None)
             except (ValueError, PintError) as e:
                 return flask.jsonify(error=dict(message=str(e))), 400
 

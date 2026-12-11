@@ -14,7 +14,7 @@ from .terms import term_table
 def dashboard(obj: Component, scalar: str,
               filters: Optional[BudgetFilter] = None,
               relativeto: Optional[Assembly] = None, unit=None,
-              groupbys=GROUPBY, depth: int = COMPONENT_DEPTH) -> dict:
+              groupbys=GROUPBY, depth: Optional[int] = COMPONENT_DEPTH) -> dict:
     """ Break down the result `scalar` of `obj` (optionally only as placed
     in `relativeto`) by each of `groupbys`, filtered by `filters`. Each
     breakdown uses all filters except its own, so its rows show what could
@@ -34,7 +34,8 @@ def dashboard(obj: Component, scalar: str,
     (None if none are rated), and the fraction of the size that is unrated.
     Measurements and upper limits are summed together, so a value is only a
     limit if everything in it is. The component rows are described in
-    `component_rows`. The values are in `unit` or else the scalar's display
+    `component_rows`, down to `depth` levels of placements (all if None).
+    The values are in `unit` or else the scalar's display
     unit in the version's settings.
     Raises ValueError for an unknown groupby, scalar or root, and
     UnitMismatchError if saved data has units that don't fit together.

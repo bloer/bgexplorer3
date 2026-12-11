@@ -688,6 +688,19 @@ class TestDashboard(AppTestCase):
         self.assertEqual([row['path'] for row in result['rows']],
                          [paths[3], paths[4], paths[5]])
 
+    def test_dashboard_all_levels(self):
+        a4 = self.deep_assembly()
+        shallow = dashboard(a4, 'v1')['charts']['component']
+        self.assertEqual(self.labels(shallow), [('a3', 0), ('a2', 1)])
+        # every level, each row followed by its own, with the same top rows
+        deep = dashboard(a4, 'v1', depth=None)['charts']['component']
+        self.assertEqual(self.labels(deep), [
+            ('a3', 0), ('a2', 1), ('a1', 2), ('c1', 3), ('c2 label', 3),
+            ('c3', 2)])
+        self.assertEqual([(r['key'], r['size']) for r in deep[:2]],
+                         [(r['key'], r['size']) for r in shallow])
+        self.assertEqual([len(r['key']) for r in deep], [1, 2, 3, 4, 4, 3])
+
     def test_table_rois(self):
         # a flat 1 dru/mBq/keV spectrum, so the 0-5 keV ROI is 5 dru/mBq
         # all fields, so that the stored spectra keys and digest follow
