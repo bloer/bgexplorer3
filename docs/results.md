@@ -32,6 +32,20 @@ last digits, e.g. `1.1948(27)` is 1.1948 ± 0.0027; asymmetric ones as a
 superscript and subscript; and limits as `< 1.1×10⁻⁵`. When the budget plots are filtered, the table only
 includes the SourceTerms that pass, and says how many of them that is.
 
+**Export CSV** and **Export JSON** download the table as `contributions.csv`
+or `contributions.json`, with the same filters, and every level, also the
+collapsed ones. A row has its `outline`, numbered as on the bill of materials
+(`1`, `1.1`, `1.2`, `2`, ..., empty for the top row), its `depth` (0 for the
+top) and its `path`, the dotted ids of the placements from the top. A
+spreadsheet may read an outline like `1.10` as the number 1.1; format the
+column as text before you open the file. The values are plain numbers in the display units of the
+headings, not the formatted text. There are no uncertainties: an upper limit
+is exported as its 90% upper limit, and looks like any other number. The CSV
+starts with a byte order mark so that Excel reads the units correctly, and a
+name that starts with `=`, `+`, `-` or `@` gets a leading `'` so that a
+spreadsheet does not run it as a formula; the JSON keeps the names as they
+are.
+
 ## Budget plots
 
 ![The budget plots](assets/images/budget.png)

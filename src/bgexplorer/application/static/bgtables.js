@@ -208,12 +208,64 @@ var bgtables = window.bgtables || (function(){
         showRows(div);
     }
 
+    /* ---- export of the contributions table, every level ----
+     * From the response the table was drawn from, not from the DOM: fill()
+     * leaves out data-order for a 0. depth and path are the row's data-depth
+     * and data-original_id (empty for the top row), the numbers the cells'
+     * data-order. The outline (1, 1.1, 1.2, 2, ..., empty for the top row) is
+     * the bill of materials': the rows come in the order of the placements,
+     * parents first, so it is counted from the depths.
+     * shortcut: the number only, no uncertainty or limit flag, add columns if
+     * asked; the outline is off if the table skips a (circular) placement */
+    const exportRows = new WeakMap();
+    const FORMULA = /^[=+\-@\t\r]/;
+
+    function exportTable(div, kind){
+        const rows = exportRows.get(div);
+        if(!rows)
+            return;
+        const head = ['outline', 'depth', 'path', 'component', ...Array.from(
+            div.querySelectorAll('thead th'), th => th.textContent.trim()).slice(1)];
+        const counts = [];   // counts[d]: the latest row of depth d, among its siblings
+        const table = rows.map(row => {
+            const depth = rowDepth({className: row.class});
+            counts[depth] = (counts[depth] || 0) + 1;
+            counts.length = depth + 1;
+            return [counts.slice(1).join('.'), depth, row.id || '',
+                row.cells[0].text, ...row.cells.slice(1).map(cell => cell.sort)];
+        });
+        let text, type;
+        if(kind === 'json'){
+            type = 'application/json';
+            text = JSON.stringify(table.map(values => Object.fromEntries(
+                head.map((name, i) => [name, values[i]]))), null, 1);
+        }else{
+            // text starting like a formula is written as text; the BOM is for Excel
+            const field = x => typeof x === 'number' ? String(x) : x === null ? ''
+                : '"' + (FORMULA.test(x) ? "'" + x : x).replace(/"/g, '""') + '"';
+            type = 'text/csv';
+            text = '\ufeff' + [head, ...table].map(
+                values => values.map(field).join(',')).join('\n');
+        }
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([text], {type}));
+        a.download = 'contributions.' + kind;
+        a.click();
+    }
+
+    function exportClick(div, event){
+        const button = event.target.closest('[data-results-export]');
+        if(button)
+            exportTable(div, button.dataset.resultsExport);
+    }
+
     /* Indent the freshly filled rows of `div` by depth, give those with rows
      * below them a toggle, dim those without values, and collapse */
     function arrangeRows(div, rows){
         if(!treeState.has(div)){
             treeState.set(div, new Map());
             div.addEventListener('click', event => treeClick(div, event));
+            div.addEventListener('click', event => exportClick(div, event));
         }
         const trs = div.querySelectorAll('tbody > tr');
         const depths = Array.from(trs, rowDepth);
@@ -241,11 +293,13 @@ var bgtables = window.bgtables || (function(){
                 `Only the ${data.count} of ${data.ntotal} source terms `
                 + 'passing the budget filters below.'));
         fill(div.querySelector('tbody'), data.data);
+        exportRows.set(div, data.data);
         arrangeRows(div, data.data);
         return typeset(div);
     }
 
     function contributionsError(div, message){
+        exportRows.delete(div);
         div.querySelectorAll(NOTES).forEach(note => note.remove());
         div.querySelector('tbody').replaceChildren();
         div.prepend(node('p', 'results-table-error text-danger', message));

@@ -6,6 +6,8 @@ Chromium's system libraries are installed somewhere unusual, point
 BGEXPLORER_BROWSER_LIBS at them (it is added to the browser's
 LD_LIBRARY_PATH).
 """
+import csv
+import io
 import json
 import os
 import threading
@@ -16,6 +18,7 @@ import numpy as np
 from werkzeug.serving import make_server
 from bgexplorer.application.plotting import ONE_SIGMA_CL
 from bgexplorer.models.asymmetric import AsymmetricUncertainty
+from bgexplorer.models.budget import bom
 from bgexplorer.models.common import units
 from bgexplorer.models.component import Component, Assembly, Placement
 from bgexplorer.models.cosmogenic import (ActivatedMaterial, CosmogenicIsotope,
@@ -593,6 +596,77 @@ class TestTablesInBrowser(BrowserTestCase):
         self.assertEqual(self.shown(page), ['a4', 'a3'])
         page.get_by_role('button', name='Expand all').click()
         self.assertEqual(self.shown(page), ['a4', 'a3', 'a2', 'a1', 'c1', 'c2'])
+
+    def export(self, page, kind):
+        with page.expect_download() as download:
+            page.get_by_role('button', name='Export ' + kind).click()
+        with open(download.value.path(), 'rb') as f:
+            return f.read()
+
+    def test_results_table_export(self):
+        """ both exports have every level, with the outline of the bill of
+        materials, depth and path, and the raw numbers; the CSV writes text
+        that looks like a formula as text """
+        a2 = Assembly(name='=1+1', children=[Placement(component=self.a1)]).save()
+        a3 = Assembly(name='a3', children=[
+            Placement(component=a2), Placement(component=self.a1)]).save()
+        a4 = Assembly(name='a4', children=[Placement(component=a3)]).save()
+        page = self.open(self.url('component.results', object=a4))
+        self.loaded(page, '#resultstable')
+        self.assertEqual(self.shown(page), ['a4', 'a3', '=1+1', 'a1'])
+        raw = self.export(page, 'CSV')
+        self.assertTrue(raw.startswith(b'\xef\xbb\xbf'))
+        self.assertNotIn(b'\\(', raw)
+        head, *rows = csv.reader(io.StringIO(raw.decode('utf-8-sig')))
+        self.assertEqual(head[:4], ['outline', 'depth', 'path', 'component'])
+        self.assertIn('[', head[4])
+        # the outline of the bill of materials: the number among its siblings
+        self.assertEqual([row[0] for row in rows], [
+            '', '1', '1.1', '1.1.1', '1.1.1.1', '1.1.1.2', '1.2', '1.2.1',
+            '1.2.2'])
+        self.assertEqual(
+            [(r.outline, '.'.join(r.key.placement_ids)) for r in bom(a4).rows],
+            [(row[0], row[2]) for row in rows])
+        self.assertEqual([row[1] for row in rows], list('012344233'))
+        self.assertEqual([row[3] for row in rows], [
+            'a4', 'a3', "'=1+1", 'a1', 'c1', 'c2', 'a1', 'c1', 'c2'])
+        self.assertEqual(rows[0][2], '')
+        self.assertTrue(rows[4][2].startswith(rows[3][2] + '.'))
+        for row in rows:
+            float(row[4])
+        # the same with every row hidden but the top ones
+        page.get_by_role('button', name='Collapse all').click()
+        self.assertEqual(self.export(page, 'CSV'), raw)
+        exported = json.loads(self.export(page, 'JSON'))
+        self.assertEqual([list(row) for row in exported], [head] * 9)
+        self.assertEqual([row['outline'] for row in exported],
+                         [row[0] for row in rows])
+        self.assertEqual([row['component'] for row in exported], [
+            'a4', 'a3', '=1+1', 'a1', 'c1', 'c2', 'a1', 'c1', 'c2'])
+        self.assertEqual([row['depth'] for row in exported],
+                         [0, 1, 2, 3, 4, 4, 2, 3, 3])
+        self.assertEqual([row[head[4]] for row in exported],
+                         [float(row[4]) for row in rows])
+        # a zero is a number: data-order is left out of its cell, the export
+        # is not. After an error there is nothing to export.
+        page.evaluate("""() => bgtables.showContributions(
+            document.getElementById('resultstable'),
+            {data: [{id: null, class: 'component depth0',
+                     cells: [{text: 'z', sort: 'z'}, {text: '', sort: 0}]}]})""")
+        zero = json.loads(self.export(page, 'JSON'))
+        self.assertEqual(zero[0]['component'], 'z')
+        self.assertEqual(zero[0][head[4]], 0)
+        page.evaluate("""() => {
+            window.downloads = 0;
+            HTMLAnchorElement.prototype.click = () => window.downloads++;
+        }""")
+        page.get_by_role('button', name='Export CSV').click()
+        self.assertEqual(page.evaluate('window.downloads'), 1)
+        page.evaluate("""() => bgtables.contributionsError(
+            document.getElementById('resultstable'), 'failed')""")
+        page.get_by_role('button', name='Export CSV').click()
+        page.get_by_role('button', name='Export JSON').click()
+        self.assertEqual(page.evaluate('window.downloads'), 1)
 
     def test_bom(self):
         self.c1.description = '<script>window.injected = 1</script>'
