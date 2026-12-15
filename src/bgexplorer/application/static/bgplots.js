@@ -44,7 +44,9 @@ const bgplots = (function(){
     // responsive plots fill their div's height, so layouts must set one or
     // the div collapses after the first redraw and the plot overflows it
     const CONFIG = {responsive: true, displaylogo: false};
-    const SPECTRUM_HEIGHT = 450;
+    // the spectrum plots have a top margin of 36, below plotly's toolbar (26 high),
+    // and a graph 350 high
+    const SPECTRUM_HEIGHT = 466;
 
     function el(tag, attrs, children){
         const node = document.createElement(tag);
@@ -277,7 +279,7 @@ const bgplots = (function(){
                 traces.push(...spectrumTraces('other', data.other, OTHER_COLOR, floor, false));
             const layout = {
                 height: SPECTRUM_HEIGHT,
-                margin: {t: 20, r: 10},
+                margin: {t: 36, r: 10},
                 xaxis: {title: {text: 'Energy' + unitLabel(data.total.binsunit)},
                         type: logx.checked ? 'log' : 'linear'},
                 yaxis: {title: {text: unitLabel(data.total.units).trim()},
@@ -310,7 +312,7 @@ const bgplots = (function(){
                 }));
                 const layout2 = {
                     height: SPECTRUM_HEIGHT,
-                    margin: {t: 10, r: 10},
+                    margin: {t: 36, r: 10},
                     xaxis: {title: {text: 'Energy' + unitLabel(data.total.binsunit)},
                             type: logx.checked ? 'log' : 'linear',
                             range: logx.checked
@@ -410,7 +412,7 @@ const bgplots = (function(){
             const first = data[selected[0]] || {};
             const layout = {
                 height: SPECTRUM_HEIGHT,
-                margin: {t: 20, r: 10},
+                margin: {t: 36, r: 10},
                 xaxis: {title: {text: 'Energy' + unitLabel(first.binsunit)},
                         type: logx.checked ? 'log' : 'linear'},
                 yaxis: {title: {text: unitLabel(first.units).trim()},
@@ -630,10 +632,15 @@ const bgplots = (function(){
         // translucent, so they are the same light tints on white and still show on a dark page
         rows.forEach((r, i) => { if(r.depth) band(i, 'rgba(108, 117, 125, 0.08)'); });
         rows.forEach((r, i) => { if(highlight && highlight(r)) band(i, 'rgba(255, 193, 7, 0.2)'); });
+        // plotly's toolbar (24px high, 240px wide, shown on hover) is in the top
+        // right corner, over a centred title of a half-width panel: the title
+        // is centred on the plot area (like the x axis title), below the toolbar
+        const height = 146 + 22 * rows.length;
         const layout = {
-            title: {text: title, font: {size: 14}},
-            margin: {t: 30, r: 10, l: 10},
-            height: 120 + 22 * rows.length,
+            title: {text: title, font: {size: 14}, x: 0.5, xref: 'paper', xanchor: 'center',
+                    y: 1 - 36 / height, yref: 'container', yanchor: 'top'},
+            margin: {t: 56, r: 10, l: 10},
+            height: height,
             xaxis: {type: 'log', title: {text: data.scalar + unitLabel(data.units)},
                     exponentformat: 'power', gridcolor: '#ddd', range: range},
             // the labels are clicked on to filter, so keep them uncovered
