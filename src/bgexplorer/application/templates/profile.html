@@ -8,6 +8,8 @@
 <dl class="row">
     <dt class="col-sm-2">User name</dt><dd class="col-sm-10">{{ current_user.name }}</dd>
     <dt class="col-sm-2">Role</dt><dd class="col-sm-10" id="role">{{ current_user.role.name | replace('_', ' ') }}</dd>
+    <dt class="col-sm-2">Appearance</dt>
+    <dd class="col-sm-10"><button type="button" class="btn btn-outline-secondary btn-sm" id="theme-toggle">Dark mode</button></dd>
 </dl>
 <div class="row">
 <form method="POST" id="passwordform" class="col-sm-8 col-md-5 col-lg-4">

@@ -10,6 +10,7 @@ import csv
 import io
 import json
 import os
+import re
 import threading
 import unittest
 from unittest import mock
@@ -50,6 +51,11 @@ def spectrum(counts):
 SPECTRUM_SVG = '#spectrumplot .main-svg >> nth=0'
 
 
+def brightness(colour):
+    """ 0 to 255, of a computed `rgb(...)` colour """
+    return sum(map(int, re.findall(r'\d+', colour)[:3])) / 3
+
+
 class BrowserTestCase(AppTestCase):
     """ Serves the app on a local port and opens pages in Chromium """
     @classmethod
@@ -82,8 +88,10 @@ class BrowserTestCase(AppTestCase):
         cls.playwright.stop()
         super().tearDownClass()
 
-    def open(self, url):
-        """ Open `url` in a new page, failing the test on any JS error """
+    def open(self, url, dark=False):
+        """ Open `url` in a new page, failing the test on any JS error. With
+        `dark`, the dark mode is saved first, as the profile page's button does
+        """
         page = self.browser.new_page(viewport=dict(width=1400, height=900))
         self.errors = []
         page.on('pageerror', lambda e: self.errors.append(str(e)))
@@ -91,6 +99,8 @@ class BrowserTestCase(AppTestCase):
                 and self.errors.append(f'{m.text} {m.location}'))
         self.addCleanup(page.close)
         self.addCleanup(lambda: self.assertEqual(self.errors, []))
+        if dark:
+            page.add_init_script("localStorage.setItem('bgx-theme', 'dark')")
         page.goto(self.base + url)
         return page
 
@@ -255,8 +265,8 @@ class TestPlotsInBrowser(BrowserTestCase):
             if r is not None:
                 self.assertEqual(r, [0, 0.5])
 
-    def open_dashboard(self, url):
-        page = self.open(url)
+    def open_dashboard(self, url, **kwargs):
+        page = self.open(url, **kwargs)
         page.locator('#budgetplot').scroll_into_view_if_needed()
         self.wait_dashboard(page)
         return page
@@ -267,6 +277,17 @@ class TestPlotsInBrowser(BrowserTestCase):
             return div.panels && !div.classList.contains('loading')
                 && div.panels.every(p => p._fullLayout || p.textContent);}""",
             timeout=10000)
+
+    def wait_labels(self, page, selector, dark):
+        """ The first axis label at `selector` is light (dark mode) or dark """
+        page.wait_for_function("""([selector, dark]) => {
+            const text = document.querySelector(selector);
+            if(!text)
+                return false;
+            const rgb = getComputedStyle(text).fill.match(/\\d+/g).slice(0, 3);
+            const brightness = rgb.reduce((a, b) => +a + +b, 0) / 3;
+            return dark ? brightness > 150 : brightness < 100;}""",
+            arg=[selector, dark], timeout=10000)
 
     def panel_js(self, groupby):
         return (f"document.querySelector("
@@ -504,6 +525,30 @@ class TestPlotsInBrowser(BrowserTestCase):
         self.assertDrawn(page)
         self.assertEqual(drawn()['c1'][0], rgb('#b675e0'))
 
+    def test_dark_mode_plots(self):
+        """ in the dark mode the plots are drawn in the page's colours, with
+        the colours that would vanish on it replaced """
+        page = self.open_dashboard(self.url('component.results', object=self.a1),
+                                   dark=True)
+        self.wait_plot(page, '#spectrumplot')
+        for selector in ['#budgetplot .ytick text', '#spectrumplot .xtick text']:
+            self.wait_labels(page, selector, True)
+        self.assertDrawn(page)
+        # the unrated markers' swatch in the key, and the spectrum's total line
+        self.assertEqual(
+            page.locator('#budgetplot .dashboard-key .rounded-circle').last
+            .evaluate('e => getComputedStyle(e).backgroundColor'),
+            'rgb(173, 181, 189)')
+        self.assertEqual(page.evaluate(
+            "() => document.querySelector('#spectrumplot .js-plotly-plot')"
+            ".data.find(t => t.name === 'Total').line.color"), '#f8f9fa')
+
+    def test_dark_mode_spectra(self):
+        page = self.open(self.url('hitefficiency.view', object=self.hiteff),
+                         dark=True)
+        self.wait_plot(page, '#spectrumplot')
+        self.wait_labels(page, '#spectrumplot .xtick text', True)
+
     def test_limit_bins(self):
         page = self.open(self.url('hitefficiency.view', object=self.hiteff))
         self.wait_plot(page, '#spectrumplot')
@@ -712,6 +757,34 @@ class TestTablesInBrowser(BrowserTestCase):
         page.locator('#dtable tbody td.select-checkbox').first.click()
         self.assertEqual(page.locator('#bulk-count').inner_text().strip(),
                          '1 selected')
+
+    def test_dark_mode(self):
+        """ in the dark mode the table headings, the page and the check box of
+        a selected row are not the light colours they are otherwise """
+        def shades(page):
+            page.wait_for_selector('#dtable tbody td.select-checkbox')
+            if not page.locator('tr.selected').count():
+                page.locator('#dtable tbody td.select-checkbox').first.click()
+            def shade(element, style):
+                return brightness(element.evaluate(f'e => {style}'))
+            return [
+                shade(page.locator('th:visible', has_text='Mass').first,
+                      'getComputedStyle(e).backgroundColor'),
+                shade(page.locator('#content'),
+                      'getComputedStyle(e).backgroundColor'),
+                shade(page.locator('tr.selected td.select-checkbox').first,
+                      "getComputedStyle(e, '::before').borderTopColor")]
+
+        heading, content, box = shades(self.open(self.url('component.overview')))
+        self.assertGreater(heading, 200)
+        self.assertGreater(content, 200)
+        self.assertLess(box, 100)
+        page = self.open(self.url('component.overview'), dark=True)
+        heading, content, box = shades(page)
+        self.assertEqual(page.get_attribute('html', 'data-bs-theme'), 'dark')
+        self.assertLess(heading, 100)
+        self.assertLess(content, 100)
+        self.assertGreater(box, 150)
 
     def select_first_row(self, page):
         page.wait_for_selector('#dtable tbody td.select-checkbox')
@@ -1306,6 +1379,35 @@ class TestLoginInBrowser(BrowserTestCase):
                                                object=self.c1))
         page.click('#logoutform button')
         self.assertTrue(page.locator('#loginlink').is_visible())
+
+    def test_dark_mode_button(self):
+        """ the profile page's button switches Bootstrap's colour mode, and
+        the choice is kept for the other pages """
+        view = self.url('component.view', object=self.c1)
+        page = self.open(view)
+        page.click('#loginlink')
+        page.fill('#username', 'u1')
+        page.fill('#password', 'correct horse')
+        page.click('#loginform button[type=submit]')
+        page.wait_for_url(self.base + view)
+        page.click('#profilelink')
+        page.wait_for_selector('#theme-toggle')
+        toggle = page.locator('#theme-toggle')
+        theme = lambda: page.get_attribute('html', 'data-bs-theme')
+        self.assertEqual(theme(), 'light')
+        self.assertEqual(toggle.inner_text(), 'Dark mode')
+        toggle.click()
+        self.assertEqual(theme(), 'dark')
+        self.assertEqual(toggle.inner_text(), 'Light mode')
+        page.goto(self.base + view)
+        self.assertEqual(theme(), 'dark')
+        page.click('#profilelink')
+        page.wait_for_selector('#theme-toggle')
+        self.assertEqual(toggle.inner_text(), 'Light mode')
+        toggle.click()
+        self.assertEqual(theme(), 'light')
+        page.goto(self.base + view)
+        self.assertEqual(theme(), 'light')
 
 
 class TestMergeInBrowser(BrowserTestCase):

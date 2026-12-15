@@ -27,7 +27,8 @@ Each user has one role, and each role can do everything the ones before it can:
 
 Anyone can view the models without logging in, unless **allow anon view** is
 turned off in the site settings. Users can hange their own password on their
-**profile** page.
+**profile** page, which also has a **Dark mode** button (the choice is kept in
+that browser).
 
 ### Users
 

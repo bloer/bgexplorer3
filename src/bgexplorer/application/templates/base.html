@@ -6,6 +6,8 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
     <link rel="icon" href="{{ url_for('static', filename='favicon.ico') }}">
+    <!-- sets the saved light/dark mode before the page is painted -->
+    <script src="{{ url_for('static', filename='theme.js') }}"></script>
     {% block styles -%}
     <!-- Bootstrap CSS -->
     {{ bootstrap.load_css() }}

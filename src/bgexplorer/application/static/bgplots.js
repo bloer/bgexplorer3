@@ -16,6 +16,31 @@ const bgplots = (function(){
     // spectrum totals, and the sum of the parts not shown
     const TOTAL_COLOR = '#212529';
     const OTHER_COLOR = '#adb5bd';
+    // the two above that would vanish on a dark page
+    const DARK_TOTAL_COLOR = '#f8f9fa';
+    const DARK_UNRATED_COLOR = '#adb5bd';
+    const isDark = () => document.documentElement.getAttribute('data-bs-theme') === 'dark';
+    const totalColor = () => isDark() ? DARK_TOTAL_COLOR : TOTAL_COLOR;
+    const unratedColor = () => isDark() ? DARK_UNRATED_COLOR : UNRATED_COLOR;
+
+    /* Plotly draws a white paper with dark text of its own: in dark mode a
+     * layout gets the page's colours (Bootstrap's variables, read when it is
+     * drawn). Light mode keeps the layout as it is. Axis colours are set
+     * because Plotly derives their defaults from the paper and would draw dark
+     * lines on a dark page
+     */
+    function themed(layout){
+        if(!isDark())
+            return layout;
+        const style = getComputedStyle(document.documentElement);
+        const text = style.getPropertyValue('--bs-body-color').trim();
+        const line = style.getPropertyValue('--bs-border-color').trim();
+        const axis = a => ({...a, gridcolor: line, linecolor: line, zerolinecolor: line});
+        return {...layout, paper_bgcolor: 'rgba(0,0,0,0)', plot_bgcolor: 'rgba(0,0,0,0)',
+                font: {...layout.font, color: text},
+                xaxis: axis(layout.xaxis), yaxis: axis(layout.yaxis),
+                modebar: {color: text, activecolor: '#6ea8fe', bgcolor: 'rgba(0,0,0,0)'}};
+    }
     // responsive plots fill their div's height, so layouts must set one or
     // the div collapses after the first redraw and the plot overflows it
     const CONFIG = {responsive: true, displaylogo: false};
@@ -245,7 +270,7 @@ const bgplots = (function(){
             const range = logy.checked ? spectrumRange(hists) : null;
             const floor = range ? 10 ** (range[0] - 1) : 0;
             const traces = spectrumTraces(filtered ? 'Filtered total' : 'Total', data.total,
-                                          TOTAL_COLOR, floor);
+                                          totalColor(), floor);
             data.curves.forEach(c => traces.push(...spectrumTraces(
                 String(c.label), c.value, COLORS[c.rank % COLORS.length], floor, false)));
             if(data.other)
@@ -260,7 +285,7 @@ const bgplots = (function(){
                         range: range || undefined},
                 showlegend: data.curves.length > 0,
             };
-            Plotly.react(plot, traces, layout, CONFIG);
+            Plotly.react(plot, traces, themed(layout), CONFIG);
 
             // ROI zoom plot
             const selectedRoi = (data.rois || []).find(r => r.key === roiSelect.value);
@@ -299,7 +324,7 @@ const bgplots = (function(){
                 };
                 roiSection.style.display = '';
                 if(!plot2._fullLayout) plot2.replaceChildren();
-                Plotly.react(plot2, traces, layout2, CONFIG);
+                Plotly.react(plot2, traces, themed(layout2), CONFIG);
             } else {
                 Plotly.purge(plot2);
                 roiSection.style.display = 'none';
@@ -393,7 +418,7 @@ const bgplots = (function(){
                         range: range || undefined},
                 showlegend: selected.length > 1,
             };
-            Plotly.react(plot, traces, layout, CONFIG);
+            Plotly.react(plot, traces, themed(layout), CONFIG);
         }
         [select, logx, logy].forEach(input => input.addEventListener('change', draw));
         draw();
@@ -410,7 +435,7 @@ const bgplots = (function(){
 
     function confidenceColor(confidence){
         const cls = confidenceClass(confidence);
-        return cls === null ? UNRATED_COLOR : CONFIDENCE_COLORS[cls - 1];
+        return cls === null ? unratedColor() : CONFIDENCE_COLORS[cls - 1];
     }
 
     /* Hover text for a row's `confidence`, which is only the terms passing
@@ -602,8 +627,9 @@ const bgplots = (function(){
             type: 'rect', xref: 'paper', x0: 0, x1: 1, yref: 'y', y0: i - 0.5, y1: i + 0.5,
             layer: 'below', fillcolor: color, line: {width: 0}});
         // children of the row above
-        rows.forEach((r, i) => { if(r.depth) band(i, '#f3f5f7'); });
-        rows.forEach((r, i) => { if(highlight && highlight(r)) band(i, '#fff3cd'); });
+        // translucent, so they are the same light tints on white and still show on a dark page
+        rows.forEach((r, i) => { if(r.depth) band(i, 'rgba(108, 117, 125, 0.08)'); });
+        rows.forEach((r, i) => { if(highlight && highlight(r)) band(i, 'rgba(255, 193, 7, 0.2)'); });
         const layout = {
             title: {text: title, font: {size: 14}},
             margin: {t: 30, r: 10, l: 10},
@@ -634,7 +660,7 @@ const bgplots = (function(){
                 if(drawing === plot._drawing)
                     return Plotly.redraw(plot).then(() => titleToggle(plot));
             };
-            Plotly.react(plot, plot.data, layout, CONFIG).then(() => {
+            Plotly.react(plot, plot.data, themed(layout), CONFIG).then(() => {
                 titleToggle(plot);
                 return Plotly.animate(
                     plot, {data: traces, traces: traces.map((t, i) => i)},
@@ -642,7 +668,7 @@ const bgplots = (function(){
                      frame: {duration: 400, redraw: false}, mode: 'immediate'});
             }).then(settle, settle);
         } else {
-            Plotly.react(plot, traces, layout, CONFIG).then(() => titleToggle(plot));
+            Plotly.react(plot, traces, themed(layout), CONFIG).then(() => titleToggle(plot));
         }
         return rows;
     }
@@ -655,7 +681,7 @@ const bgplots = (function(){
         const item = (color, text) => el('span', {'class': 'me-2 text-nowrap'},
                                          [swatch(color), document.createTextNode(text)]);
         const items = CONFIDENCE_COLORS.map((color, i) => item(color, String(i + 1)));
-        items.push(item(UNRATED_COLOR, 'unrated'));
+        items.push(item(unratedColor(), 'unrated'));
         return el('div', {
             'class': 'dashboard-key small ms-auto',
             title: 'Marker colour is the mean confidence rating of the contributions '
