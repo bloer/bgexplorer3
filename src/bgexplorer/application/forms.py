@@ -204,7 +204,9 @@ def update_object(obj, form, prefix=None, index=0, errors=None, path=None):
     if path is None:
         path = prefix.split('.') if prefix else []
     for fieldname in obj._fields_ordered:
-        field = obj._fields[fieldname]
+        field = obj._fields.get(fieldname)
+        if field is None:
+            continue
         fullfieldname = '.'.join([prefix, fieldname]) if prefix else fieldname
         errorkey = '.'.join(path + [fieldname])
         value = None
