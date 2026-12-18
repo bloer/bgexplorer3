@@ -316,6 +316,24 @@ class TestContributions(TableFixture):
         self.assertFalse(any('\\(' in c['text'] for c in plain))
         self.assertEqual([c['v'] for c in plain], [c['v'] for c in latex])
 
+    def test_uncertainties(self):
+        """ values have their 1 sigma uncertainties; a limit has none """
+        data = self.table(self.a2, 'contributions').get_json()
+        values = [c for r in data['data'] for c in r['cells'][1:] if c['text']]
+        self.assertTrue(values)
+        for cell in values:
+            self.assertGreaterEqual(cell['err_minus'], 0)
+            self.assertGreater(cell['err_plus'], 0)
+        limit = EmissionSpec(name='lim', sources=[
+            EmissionSource(name='K40', rate='<25 mBq/kg')]).save()
+        c4 = Component(name='c4', mass='1 kg', location='c1',
+                       specs=[limit]).save()
+        (row,) = self.table(c4, 'contributions').get_json()['data']
+        cell = row['cells'][1]
+        self.assertGreater(cell['sort'], 0)
+        self.assertNotIn('err_minus', cell)
+        self.assertNotIn('err_plus', cell)
+
     def test_filtered(self):
         data = self.table(self.a2, 'contributions',
                           filters='{"material": [{"key": "copper"}]}'

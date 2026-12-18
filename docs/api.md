@@ -545,7 +545,9 @@ order the column by, and `href` a link or `null`. A quantity's `sort` is its
 most likely value, or the 90 % quantile if it is an upper limit; in a
 collection's table it is in base units, so `10 mBq/kg` and `1 Bq/kg` compare.
 `NaN` and infinities are `null`. A cell may also have `unit` (a quantity's
-unit), `class` or `title` (styling hints), `items` (the cells of the entries of
+unit), `err_minus` and `err_plus` (the lower and upper 1σ uncertainty, in
+the cell's unit, on the value cells of `contributions`; absent for an upper
+limit), `class` or `title` (styling hints), `items` (the cells of the entries of
 a list field, with `text` the entries joined) and `parts` with a `layout`
 (`breadcrumb`, `semicolon` or `lines`), a cell made of several links, each
 `{text, href?, class?, note?, active?, external?}`. A client that reads only

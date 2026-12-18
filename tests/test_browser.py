@@ -679,6 +679,18 @@ class TestTablesInBrowser(BrowserTestCase):
         self.assertTrue(rows[4][2].startswith(rows[3][2] + '.'))
         for row in rows:
             float(row[4])
+        # the uncertainties follow the values: a lower and an upper one each
+        n = (len(head) - 4) // 3
+        self.assertEqual(head[4 + n:6 + n], [head[4] + ' lower uncertainty',
+                                             head[4] + ' upper uncertainty'])
+        # c2 only has a limit (K40 has no hit efficiency at c1, Th232 none at
+        # c2): its uncertainties are empty, the others' are numbers
+        for row in rows:
+            if row[3] == 'c2':
+                self.assertEqual(row[4 + n:6 + n], ['', ''])
+            else:
+                self.assertGreaterEqual(float(row[4 + n]), 0)
+                self.assertGreater(float(row[5 + n]), 0)
         # the same with every row hidden but the top ones
         page.get_by_role('button', name='Collapse all').click()
         self.assertEqual(self.export(page, 'CSV'), raw)
@@ -692,6 +704,9 @@ class TestTablesInBrowser(BrowserTestCase):
                          [0, 1, 2, 3, 4, 4, 2, 3, 3])
         self.assertEqual([row[head[4]] for row in exported],
                          [float(row[4]) for row in rows])
+        self.assertEqual([row[head[5 + n]] for row in exported],
+                         [float(row[5 + n]) if row[5 + n] else None
+                          for row in rows])
         # a zero is a number: data-order is left out of its cell, the export
         # is not. After an error there is nothing to export.
         page.evaluate("""() => bgtables.showContributions(
@@ -701,6 +716,12 @@ class TestTablesInBrowser(BrowserTestCase):
         zero = json.loads(self.export(page, 'JSON'))
         self.assertEqual(zero[0]['component'], 'z')
         self.assertEqual(zero[0][head[4]], 0)
+        # a cell without uncertainties (a limit) leaves them empty, in both
+        self.assertEqual([zero[0][head[4 + n]], zero[0][head[5 + n]]],
+                         [None, None])
+        (zero_csv,) = list(csv.reader(io.StringIO(
+            self.export(page, 'CSV').decode('utf-8-sig'))))[1:]
+        self.assertEqual(zero_csv[4 + n:6 + n], ['', ''])
         page.evaluate("""() => {
             window.downloads = 0;
             HTMLAnchorElement.prototype.click = () => window.downloads++;

@@ -215,8 +215,10 @@ var bgtables = window.bgtables || (function(){
      * data-order. The outline (1, 1.1, 1.2, 2, ..., empty for the top row) is
      * the bill of materials': the rows come in the order of the placements,
      * parents first, so it is counted from the depths.
-     * shortcut: the number only, no uncertainty or limit flag, add columns if
-     * asked; the outline is off if the table skips a (circular) placement */
+     * The lower and upper uncertainty of each value (the cells' err_minus and
+     * err_plus, empty for a limit) follow the values.
+     * shortcut: no limit flag, add a column if asked; the outline is off if the
+     * table skips a (circular) placement */
     const exportRows = new WeakMap();
     const FORMULA = /^[=+\-@\t\r]/;
 
@@ -224,15 +226,22 @@ var bgtables = window.bgtables || (function(){
         const rows = exportRows.get(div);
         if(!rows)
             return;
-        const head = ['outline', 'depth', 'path', 'component', ...Array.from(
-            div.querySelectorAll('thead th'), th => th.textContent.trim()).slice(1)];
+        const values = Array.from(
+            div.querySelectorAll('thead th'), th => th.textContent.trim()).slice(1);
+        const head = ['outline', 'depth', 'path', 'component', ...values,
+            ...values.flatMap(name => [name + ' lower uncertainty',
+                                       name + ' upper uncertainty'])];
         const counts = [];   // counts[d]: the latest row of depth d, among its siblings
         const table = rows.map(row => {
             const depth = rowDepth({className: row.class});
             counts[depth] = (counts[depth] || 0) + 1;
             counts.length = depth + 1;
+            const cells = row.cells.slice(1);
+            // ?? null: an absent value is an empty field, not "undefined" or a missing key
             return [counts.slice(1).join('.'), depth, row.id || '',
-                row.cells[0].text, ...row.cells.slice(1).map(cell => cell.sort)];
+                row.cells[0].text, ...cells.map(cell => cell.sort),
+                ...cells.flatMap(cell => [cell.err_minus ?? null,
+                                          cell.err_plus ?? null])];
         });
         let text, type;
         if(kind === 'json'){

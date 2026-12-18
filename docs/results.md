@@ -39,8 +39,12 @@ collapsed ones. A row has its `outline`, numbered as on the bill of materials
 top) and its `path`, the dotted ids of the placements from the top. A
 spreadsheet may read an outline like `1.10` as the number 1.1; format the
 column as text before you open the file. The values are plain numbers in the display units of the
-headings, not the formatted text. There are no uncertainties: an upper limit
-is exported as its 90% upper limit, and looks like any other number. The CSV
+headings, not the formatted text. After the values come two columns for each of
+them, `<heading> lower uncertainty` and `<heading> upper uncertainty`: the 1σ
+uncertainties below and above the value, positive, in the same units (0 for a
+number without uncertainty). An upper limit is exported as its 90% upper limit
+in the value column, looks like any other number there, and has empty
+uncertainty columns. The CSV
 starts with a byte order mark so that Excel reads the units correctly, and a
 name that starts with `=`, `+`, `-` or `@` gets a leading `'` so that a
 spreadsheet does not run it as a formula; the JSON keeps the names as they

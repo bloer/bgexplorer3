@@ -14,7 +14,7 @@ from ..models.fields import RawDictField
 from ..models.sourceterm import find_sourceterms, listed_sourceterms
 from . import table_data as td
 from .documents_api import COLLECTIONS, INTERNAL
-from .plotting import unit_str
+from .plotting import scalar_json, unit_str
 
 # the collections that have table data (a SourceTerm collection, if plan 05
 # lists one in COLLECTIONS, is not a table of documents)
@@ -147,9 +147,14 @@ def contributions(obj, filters, relativeto, fmt):
             if value is None:
                 cells.append(td.cell(None, ''))
             else:
+                # a limit is exported as its 90 % upper limit, with no 1 sigma
+                one = scalar_json(value)
+                errors = {} if one['is_limit'] else dict(
+                    err_minus=td.finite(one['err_minus']),
+                    err_plus=td.finite(one['err_plus']))
                 cells.append(td.cell(td.mode_of(value),
                                      td.magnitude_text(value.m, fmt),
-                                     sort=td.sort_value(value)))
+                                     sort=td.sort_value(value), **errors))
         rows.append(td.row('.'.join(entry['path']) or None, cells,
                            css=f"component depth{entry['depth']}"))
     return td.envelope(
