@@ -221,6 +221,9 @@ var bgtables = window.bgtables || (function(){
      * table skips a (circular) placement */
     const exportRows = new WeakMap();
     const FORMULA = /^[=+\-@\t\r]/;
+    // "Name [unit]" -> "Name lower uncertainty [unit]"; no g flag, so only the trailing unit matches
+    const uncertainty = (name, kind) =>
+        name.replace(/( \[[^\]]*\])?$/, ` ${kind} uncertainty$1`);
 
     function exportTable(div, kind){
         const rows = exportRows.get(div);
@@ -229,8 +232,8 @@ var bgtables = window.bgtables || (function(){
         const values = Array.from(
             div.querySelectorAll('thead th'), th => th.textContent.trim()).slice(1);
         const head = ['outline', 'depth', 'path', 'component', ...values,
-            ...values.flatMap(name => [name + ' lower uncertainty',
-                                       name + ' upper uncertainty'])];
+            ...values.flatMap(name => [uncertainty(name, 'lower'),
+                                       uncertainty(name, 'upper')])];
         const counts = [];   // counts[d]: the latest row of depth d, among its siblings
         const table = rows.map(row => {
             const depth = rowDepth({className: row.class});

@@ -40,9 +40,10 @@ top) and its `path`, the dotted ids of the placements from the top. A
 spreadsheet may read an outline like `1.10` as the number 1.1; format the
 column as text before you open the file. The values are plain numbers in the display units of the
 headings, not the formatted text. After the values come two columns for each of
-them, `<heading> lower uncertainty` and `<heading> upper uncertainty`: the 1σ
-uncertainties below and above the value, positive, in the same units (0 for a
-number without uncertainty). An upper limit is exported as its 90% upper limit
+them, `<name> lower uncertainty [unit]` and `<name> upper uncertainty [unit]`
+(the value's name and unit, the unit last): the 1σ uncertainties below and
+above the value, positive, in the same units (0 for a number without
+uncertainty). An upper limit is exported as its 90% upper limit
 in the value column, looks like any other number there, and has empty
 uncertainty columns. The CSV
 starts with a byte order mark so that Excel reads the units correctly, and a

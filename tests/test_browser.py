@@ -681,8 +681,11 @@ class TestTablesInBrowser(BrowserTestCase):
             float(row[4])
         # the uncertainties follow the values: a lower and an upper one each
         n = (len(head) - 4) // 3
-        self.assertEqual(head[4 + n:6 + n], [head[4] + ' lower uncertainty',
-                                             head[4] + ' upper uncertainty'])
+        # ... with the unit last, like the value's heading
+        base, _, unit = head[4].rpartition(' [')
+        self.assertEqual(head[4 + n:6 + n],
+                         [f'{base} lower uncertainty [{unit}',
+                          f'{base} upper uncertainty [{unit}'])
         # c2 only has a limit (K40 has no hit efficiency at c1, Th232 none at
         # c2): its uncertainties are empty, the others' are numbers
         for row in rows:
