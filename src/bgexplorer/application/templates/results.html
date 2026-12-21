@@ -18,7 +18,7 @@
 <div class="row mb-3">
     <div class="col">
         <h3>Background Contributions</h3>
-        <div id="resultstable" class="loading">
+        <div id="resultstable" class="loading" data-export-meta='{{ export_metadata(g.object)|tojson }}'>
             {% include "results_table.html" %}
         </div>
     </div>

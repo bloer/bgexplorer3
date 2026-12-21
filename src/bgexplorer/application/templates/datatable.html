@@ -147,16 +147,17 @@
             a.download = 'export.csv';
             a.click();
         });
-        // the documents as the API gives them, one request each
+        // the documents as the API gives them, one request each, each with the export metadata
         document.getElementById('bulk-export-json').addEventListener('click', async function() {
             try {
-                var texts = await Promise.all([...bgtables.state.selected].map(async function(id) {
+                var meta = JSON.parse(_bar.dataset.exportMeta);
+                var documents = await Promise.all([...bgtables.state.selected].map(async function(id) {
                     var response = await fetch(_bar.dataset.bulkApi + '/' + id);
                     if (!response.ok) throw new Error(id + ': ' + response.status);
-                    return response.text();
+                    return Object.assign({_export: meta}, await response.json());
                 }));
                 var a = document.createElement('a');
-                a.href = URL.createObjectURL(new Blob(['[' + texts.join(',') + ']'], {type: 'application/json'}));
+                a.href = URL.createObjectURL(new Blob([JSON.stringify(documents)], {type: 'application/json'}));
                 a.download = 'export.json';
                 a.click();
             } catch (e) {
@@ -208,6 +209,7 @@
 </div>
 <div id="bulk-bar" class="mb-2" style="visibility: hidden"
      data-bulk-api="{{ document_api_url(collection) }}"
+     data-export-meta='{{ export_metadata()|tojson }}'
      data-jobs-status="{{ url_for('jobs.status', job_id='JOBID') }}">
     <button id="bulk-clone" class="btn btn-secondary btn-sm">Clone selected</button>
     <button id="bulk-delete" class="btn btn-danger btn-sm">Delete selected</button>

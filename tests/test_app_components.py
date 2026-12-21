@@ -5,6 +5,8 @@ import tarfile
 import unittest
 import flask
 import mongoengine
+import bgexplorer
+from datetime import timezone
 from html import unescape
 from bgexplorer.application import tables
 from bgexplorer.application.app import create_app
@@ -514,13 +516,28 @@ class TestComponentPages(AppTestCase):
     def test_import(self):
         exported = self.client.get(self.url('component.get_json',
                                             object=self.a1)).get_data()
+        # the metadata comes first; the rest is the document, as before
+        body = json.loads(exported)
+        self.assertEqual(next(iter(body)), '_export')
+        meta = body.pop('_export')
+        self.assertEqual(meta['producer'], 'bgexplorer')
+        self.assertEqual(meta['producer_version'], bgexplorer.__version__)
+        self.assertEqual(meta['version_tag'], 'main')
+        self.assertEqual(
+            meta['version_modified'],
+            VersionRecord.objects.get(version_tag='main').modified.astimezone(
+                timezone.utc).isoformat(timespec='seconds'))
+        self.assertNotIn('exported', meta)
+        self.assertEqual(body, json.loads(self.a1.reload().to_json()))
         vc.create_version('empty')
         response = self.import_file('empty', exported, 'a1.json')
         self.assertEqual(response.status_code, 200)
         html = self.html(response)
         self.assertIn('Imported 1 documents', html)
         self.assertIn('Dropped references', html)
-        self.assertEqual(Assembly.select_version('empty').get().children, [])
+        imported = Assembly.select_version('empty').get()
+        self.assertEqual(imported.children, [])
+        self.assertNotIn('_export', imported.to_mongo())
 
         # an archive with both
         docs = [json.loads(self.client.get(self.url(

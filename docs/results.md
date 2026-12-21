@@ -49,7 +49,9 @@ uncertainty columns. The CSV
 starts with a byte order mark so that Excel reads the units correctly, and a
 name that starts with `=`, `+`, `-` or `@` gets a leading `'` so that a
 spreadsheet does not run it as a formula; the JSON keeps the names as they
-are.
+are. The JSON is an object with `rows`, the rows above, and `_export`, where
+the table comes from: the version tag, when that version last changed, the
+bgexplorer release, and the component's id and name.
 
 ## Budget plots
 

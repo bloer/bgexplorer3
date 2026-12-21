@@ -663,7 +663,7 @@ collection is `component`, `emission`, `hiteff` or `activation`. They need the
 
 | Path | Response |
 |------|----------|
-| `api/<id>` | the document's JSON, as on its Export tab |
+| `api/<id>` | the document's JSON, as on its Export tab: it starts with an `_export` block (`producer`, `producer_version`, `version_tag`, `version_modified`) that the [Documents](#documents) endpoints do not have |
 | `<id>/spectra.json` | a hit efficiency's or component's displayed spectra, by display name. For components this is legacy: the Results tab uses `spectrum.json` |
 | `<id>/dashboard.json` | a component's budget breakdown, as used by the Results tab |
 | `<id>/spectrum.json` | a component's spectrum breakdown |

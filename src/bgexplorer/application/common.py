@@ -1,4 +1,20 @@
-from datetime import datetime
+import flask
+from datetime import datetime, timezone
+from .. import __version__
+from ..versioning.record import get_record
+
+
+def export_metadata(obj=None):
+    """The `_export` block of a JSON export; no export time, a 304 would repeat the first one"""
+    tag = flask.g.active_version
+    modified = get_record(tag).modified.astimezone(timezone.utc)
+    meta = dict(producer='bgexplorer', producer_version=__version__,
+                version_tag=tag,
+                version_modified=modified.isoformat(timespec='seconds'))
+    if obj is not None:
+        meta['object'] = dict(id=str(obj.original_id),
+                              name=getattr(obj, 'name', str(obj)))
+    return meta
 
 
 def pretty_date(time=None):

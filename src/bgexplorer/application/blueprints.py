@@ -1,6 +1,6 @@
 import flask
 import mongoengine as me
-from bson import ObjectId
+from bson import ObjectId, json_util
 from bson.errors import InvalidId
 from io import BytesIO
 from ..models.sourceterm import find_sourceterms, relativeto_choices
@@ -21,6 +21,7 @@ from ..jobs import models as job_models
 from . import jobs as appjobs, job_kinds
 from .api import validation_fields
 from .auth import require_for_changes, Role
+from .common import export_metadata
 from .relativeto import TARGETS
 from .documents import REFERENCED_CLASSES, subclass_named
 from .forms import update_object, list_snapshot, edited_rows
@@ -211,8 +212,10 @@ class CollectionViews(flask.Blueprint):
         @self.get('/api/<objid>')
         def get_json():
             flask.g.object.reload()
-            return flask.Response(flask.g.object.to_json(),
-                                  mimetype='application/json')
+            body = {'_export': export_metadata(), **flask.g.object.to_mongo()}
+            return flask.Response(
+                json_util.dumps(body, json_options=json_util.LEGACY_JSON_OPTIONS),
+                mimetype='application/json')
 
         @self.get('/<objid>')
         def view():

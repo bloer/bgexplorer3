@@ -22,7 +22,7 @@ from ..models.emissionspec import EmissionSpec
 from ..models.hiteff import HitEfficiency
 from ..models.cosmogenic import ActivatedMaterial
 from ..models.fields import get_fromstr
-from .common import pretty_date
+from .common import pretty_date, export_metadata
 from .blueprints import CollectionViews
 from .api import create_api, API_VERSION
 from .documents_api import ObjectIdConverter, add_document_routes
@@ -317,6 +317,7 @@ def create_app(config_file=None, config=None):
         return f'{cls.__name__.lower()}.diff' in app.view_functions
 
     app.add_template_global(pretty_date, 'pretty_date')
+    app.add_template_global(export_metadata, 'export_metadata')
     app.add_template_filter(pretty_date, 'pretty_date')
     app.add_template_global(input_type, 'input_type')
     app.add_template_global(input_value, 'input_value')

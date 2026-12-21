@@ -143,6 +143,18 @@ class TestHitEffPages(AppTestCase):
         h = HitEfficiency.select_version('empty').first()
         self.assertTrue(h.spectra_keys)
 
+    def test_import_export_tab(self):
+        # the Export tab's `_export` metadata is ignored on import
+        exported = self.client.get(self.url('hitefficiency.get_json', 'b',
+                                            object=self.h1)).get_data()
+        self.assertEqual(next(iter(json.loads(exported))), '_export')
+        vc.create_version('empty')
+        response = self.client.post(
+            self.url('hitefficiency.import_', 'empty'),
+            data={'file': (io.BytesIO(exported), 'h1.json')},
+            content_type='multipart/form-data', follow_redirects=True)
+        self.assertIn('Imported 1 documents', self.html(response))
+
     def post_spectrum(self, endpoint, version='b', follow=True, **data):
         return self.client.post(self.url(f'hitefficiency.{endpoint}', version,
                                          object=self.h1),

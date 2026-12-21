@@ -249,8 +249,11 @@ var bgtables = window.bgtables || (function(){
         let text, type;
         if(kind === 'json'){
             type = 'application/json';
-            text = JSON.stringify(table.map(values => Object.fromEntries(
-                head.map((name, i) => [name, values[i]]))), null, 1);
+            text = JSON.stringify({
+                _export: JSON.parse(div.dataset.exportMeta),
+                rows: table.map(values => Object.fromEntries(
+                    head.map((name, i) => [name, values[i]]))),
+            }, null, 1);
         }else{
             // text starting like a formula is written as text; the BOM is for Excel
             const field = x => typeof x === 'number' ? String(x) : x === null ? ''

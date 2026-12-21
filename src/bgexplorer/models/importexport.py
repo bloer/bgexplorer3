@@ -83,6 +83,7 @@ def import_documents(doc_cls: Type[VersionedDocument], docs,
     idmap = {}  # old original_id: new original_id
     for index, son in enumerate(docs):
         son = dict(son)
+        son.pop('_export', None)  # the export metadata, not a field
         label = son.get('name') or son.get('_id') or f"#{index + 1}"
         label = str(label)
         cls_name = son.get('_cls', doc_cls._class_name)

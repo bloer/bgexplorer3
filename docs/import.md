@@ -11,7 +11,9 @@ nav_order: 9
 
 ## Documents
 
-Each document's **Export** tab gives its JSON. The **Import** button on every
+Each document's **Export** tab gives its JSON, which starts with an `_export`
+block: where the export comes from (the version tag, when that version last
+changed, and the bgexplorer release). The import ignores it. The **Import** button on every
 collection's overview (Components, Sources, Hit Efficiencies, Activation)
 adds documents from a file to the current version. The file can be:
 

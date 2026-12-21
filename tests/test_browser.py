@@ -697,7 +697,12 @@ class TestTablesInBrowser(BrowserTestCase):
         # the same with every row hidden but the top ones
         page.get_by_role('button', name='Collapse all').click()
         self.assertEqual(self.export(page, 'CSV'), raw)
-        exported = json.loads(self.export(page, 'JSON'))
+        full = json.loads(self.export(page, 'JSON'))
+        self.assertEqual(list(full), ['_export', 'rows'])
+        self.assertEqual(full['_export']['version_tag'], 'main')
+        self.assertEqual(full['_export']['object'],
+                         {'id': str(a4.original_id), 'name': 'a4'})
+        exported = full['rows']
         self.assertEqual([list(row) for row in exported], [head] * 9)
         self.assertEqual([row['outline'] for row in exported],
                          [row[0] for row in rows])
@@ -716,7 +721,7 @@ class TestTablesInBrowser(BrowserTestCase):
             document.getElementById('resultstable'),
             {data: [{id: null, class: 'component depth0',
                      cells: [{text: 'z', sort: 'z'}, {text: '', sort: 0}]}]})""")
-        zero = json.loads(self.export(page, 'JSON'))
+        zero = json.loads(self.export(page, 'JSON'))['rows']
         self.assertEqual(zero[0]['component'], 'z')
         self.assertEqual(zero[0][head[4]], 0)
         # a cell without uncertainties (a limit) leaves them empty, in both
@@ -736,6 +741,15 @@ class TestTablesInBrowser(BrowserTestCase):
         page.get_by_role('button', name='Export CSV').click()
         page.get_by_role('button', name='Export JSON').click()
         self.assertEqual(page.evaluate('window.downloads'), 1)
+
+    def test_results_export_name(self):
+        """ the name goes into the page as an attribute and comes back intact """
+        name = '''a'"<b>&amp;'''
+        a = Assembly(name=name, children=[Placement(component=self.a1)]).save()
+        page = self.open(self.url('component.results', object=a))
+        self.loaded(page, '#resultstable')
+        meta = json.loads(self.export(page, 'JSON'))['_export']
+        self.assertEqual(meta['object']['name'], name)
 
     def test_bom(self):
         self.c1.description = '<script>window.injected = 1</script>'
@@ -976,6 +990,9 @@ class TestCloneAndExportInBrowser(BrowserTestCase):
         with open(download.value.path(), encoding='utf-8') as f:
             documents = json.load(f)
         self.assertEqual(sorted(d['name'] for d in documents), ['own', 'own2'])
+        for d in documents:
+            self.assertEqual(next(iter(d)), '_export')
+            self.assertEqual(d['_export']['version_tag'], 'main')
 
 
 class TestEmissionSpecEditor(BrowserTestCase):
