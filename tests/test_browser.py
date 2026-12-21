@@ -764,6 +764,12 @@ class TestTablesInBrowser(BrowserTestCase):
         self.assertEqual(page.locator('#bom script').count(), 0)
         self.assertIsNone(page.evaluate('window.injected'))
 
+    def test_content_fills_width(self):
+        """ no empty bands left and right of the page """
+        page = self.open(self.url('component.overview'))
+        page.wait_for_selector('#dtable tbody td:nth-child(2) a')
+        self.assertEqual(page.locator('#content').bounding_box()['width'], 1400)
+
     def test_overview(self):
         """ the overview table is built from its headers and the data
         endpoint, with server text shown as text """
