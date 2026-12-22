@@ -125,10 +125,12 @@ def read_version_file(fileobj: IO[bytes]) -> tuple:
                 if member.name in members:
                     raise VersionFileError(f"'{member.name}' is in the file "
                                            "twice")
-                if not member.isfile() or member.name not in (
-                        set(classes) | {MANIFEST_NAME}):
-                    raise VersionFileError(f"Unexpected '{member.name}' in "
-                                           "the file")
+                allowed = set(classes) | {MANIFEST_NAME}
+                if not member.isfile() or member.name not in allowed:
+                    raise VersionFileError(
+                        f"Unexpected '{member.name}' in the file. It may "
+                        f"hold only {', '.join(sorted(allowed))}, at the top "
+                        "level (no folder)")
                 members[member.name] = tar.extractfile(member).read()
     except (tarfile.TarError, EOFError, OSError) as e:
         raise VersionFileError(f"Not a version file: {e}") from e

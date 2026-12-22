@@ -129,7 +129,7 @@ bgexplorer-versions --uri mongodb://HOST/DATABASE export NAME -o NAME.bgx.tar.gz
 bgexplorer-versions --uri mongodb://HOST/DATABASE import NAME.bgx.tar.gz --name NEW [--tag]
 ```
 
-The file is a gzipped tar of `manifest.json`, `settings.json` and one JSON
+The file is a gzipped tar of `manifest.json`, `version_settings.jsonl` and one JSON
 lines file per collection, in MongoDB Extended JSON. Imported documents get
 new copies, but keep their `original_id`, so references still work and the
 new version can be compared with and merged into versions it came from.

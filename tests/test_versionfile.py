@@ -1,13 +1,15 @@
 """ Exporting whole versions to files and importing them """
 import io
 import json
+import re
 import tarfile
 import unittest
+from html import unescape
 from unittest import mock
 import numpy as np
 from bson import ObjectId, json_util
 from mongoengine import disconnect
-from bgexplorer.versioning import control as vc
+from bgexplorer.versioning import archive, control as vc
 from bgexplorer.versioning.verdoc import versioned_classes, primary_classes
 from bgexplorer.versioning.control import MergeRule
 from bgexplorer.versioning.archive import (export_version, import_version,
@@ -258,9 +260,18 @@ class TestVersionFile(unittest.TestCase):
         cases['dangling'] = with_(component__jsonl=b'\n'.join(
             [json_util.dumps(dict(first, spec_entries=[{'id': ObjectId(), 'spec': ObjectId()}])).encode()]
             + lines[1:]))
+        # a folder prefix, or an archive wrapped around one file
+        cases['dot slash'] = make_file(dict(
+            {'./component.jsonl': good['component.jsonl']},
+            **{k: v for k, v in good.items() if k != 'component.jsonl'}))
+        cases['wrapped'] = make_file({'examples-qis.bgx': b'x'})
+        names_listed = {'unknown member', 'dot slash', 'wrapped'}
         for case, data in cases.items():
             with self.subTest(case=case):
-                self.refused(data)
+                error = self.refused(data)
+                if case in names_listed:
+                    for name in ('manifest.json', 'component.jsonl'):
+                        self.assertIn(name, str(error))
 
     def test_problems_listed(self):
         good = read_members(export_bytes())
@@ -320,6 +331,22 @@ class TestVersionFilePages(AppTestCase):
         self.assertFalse(diff_versions('main', 'copy').changed)
         html = self.html(self.client.get(self.url('overview', 'copy')))
         self.assertIn('copy imported from a file of main', html)
+
+    def test_format_guide(self):
+        page = self.html(self.client.get(self.url('versions.import_file')))
+        self.assertIn('id="fileformat"', page)
+        guide = page.split('id="fileformat"', 1)[1]
+        for name in set(archive._classes()) | {archive.MANIFEST_NAME}:
+            self.assertIn(name, guide)
+        # the example manifest is one the importer reads
+        text = re.search(r'id="manifest-example"[^>]*>(.*?)</pre>', guide,
+                         re.S).group(1)
+        example = json.loads(unescape(text))
+        self.assertEqual(example['format'], archive._format['name'])
+        self.assertEqual(set(example['counts']),
+                         {cls.__name__ for cls in primary_classes()})
+        read_version_file(io.BytesIO(make_file({
+            'manifest.json': json.dumps(dict(example, counts={})).encode()})))
 
     def test_import_errors(self):
         data = self.download('export_version')

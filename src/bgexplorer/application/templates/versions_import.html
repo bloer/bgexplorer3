@@ -17,6 +17,29 @@
 <p>Create a new version from a file downloaded with "Export" on a version's
 overview. Its items keep their identity, so the new version can be compared
 with and merged into versions it shares history with.</p>
+<div id="fileformat" class="col-md-8 mb-4">
+    <h2 class="h5">File format</h2>
+    <p class="mb-2">Use a file made by <strong>Export</strong> as it is. To
+    make your own, pack a <code>.tar.gz</code> with these files at its top
+    level, not in a folder: <code>manifest.json</code> (required) and any of
+    <code>component.jsonl</code>, <code>emission_spec.jsonl</code>,
+    <code>hit_efficiency.jsonl</code>, <code>activated_material.jsonl</code>
+    and <code>version_settings.jsonl</code>, with one JSON document per
+    line.</p>
+    <p class="mb-1"><code>manifest.json</code> is the file's table of
+    contents: it names the format and says how many items each file holds.
+    Copy this example and change the numbers:</p>
+    <pre id="manifest-example" class="border rounded p-2 mb-2">{"format": "bgexplorer-version",
+ "format_version": 1,
+ "counts": {"Component": 3, "EmissionSpec": 3, "HitEfficiency": 1,
+            "ActivatedMaterial": 1, "VersionSettings": 1}}</pre>
+    <div class="form-text">Leave <code>format</code> and
+    <code>format_version</code> as they are. Under <code>counts</code>, each
+    name goes with its file (<code>Component</code> with
+    <code>component.jsonl</code>): the number of items (lines) in it, or 0 if
+    you leave the file out.
+    <a href="https://bloer.github.io/bgexplorer3/versions.html#export-and-import">Full format</a></div>
+</div>
 <form method="POST" id="importversion" class="col-md-8" enctype="multipart/form-data">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="mb-3">
