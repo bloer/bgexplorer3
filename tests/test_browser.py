@@ -770,6 +770,48 @@ class TestTablesInBrowser(BrowserTestCase):
         page.wait_for_selector('#dtable tbody td:nth-child(2) a')
         self.assertEqual(page.locator('#content').bounding_box()['width'], 1400)
 
+    def test_page_has_no_extra_scrollbar(self):
+        """ a table page fits its box at any window width: no second vertical
+        bar next to the table's own, neither inside the page nor on the
+        window, the table is not cut off and the footer stays at the bottom
+        (at half width the tabs and the nav bar wrap and take more room) """
+        pages = [
+            (self.url('component.overview'), '#dtable tbody td:nth-child(2) a'),
+            (self.url('component.billofmaterials',
+                      objid=str(self.a1.original_id)), '#bom tbody tr'),
+            (self.url('component.sourceterms', object=self.a1),
+             '#dtable tbody tr.sourceterm'),
+        ]
+        fit = """() => {
+            const foot = pagefooter.getBoundingClientRect();
+            const scroll = document.querySelector(
+                '#pagecontent div.dataTables_scroll').getBoundingClientRect();
+            const se = document.scrollingElement;
+            return {content: content.scrollHeight - content.clientHeight,
+                    window: se.scrollHeight - se.clientHeight,
+                    window_wide: se.scrollWidth - se.clientWidth,
+                    footer_off_bottom: Math.round(foot.bottom) - innerHeight,
+                    table_under_footer: Math.max(0,
+                        Math.round(scroll.bottom - foot.top))};
+        }"""
+        ok = dict(content=0, window=0, window_wide=0, footer_off_bottom=0,
+                  table_under_footer=0)
+        for url, rows in pages:
+            page = self.open(url)
+            page.wait_for_selector(rows)
+            with self.subTest(url=url, size='1400x900'):
+                self.assertEqual(page.evaluate(fit), ok)
+            # half a scaled screen: the nav bar and the tabs wrap. First
+            # narrowed while the page is open, then loaded that narrow
+            page.set_viewport_size(dict(width=768, height=700))
+            page.wait_for_timeout(300)
+            with self.subTest(url=url, size='768x700 resized'):
+                self.assertEqual(page.evaluate(fit), ok)
+            page.reload()
+            page.wait_for_selector(rows)
+            with self.subTest(url=url, size='768x700 loaded'):
+                self.assertEqual(page.evaluate(fit), ok)
+
     def test_overview(self):
         """ the overview table is built from its headers and the data
         endpoint, with server text shown as text """

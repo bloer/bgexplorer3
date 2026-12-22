@@ -26,6 +26,38 @@
         DataTable.defaults.dom = 'iftr';
     }
 </script>
+<!-- the table's scroll box is as tall as what is left of the page below whatever sits above it
+     (the tabs and the nav bar wrap in a narrow window); the css and bgtables.dataTableOptions
+     size the table from --table-offset -->
+<script>
+    if (typeof DataTable !== 'undefined') {
+        (function () {
+            var content = document.getElementById('content'), last = null;
+            function fitTables() {
+                var box = Array.from(document.querySelectorAll('#pagecontent div.dataTables_scroll'))
+                    .find(function (el) { return !el.closest('.modal'); });
+                if (!box) return;
+                // 2px of slack: a rounding pixel would show a bar, which narrows the page
+                var offset = Math.ceil(box.getBoundingClientRect().top + content.scrollTop
+                    + window.innerHeight - content.getBoundingClientRect().bottom) + 2;
+                if (offset === last) return;
+                last = offset;
+                document.documentElement.style.setProperty('--table-offset', offset + 'px');
+                // Scroller reads the height of its table only when it measures
+                document.querySelectorAll('#pagecontent table.dataTable').forEach(function (table) {
+                    var dt = $(table).DataTable();
+                    if (dt.scroller) dt.scroller.measure();
+                });
+            }
+            $(document).on('init.dt', fitTables);
+            var watch = new ResizeObserver(fitTables);
+            ['content', 'pageheader', 'messages'].forEach(function (id) {
+                var el = document.getElementById(id);
+                if (el) watch.observe(el);
+            });
+        })();
+    }
+</script>
 {%- if initialize %}
 <script>
     // a table with `data-ajax-url` gets its rows as typed json from a table

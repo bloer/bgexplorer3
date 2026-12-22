@@ -1,7 +1,10 @@
-/* these two make the datatable fill the viewport and scroll horizontally and vertically */
+/* these two make the datatable fill the viewport and scroll horizontally and vertically;
+   --table-offset is what sits above the table plus the footer, a page with more
+   above its table sets its own, or the page scrolls by the difference */
+:root {--table-offset: 208px;}
 div.dataTables_scroll{
     width: 100%;
-    height: calc(100vh - 205px);
+    height: calc(100vh - var(--table-offset));
     margin: 0 auto;
 
 }

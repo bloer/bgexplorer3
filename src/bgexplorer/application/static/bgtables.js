@@ -566,7 +566,7 @@ var bgtables = window.bgtables || (function(){
                 tr.dataset.original_id = row.id;
             },
             scroller: true, deferRender: true, scrollCollapse: false,
-            paging: true, scrollY: 'calc(100vh - 245px)',
+            paging: true, scrollY: 'calc(100vh - var(--table-offset) - 45px)',
             select: {style: 'multi', selector: 'td:first-child', info: false}
         };
     }
