@@ -1,10 +1,12 @@
 """ Exporting whole versions to files and importing them """
+import importlib.util
 import io
 import json
 import re
 import tarfile
 import unittest
 from html import unescape
+from pathlib import Path
 from unittest import mock
 import numpy as np
 from bson import ObjectId, json_util
@@ -299,6 +301,27 @@ class TestVersionFile(unittest.TestCase):
             io.BytesIO(export_bytes()))
         self.assertEqual(manifest['version_tag'], 'src')
         self.assertEqual(len(docs[Component]), 3)
+
+    def test_example_script(self):
+        path = (Path(__file__).resolve().parents[1] / 'examples'
+                / 'version_file' / 'make_version_file.py')
+        spec = importlib.util.spec_from_file_location('make_version_file',
+                                                      path)
+        script = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(script)
+        buf = io.BytesIO()
+        manifest = script.build(buf)
+        read_version_file(io.BytesIO(buf.getvalue()))
+        import_version(io.BytesIO(buf.getvalue()), 'example')
+        counts = {cls.__name__: cls.select_version('example').count()
+                  for cls in primary_classes()}
+        self.assertEqual({name: counts[name] for name in manifest['counts']},
+                         manifest['counts'])
+        flange = Component.select_version('example').get(name='flange')
+        self.assertEqual(flange.mass.m, 21)
+        fridge = Assembly.select_version('example').get(name='fridge')
+        self.assertEqual(fridge.mass.m, 42)
+        self.assertGreater(SourceTerm.select_version('example').count(), 0)
 
 
 class TestVersionFilePages(AppTestCase):

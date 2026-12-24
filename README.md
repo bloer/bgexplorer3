@@ -129,12 +129,14 @@ bgexplorer-versions --uri mongodb://HOST/DATABASE export NAME -o NAME.bgx.tar.gz
 bgexplorer-versions --uri mongodb://HOST/DATABASE import NAME.bgx.tar.gz --name NEW [--tag]
 ```
 
-The file is a gzipped tar of `manifest.json`, `version_settings.jsonl` and one JSON
-lines file per collection, in MongoDB Extended JSON. Imported documents get
-new copies, but keep their `original_id`, so references still work and the
-new version can be compared with and merged into versions it came from.
-The whole file is checked before anything is created. SourceTerms aren't
-exported; they are rebuilt on import.
+The file is a gzipped tar of `manifest.json` and one JSON lines file per
+collection (the version's settings are in `version_settings.jsonl`), in
+MongoDB Extended JSON. Imported documents get new copies, but keep their
+`original_id`, so references still work and the new version can be compared
+with and merged into versions it came from. The whole file is checked before
+anything is created. SourceTerms aren't exported; they are rebuilt on import.
+The format is described in `docs/versions.md`, and
+`examples/version_file/make_version_file.py` writes a small file.
 
 Creating, deleting, importing into and merging versions is recorded in a
 log, shown as the History on each version's overview. There are no commits:
