@@ -220,7 +220,7 @@ having no documents.
 ```json
 {"format": "bgexplorer-version",
  "format_version": 1,
- "version_tag": "my-version",
+ "version_tag": "example_script",
  "exported": "2026-12-23T14:35:30",
  "counts": {"Component": 2, "EmissionSpec": 1, "HitEfficiency": 1}}
 ```
@@ -278,7 +278,7 @@ checks it. It needs BgExplorer installed but no MongoDB. The `examples` folder
 isn't installed with the package, so run it from a copy of the repository:
 
 ```sh
-python examples/version_file/make_version_file.py my-version.bgx.tar.gz
+python examples/version_file/make_version_file.py example_script.bgx.tar.gz
 ```
 
 Change the values at the top of the script (the assay, the component, the

@@ -2,7 +2,7 @@
 
     python examples/version_file/make_version_file.py [FILE]
 
-FILE defaults to my-version.bgx.tar.gz. BgExplorer must be installed, but no
+FILE defaults to example_script.bgx.tar.gz. BgExplorer must be installed, but no
 database is needed. To import the file, use the Import page of a running
 server. Change the values below to make your own file; see "Export and import"
 in docs/versions.md for the format.
@@ -22,7 +22,7 @@ from bgexplorer.models.emissionspec import EmissionSpec
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.versioning import archive
 
-VERSION_TAG = 'my-version'
+VERSION_TAG = 'example_script'
 ASSAY = dict(name='steel', sources=dict(U238='130 mBq/kg', K40='10 +- 1 mBq/kg'))
 COMPONENT = dict(name='flange', mass='21 kg', location='flange')
 ASSEMBLY = dict(name='fridge', number_of_flanges=2)
@@ -74,7 +74,7 @@ def build(fileobj):
     return manifest
 
 
-def main(path='my-version.bgx.tar.gz'):
+def main(path='example_script.bgx.tar.gz'):
     with open(path, 'wb') as f:
         build(f)
     try:
