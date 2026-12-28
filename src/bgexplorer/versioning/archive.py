@@ -21,7 +21,7 @@ from typing import IO, Dict, List, Optional
 from bson import ObjectId, json_util
 from mongoengine.base import get_document
 from mongoengine.errors import (ValidationError, InvalidDocumentError,
-                                NotUniqueError)
+                                NotUniqueError, FieldDoesNotExist)
 
 from . import control as vc
 from . import hooks
@@ -138,11 +138,14 @@ def read_version_file(fileobj: IO[bytes]) -> tuple:
         raise VersionFileError(f"Not a version file: no {MANIFEST_NAME}")
     try:
         manifest = json.loads(members.pop(MANIFEST_NAME))
-    except (ValueError, UnicodeDecodeError) as e:
+    except (ValueError, UnicodeDecodeError, RecursionError) as e:
         raise VersionFileError(f"Not a version file: {e}") from e
     if not isinstance(manifest, dict) \
             or manifest.get('format') != _format['name']:
         raise VersionFileError("Not a version file: unknown format")
+    if not isinstance(manifest.get('counts', {}), dict):
+        raise VersionFileError(
+            "Not a version file: 'counts' must be an object")
     fileversion = manifest.get('format_version')
     if not isinstance(fileversion, int) or fileversion > FORMAT_VERSION:
         raise VersionFileError(f"The file has format version {fileversion}; "
@@ -159,7 +162,7 @@ def read_version_file(fileobj: IO[bytes]) -> tuple:
                 continue
             try:
                 son = json_util.loads(line)
-            except (ValueError, UnicodeDecodeError) as e:
+            except (ValueError, UnicodeDecodeError, RecursionError) as e:
                 problems.append(f"{where}: not valid JSON ({e})")
                 continue
             if not isinstance(son, dict):
@@ -184,8 +187,8 @@ def read_version_file(fileobj: IO[bytes]) -> tuple:
             try:
                 doc = get_document(clsname)._from_son(dict(son))
                 doc.validate(clean=False)
-            except (ValidationError, InvalidDocumentError, ValueError,
-                    TypeError, KeyError) as e:
+            except (ValidationError, InvalidDocumentError, FieldDoesNotExist,
+                    ValueError, TypeError, KeyError) as e:
                 problems.append(f"{where} ({son.get('name') or original_id})"
                                 f": {e}")
                 continue

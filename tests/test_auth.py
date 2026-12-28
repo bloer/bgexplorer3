@@ -1,4 +1,6 @@
 """ Logging in, and what each role can do """
+import io
+import json
 import flask
 from bgexplorer.application.app import create_app
 from bgexplorer.models.settings import (ApplicationSettings, get_secret_key, get_application_settings, get_server_secret)
@@ -8,6 +10,7 @@ from bgexplorer.versioning import control as vc
 from bgexplorer.models.component import Component
 from tests.dbutil import TEST_MONGODB_URI, reset_collections
 from tests.test_app_components import AppTestCase
+from tests.test_versionfile import make_file
 
 PASSWORD = 'correct horse'
 
@@ -332,6 +335,50 @@ class TestRoles(AuthTestCase):
         self.assertEqual(tags - left, {'t', 't_admin', 't_site_admin',
                                        'at_admin', 'at_site_admin'})
         self.assertEqual(tags & left, left)
+
+    def test_version_files(self):
+        empty = make_file({'manifest.json': json.dumps(dict(
+            format='bgexplorer-version', format_version=1,
+            counts={})).encode()})
+
+        def upload(prefix, type_='branch'):
+            return lambda name: dict(data={
+                'file': (io.BytesIO(empty), 'x.bgx.tar.gz'),
+                'version_tag': f'{prefix}_{name}', 'type': type_})
+        # importing needs an editor, and a tag needs an admin
+        page, api = self.url('versions.import_file'), self.url(
+            'api.import_version')
+        self.check(Role.editor, 'GET', page)
+        self.check(Role.editor, 'POST', page, upload('ib'))
+        self.check(Role.editor, 'POST', api, upload('ab'))
+        self.check(Role.admin, 'POST', page, upload('it', 'tag'))
+        self.check(Role.admin, 'POST', api, upload('at', 'tag'))
+        # only the roles that may import made a version
+        editors, admins = ('editor', 'admin', 'site_admin'), (
+            'admin', 'site_admin')
+        versions = {v.version_tag: v.editable for v in vc.list_versions()}
+        expected = {'main': True, 't': False}
+        for prefix, roles, editable in (('ib', editors, True),
+                                        ('ab', editors, True),
+                                        ('it', admins, False),
+                                        ('at', admins, False)):
+            expected.update({f'{prefix}_{role}': editable for role in roles})
+        self.assertEqual(versions, expected)
+        # exporting needs a viewer, which anonymous users are unless the
+        # site turns that off ("check" can't be used: the file isn't text)
+        for endpoint in ('export_version', 'api.export_version'):
+            for role in self.ROLES:
+                with self.subTest(endpoint=endpoint, role=role):
+                    response = self.request(role, 'GET', self.url(endpoint))
+                    self.assertEqual(response.status_code, 200)
+        self.set_anon_view(False)
+        response = self.client.get(self.url('export_version'))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(self.url('auth.login'), response.headers['Location'])
+        self.assertEqual(self.client.get(
+            self.url('api.export_version')).status_code, 401)
+        self.assertEqual(self.request(Role.viewer, 'GET', self.url(
+            'export_version')).status_code, 200)
 
     def test_admin(self):
         for endpoint in ('admin.index', 'admin.settings',

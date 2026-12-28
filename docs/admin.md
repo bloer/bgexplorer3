@@ -223,6 +223,10 @@ server {
 }
 ```
 
+`client_max_body_size` limits only the compressed upload. The importer reads each
+file of a version archive into memory, so an archive can expand to far more than
+the limit; only editors can import, so give that role to people you trust.
+
 ### Apache
 
 Enable `mod_proxy`, `mod_proxy_http` and `mod_headers`, and put this in the
