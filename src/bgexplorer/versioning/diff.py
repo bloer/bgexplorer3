@@ -105,13 +105,14 @@ def diff_documents(left: VersionedDocument, right: VersionedDocument
 
 def find_refs(value) -> Iterator[ObjectId]:
     """ The ids referenced in a raw value. Embedded documents' own 'id's
-    aren't references
+    aren't references, and nor is 'generated_from', which holds the 'id' of
+    another embedded document
     """
     if isinstance(value, ObjectId):
         yield value
     elif isinstance(value, dict):
         for key, item in value.items():
-            if key not in ('id', '_id', 'original_id'):
+            if key not in ('id', '_id', 'original_id', 'generated_from'):
                 yield from find_refs(item)
     elif isinstance(value, list):
         for item in value:

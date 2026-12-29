@@ -16,6 +16,8 @@ from .ranges import parse_ranges
 from enum import Enum
 from functools import lru_cache
 from typing import Optional
+import contextlib
+import contextvars
 import secrets
 import logging
 log = logging.getLogger(__name__)
@@ -29,6 +31,21 @@ __all__ = ['RatioType', 'get_settings', 'get_application_settings']
 # they are edited there.
 SETTINGS_ORIGINAL_ID = ObjectId('000000000000000000000002')
 
+_override: contextvars.ContextVar = contextvars.ContextVar(
+    'settings_override', default=None)
+
+
+@contextlib.contextmanager
+def using_settings(settings: 'VersionSettings'):
+    """ Within the context `get_settings` returns `settings` for any version
+    without using the database, so documents that are not saved can be cleaned
+    """
+    reset = _override.set(settings)
+    try:
+        yield settings
+    finally:
+        _override.reset(reset)
+
 
 def get_settings(version_tag: Optional[str] = None, create: bool = True,
                  ) -> 'VersionSettings':
@@ -36,6 +53,8 @@ def get_settings(version_tag: Optional[str] = None, create: bool = True,
     A version without any gets default settings. If the version doesn't exist,
     it is created if `create` is true and otherwise KeyError is raised
     """
+    if (override := _override.get()) is not None:
+        return override
     if version_tag is None:
         version_tag = VersionedDocument.get_default_tag()
     settings = VersionSettings.select_version(version_tag).first()

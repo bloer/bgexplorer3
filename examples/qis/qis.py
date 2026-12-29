@@ -1,59 +1,64 @@
 from bgexplorer.models.component import Component, Assembly, Placement
 from bgexplorer.models.emissionspec import EmissionSource, EmissionSpec
 from bgexplorer.models.assay import Assay, PublicationInfo, SampleInfo, MeasurementInfo, MeasurementResult
-from bgexplorer.models.settings import get_settings, HitEffConfig
-from bgexplorer.versioning import create_version, delete_version
+from bgexplorer.models.settings import VersionSettings, HitEffConfig
+from bgexplorer.models.versionfile import make_version_file
+from bgexplorer.versioning import delete_version
+from bgexplorer.versioning.archive import import_version
 from bgexplorer.models.hiteff import HitEfficiency
 from bgexplorer.models.sourceterm import find_sourceterms
 from pathlib import Path
 import importlib.resources
+import io
 import os
 import logging
 import tarfile
 log = logging.getLogger(__name__)
 
+
 def populate_example(version_tag='examples-qis', clean: bool = False,
                      print_results: bool = False):
-    # TODO: add cosmics and environmental gammas
+    """ Load the example as the new version `version_tag`, through a version
+    file like any other import. With `clean`, a version of that name is
+    deleted first
+    """
     log.info(f"Populating 'qis' example on branch '{version_tag}'")
-    log.debug("Creating branch")
     if clean:
         try:
             delete_version(version_tag)
         except KeyError:
             pass
+    buf = io.BytesIO()
+    make_version_file(buf, 'qis.py', build_example())
+    buf.seek(0)
+    import_version(buf, version_tag, description=(
+        "Example model of a superconducting device in a dilution "
+        "refrigerator"))
 
-    # make sure version exists
-    try:
-        create_version(version_tag, editable=True,
-                       description=("Example model of a superconducting "
-                                    "device in a dilution refrigerator"))
-    except KeyError:
-        pass
-    settings = get_settings(version_tag)
-    settings.addsources = []
+
+def build_example() -> list:
+    """ The documents of the example, not saved anywhere, for
+    `make_version_file`
+    """
+    # TODO: add cosmics and environmental gammas
+    settings = VersionSettings(addsources=[])
     settings.hiteffdbconfig.display_scalars = dict(
         countrate=HitEffConfig(display_unit='1/g/s'),
         countrate_1MeV=HitEffConfig(display_unit='1/g/s'),
         countrate_2MeV=HitEffConfig(display_unit='1/g/s'),
         dose=HitEffConfig(display_unit='keV/g/s'),
         )
-    settings.save()
-    log.debug("Saving hit efficiencies")
     # hiteff data
+    hiteffs = []
     mydir = Path(__file__).resolve().parent
     with tarfile.open(mydir/'qis_hiteffs.tar.gz') as tar:
         for jsonfile in tar:
             jsondata = tar.extractfile(jsonfile).read()
-            hiteff = HitEfficiency.from_json(jsondata, created=True)
-            hiteff.version_tags = [version_tag]
-            # hiteff.jsonfile = os.path.basename(str(jsonfile))
-            hiteff.save()
+            hiteffs.append(HitEfficiency.from_json(jsondata, created=True))
 
-    log.debug("Saving assays")
     # assays
     assays = {assay.name: assay for assay in [
-        Assay(name="copper", version_tag=version_tag,
+        Assay(name="copper",
             publication = PublicationInfo(shortlabel="XENON100", reference="E. Aprile et al., Astropart. Phys., 35 (2011)",
                                           details="Table 1, row 5", url="http://dx.doi.org/10.1016/j.astropartphys.2011.06.001"),
             sample = SampleInfo(material='copper', vendor="Norddeutsche Affinerie"),
@@ -103,11 +108,6 @@ def populate_example(version_tag='examples-qis', clean: bool = False,
             U238='200 mBq/kg', Th232='52 mBq/kg', K40='140 mBq/kg', Cs137='13 mBq/kg')),
     ]}
 
-    for assay in assays.values():
-        assay.version_tags = [version_tag]
-        assay.save()
-
-    log.debug("Saving components")
     components = [
         Component(name='interposer RO4350B', mass='372 mg', specs=[assays['Rogers RO4350B']], location='Interposer board'),
         Component(name='interposer alumina', mass='0.00078 kg', location='Interposer board', specs=[assays['alumina']]),
@@ -151,27 +151,32 @@ def populate_example(version_tag='examples-qis', clean: bool = False,
         Component(name='cryo attenuator', mass='0.005 kg', location='Mixing Chamber Stage', specs=[assays['attenuator']]),
         Component(name='Environment', location='Environment'),
     ]
-    for component in components:
-        component.version_tags = [version_tag]
-        component.save()
+    by_name = {component.name: component for component in components}
     # the environment is its own source, so it has a spec of its own
-    Component.select_version(version_tag).get(name='Environment')\
-        .add_owned_spec(EmissionSpec(
-            name='Environmental gammas', category='environment',
-            multiplier='flux', sources=dict(Gammaflux='7.02095 1/cm**2/s')))
+    environment = by_name['Environment']
+    environment_spec = EmissionSpec(
+        name='Environmental gammas', category='environment',
+        multiplier='flux', sources=dict(Gammaflux='7.02095 1/cm**2/s'),
+        owner=environment)
+    environment.attach(environment_spec)
 
     def placements(children):
-        return [Placement(component=Component.select_version(version_tag).get(name=child),
-                          weight=weight)
+        return [Placement(component=by_name[child], weight=weight)
                 for child, weight in children]
 
-    log.debug("Saving assemblies")
-    Assembly(name='50K Can', version_tag=version_tag, children=placements([
-        ('Upper 50K Can', 1), ('Lower 50K Can', 1)])).save()
-    Assembly(name='Vacuum Can', version_tag=version_tag, children=placements([
-        ('Upper Vacuum Can', 1), ('Lower Vacuum Can', 1)])).save()
+    assemblies = []
 
-    readout = Assembly(name='readout', version_tag=version_tag,
+    def add(assembly):
+        assemblies.append(assembly)
+        by_name[assembly.name] = assembly
+        return assembly
+
+    add(Assembly(name='50K Can', children=placements([
+        ('Upper 50K Can', 1), ('Lower 50K Can', 1)])))
+    add(Assembly(name='Vacuum Can', children=placements([
+        ('Upper Vacuum Can', 1), ('Lower Vacuum Can', 1)])))
+
+    readout = add(Assembly(name='readout',
                        children=placements([
                            ('chip wirebonds', 10),
                            ('package fasteners', 10),
@@ -188,9 +193,9 @@ def populate_example(version_tag='examples-qis', clean: bool = False,
                            ('cryo filters', 10),
                            ('cryo attenuator', 10),
                            ]),
-                       ).save()
-    goldplating = Component.select_version(version_tag).get(name='gold plating')
-    fridge = Assembly(name='fridge', version_tag=version_tag,
+                       ))
+    goldplating = by_name['gold plating']
+    fridge = add(Assembly(name='fridge',
                       children=placements([
                             ('MC Stage', 1),
                             ('CP Stage', 1),
@@ -208,10 +213,10 @@ def populate_example(version_tag='examples-qis', clean: bool = False,
                             Placement(component=goldplating, location='Still Can'),
                             Placement(component=goldplating, location='Still Stage'),
                             ],
-                        ).save()
-    fridge_readout = Assembly(name="fridge and readout", version_tag=version_tag,
-                              components=[readout, fridge]).save()
-    internals = Assembly(name='internals', version_tag=version_tag,
+                        ))
+    fridge_readout = add(Assembly(name="fridge and readout",
+                              components=[readout, fridge]))
+    internals = add(Assembly(name='internals',
                          children=placements([
                             ('interposer RO4350B', 1),
                             ('interposer alumina', 1),
@@ -221,24 +226,29 @@ def populate_example(version_tag='examples-qis', clean: bool = False,
                             ('bump bonds', 1)]) + [
                             Placement(component=fridge_readout),
                             ],
-                        ).save()
-    shield = Assembly(name='shield', version_tag=version_tag,
+                        ))
+    shield = add(Assembly(name='shield',
                       children=placements([
                             ('Lead Shield', 1),
                             ('Lead Shield Lower Support', 1),
                             ('Lead Shield Upper Support', 1),
                             ]),
-                       ).save()
-    total = Assembly(name='total', version_tag=version_tag,
-                     components=[internals, shield]+list(Component.objects(name='Environment')),
-                     ).save()
+                       ))
+    add(Assembly(name='total', components=[internals, shield, environment]))
 
+    return [settings, *hiteffs, *assays.values(), environment_spec,
+            *components, *assemblies]
 
 
 if __name__ == '__main__':
     import sys
     import mongoengine
     logging.basicConfig(level=logging.INFO)
-    uri = sys.argv[1] if len(sys.argv) > 1 else None
-    mongoengine.connect(host=uri)
-    populate_example(clean=True, print_results=True)
+    arg = sys.argv[1] if len(sys.argv) > 1 else None
+    if arg and arg.endswith('.bgx.tar.gz'):
+        # a version file, which needs no database
+        with open(arg, 'wb') as f:
+            print(make_version_file(f, 'qis.py', build_example())['counts'])
+    else:
+        mongoengine.connect(host=arg)
+        populate_example(clean=True, print_results=True)

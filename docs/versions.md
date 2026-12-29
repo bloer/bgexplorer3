@@ -113,8 +113,8 @@ keep a backup, and imported again under a new name. Which of these do you need?
   version file. Use the **Import** button on a collection's overview, see
   [Importing data](import.html#documents).
 - **A program makes whole versions** (for example a tool from another group).
-  See [What is inside](#what-is-inside), and start from the
-  [example script](#making-a-file-with-the-example-script).
+  See [Making a file from your own program](#making-a-file-from-your-own-program),
+  and [What is inside](#what-is-inside) for the format.
 
 ### Export a version in the web interface
 
@@ -189,8 +189,8 @@ spreadsheet, SQL, simulation output), have a program write them out:
 
 - for a few assays, components or hit efficiencies, as JSON for the **Import**
   button of a collection, see [Importing data](import.html#documents);
-- for a whole version, as a version file, starting from the
-  [example script](#making-a-file-with-the-example-script).
+- for a whole version, as a version file, see
+  [Making a file from your own program](#making-a-file-from-your-own-program).
 
 What each needs:
 
@@ -199,6 +199,7 @@ What each needs:
 | Import a file | MongoDB, and for the page or the API the running server too, see [Getting started](getting-started.html) |
 | Export a version | The same |
 | Make a file with the example script and check it | BgExplorer installed, but no MongoDB |
+| Make a file from your own program with `make_version_file` | The same |
 
 ### What is inside
 
@@ -269,7 +270,9 @@ The rules:
 The import checks the documents but doesn't recompute what saving normally
 fills in, such as each source's `multiplier` and `category` above, or an
 assembly's mass and `hierarchy_level`. So copy lines from an Export or build
-them with the example script, which does this, rather than typing them.
+them with the example script or with
+[`make_version_file`](#making-a-file-from-your-own-program), which do this,
+rather than typing them.
 
 ### Making a file with the example script
 
@@ -285,6 +288,127 @@ Change the values at the top of the script (the assay, the component, the
 assembly and the hit efficiency) to make your own file. It ends by checking the
 file the way the server does, and prints either `OK` and the counts, or each
 problem it found. Then import the file as above.
+
+To build the file from your own data instead of editing that script, see
+[Making a file from your own program](#making-a-file-from-your-own-program).
+
+### Making a file from your own program
+
+Use this when your numbers are in a spreadsheet, a SQL database or simulation
+output, and you want a whole version made from them. You write a short Python
+program that makes the documents, and `make_version_file` writes the file. It
+needs BgExplorer installed but no MongoDB. (To add a few assays or hit
+efficiencies to a version that exists, use the collection's **Import** button
+instead, see [Importing data](import.html#documents).)
+
+There are four steps:
+
+1. Make the documents in Python: `Assay`, `Component`, `Assembly` with its
+   `Placement`s, `HitEfficiency`, and if you need them `ActivatedMaterial` with
+   `CosmogenicActivation`, and `VersionSettings`.
+2. Call `make_version_file(fileobj, version_tag, documents)`.
+3. Check the file with `read_version_file`, which is what the server does first.
+4. Import the file: the **Import** page, the API, or the command line.
+
+Here is a complete program. It makes an assay, a component made of it, an
+assembly of two of those components, and a hit efficiency, and it writes
+`my_model.bgx.tar.gz` in the folder you run it from:
+
+```python
+from bgexplorer.models.assay import Assay
+from bgexplorer.models.component import Assembly, Component, Placement
+from bgexplorer.models.hiteff import HitEfficiency
+from bgexplorer.models.versionfile import make_version_file
+from bgexplorer.versioning.archive import VersionFileError, read_version_file
+
+steel = Assay(name='steel',
+              sources=dict(U238='130 mBq/kg', K40='10 +- 1 mBq/kg'))
+flange = Component(name='flange', mass='21 kg', location='flange',
+                   specs=[steel])
+fridge = Assembly(name='fridge',
+                  children=[Placement(component=flange, weight=2)])
+hiteff = HitEfficiency(source='K40', location='flange',
+                       scalars=dict(countrate='0.1 +- 0.01 dru/mBq'))
+
+# the order doesn't matter: the fridge may come before its flange
+documents = [fridge, flange, steel, hiteff]
+with open('my_model.bgx.tar.gz', 'wb') as f:
+    manifest = make_version_file(f, 'my_model', documents)
+print(manifest['counts'])
+
+# check the file the way the server does
+try:
+    with open('my_model.bgx.tar.gz', 'rb') as f:
+        read_version_file(f)
+except VersionFileError as e:
+    print(e)
+    for problem in e.problems:
+        print(' ', problem)
+else:
+    print('OK')
+```
+
+It prints the number of documents of each kind, then `OK`. Import the file into
+your database with the command line (replace the `--uri` with your own, see
+[Which database?](#from-a-program-or-the-command-line)):
+
+```sh
+bgexplorer-versions --uri mongodb://localhost:27017/bgexplorer import my_model.bgx.tar.gz --name my-model
+```
+
+The new version `my-model` has the assay, the flange, a `fridge` of mass 42 kg,
+the hit efficiency, and its **History** says it was imported from a file of
+`my_model`.
+
+**What `make_version_file` does for you.** It fills in what saving a document
+would, so you don't:
+
+- gives every document its `original_id`, which the others refer to it by;
+- fills in each source's `multiplier` and `category`, and adds the sources the
+  version's settings generate: with the default settings the assay above also
+  gets `U235` and `Ra226` from its `U238`;
+- gives an assembly its mass and `hierarchy_level`, from its children, whatever
+  order you list the documents in;
+- fills in each hit efficiency's list of scalars and spectra, and the version
+  settings' display units and bins from the hit efficiencies;
+- writes one `VersionSettings`: the one you put in `documents`, for example
+  `VersionSettings(addsources=[])` to switch off the generated sources, or the
+  defaults if you give none.
+
+**What you must do.**
+
+- List every document that another one refers to: an assembly's components, a
+  component's assays, an activation's material. Otherwise the check says "refers
+  to documents that aren't in the file".
+- Give at most one `VersionSettings`, and no `SourceTerm`s, which are rebuilt on
+  import.
+- The second argument, `'my_model'` above, is only the text **History** shows
+  ("imported from a file of my_model"). The version's name is the one you give
+  when you import.
+- The documents are kept in memory while the file is made, so a model far
+  larger than the example below needs the memory for it.
+
+**If it raises.** A `ValueError` means a document can't be in a version file,
+or there are two `VersionSettings`. A `ValidationError` names the document and
+what is wrong with it, for example a hit efficiency whose unit doesn't fit the
+others'; no file is written in that case. Anything else wrong with the file is
+listed by `read_version_file` with its file and line, as in
+[If the file is refused](#if-the-file-is-refused).
+
+**A bigger model.** The repository's `examples/qis/qis.py` builds the QIS
+example this way, about 220 documents with 153 hit efficiencies. Run it from a
+copy of the repository, with no database, to get a file you can import:
+
+```sh
+python examples/qis/qis.py qis.bgx.tar.gz
+bgexplorer-versions --uri mongodb://localhost:27017/bgexplorer import qis.bgx.tar.gz --name big
+```
+
+{: .note }
+The function `make_version_file` here and the script
+`examples/version_file/make_version_file.py` above share a name but are
+different things: the script writes the file by hand, the function does it for
+any documents you give it.
 
 ### If the file is refused
 

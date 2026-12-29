@@ -16,7 +16,7 @@ import json
 import logging
 import tarfile
 import tempfile
-from typing import IO, Dict, List, Optional
+from typing import IO, Dict, Iterable, List, Optional
 
 from bson import ObjectId, json_util
 from mongoengine.base import get_document
@@ -78,21 +78,25 @@ def _add_member(tar: tarfile.TarFile, name: str, fileobj: IO[bytes],
     tar.addfile(info, fileobj)
 
 
-def export_version(version_tag: str, fileobj: IO[bytes]) -> dict:
-    """ Write `version_tag` to `fileobj` as a gzipped tar archive. Returns
-    the manifest. Raises KeyError if the version doesn't exist
+def write_version_file(fileobj: IO[bytes], version_tag: str,
+                       sons: Dict[type, Iterable[dict]],
+                       description: Optional[str] = None) -> dict:
+    """ Write a version file to `fileobj` holding `sons`, {class: documents
+    as dicts, as `to_mongo` returns them}, for the classes `export_version`
+    writes. `version_tag` names what the file was made from. Returns the
+    manifest. Raises ValueError for any other class
     """
-    vc.verify_version(version_tag)
-    description = get_record(version_tag).description
+    classes = _classes()
+    if unknown := [cls.__name__ for cls in sons if cls not in classes.values()]:
+        raise ValueError(f"Not a class the file holds: {', '.join(unknown)}")
     counts = {}
     with tarfile.open(fileobj=fileobj, mode='w|gz') as tar:
-        for name, cls in _classes().items():
+        for name, cls in classes.items():
             count = 0
             with tempfile.SpooledTemporaryFile(max_size=2**24) as tmp:
-                for son in cls._get_collection().find(
-                        {'version_tags': version_tag}).sort('original_id'):
-                    for key in COPY_FIELDS:
-                        son.pop(key, None)
+                for son in sons.get(cls, ()):
+                    son = {k: v for k, v in son.items()
+                           if k not in COPY_FIELDS}
                     tmp.write(json_util.dumps(son, json_options=JSON_OPTIONS)
                               .encode() + b'\n')
                     count += 1
@@ -108,7 +112,21 @@ def export_version(version_tag: str, fileobj: IO[bytes]) -> dict:
                         counts=counts)
         data = json.dumps(manifest, indent=1).encode()
         _add_member(tar, MANIFEST_NAME, io.BytesIO(data), len(data))
-    log.info(f"Exported version '{version_tag}': {counts}")
+    return manifest
+
+
+def export_version(version_tag: str, fileobj: IO[bytes]) -> dict:
+    """ Write `version_tag` to `fileobj` as a gzipped tar archive. Returns
+    the manifest. Raises KeyError if the version doesn't exist
+    """
+    vc.verify_version(version_tag)
+    manifest = write_version_file(
+        fileobj, version_tag,
+        {cls: cls._get_collection().find({'version_tags': version_tag}
+                                         ).sort('original_id')
+         for cls in _classes().values()},
+        get_record(version_tag).description)
+    log.info(f"Exported version '{version_tag}': {manifest['counts']}")
     return manifest
 
 
